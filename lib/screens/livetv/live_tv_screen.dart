@@ -43,6 +43,7 @@ import '../../widgets/focusable_tab_chip.dart';
 import '../../widgets/iptv_unhide_refresh_notice.dart';
 import '../../widgets/overlay_sheet.dart';
 import '../libraries/state_messages.dart';
+import 'cable_box/cable_box_guide_screen.dart';
 import 'guide_search_sheet.dart';
 import 'live_tv_server_iteration.dart';
 import 'reorder_favorites_sheet.dart';
@@ -1339,16 +1340,27 @@ class _LiveTvScreenState extends State<LiveTvScreen>
   Widget build(BuildContext context) {
     final useSideNav = PlatformDetector.shouldUseSideNavigation(context);
 
-    final isRecordings = _currentTab == LiveTvTab.recordings;
-    return Scaffold(
-      // Build #17: transparent, so the Live TV mini-player's video hole
-      // can reveal the native surface below the Flutter view. The
-      // MainScreen portrait Scaffold is transparent on this tab too —
-      // both layers must be clear. The background behind is the Android
-      // window, synced to the theme mode by PlezyActivity. The AppBar
-      // above and the guide cells below still paint their own colors.
-      backgroundColor: Colors.transparent,
-      appBar: AppBar(
+    return SettingsBuilder(
+      prefs: const [SettingsService.cableBoxGuideBeta],
+      builder: (context) {
+        // 1.6.37: the cable box guide beta replaces the whole Live TV
+        // tab — no old guide surface (no AppBar chips, no What's On,
+        // no Recordings tab) while it is on. The gate is the pref AND
+        // a TV/tablet form factor: the phone keeps the usual guide
+        // either way. Toggling the pref rebuilds this subtree at once,
+        // no restart. The far-left rail is outside this screen and
+        // never changes.
+        if (_cableBoxBetaEnabled(context, useSideNav)) return _buildBetaScaffold();
+        final isRecordings = _currentTab == LiveTvTab.recordings;
+        return Scaffold(
+          // Build #17: transparent, so the Live TV mini-player's video hole
+          // can reveal the native surface below the Flutter view. The
+          // MainScreen portrait Scaffold is transparent on this tab too —
+          // both layers must be clear. The background behind is the Android
+          // window, synced to the theme mode by PlezyActivity. The AppBar
+          // above and the guide cells below still paint their own colors.
+          backgroundColor: Colors.transparent,
+          appBar: AppBar(
         title: useSideNav ? TabChipStrip(children: _buildTabChipItems()) : Text(t.liveTv.title),
         actions: DesktopAppBarHelper.buildAdjustedActions([
           FocusableActionBar(
@@ -1397,6 +1409,51 @@ class _LiveTvScreenState extends State<LiveTvScreen>
       // Horizontal-only SafeArea: chips, guide, and lists clear a landscape
       // notch or iPhone Duo's portrait sensor column.
       body: SafeArea(top: false, bottom: false, child: _buildLiveTvBody(useSideNav)),
+        );
+      },
+    );
+  }
+
+  /// The beta gate: the Advanced toggle on, and a TV/tablet form factor
+  /// (side nav, or a tablet diagonal). Phones never get the beta guide.
+  bool _cableBoxBetaEnabled(BuildContext context, bool useSideNav) =>
+      context.settingsRead(SettingsService.cableBoxGuideBeta) &&
+      (useSideNav || PlatformDetector.isTablet(context));
+
+  /// The beta Live TV tab: the TiviMate-style guide as the whole tab,
+  /// on a transparent Scaffold so the preview's video hole shows
+  /// through (same rule as the usual guide's mini-player). No AppBar —
+  /// the chips, What's On and Recordings tabs are old-guide surfaces
+  /// and are gone while the beta is on; the beta guide carries its own
+  /// search, refresh and recordings entry points. Default-tab fallback
+  /// (§9.1) is structural: the beta always opens the guide, seeded to
+  /// the Favorites group only when the saved default tab is favorites
+  /// (`_showFavoritesOnly`); a saved whatsOn/recordings default lands
+  /// on the guide, filter off.
+  Widget _buildBetaScaffold() {
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: CableBoxGuideScreen(
+          channels: _visibleChannels,
+          categoriesByServer: _guideCategoriesByServer,
+          isFavoriteChannel: _isFavoriteChannel,
+          onToggleFavorite: _toggleFavorite,
+          onHideChannel: _hideChannel,
+          channelCategory: _channelCategory,
+          onToggleCategory: _toggleChannelCategory,
+          onNavigateUp: focusTabBar,
+          onBack: onTabBarBack,
+          onManualRefresh: manualRefresh,
+          isLoading: _isLoading,
+          error: _error,
+          onRetryLoad: _loadChannels,
+          allChannelsHidden: _guideShowsHiddenEmptyState,
+          initialFavorites: _showFavoritesOnly,
+        ),
+      ),
     );
   }
 

@@ -5,6 +5,8 @@ import '../media/library_query.dart';
 
 import 'package:uuid/uuid.dart';
 
+import '../models/plex/plex_home_user.dart';
+import '../profiles/plex_home_cache_codec.dart';
 import '../profiles/profile.dart';
 import '../utils/log_redaction_manager.dart';
 import 'base_shared_preferences_service.dart';
@@ -525,6 +527,27 @@ class StorageService extends BaseSharedPreferencesService {
 
   Future<void> clearAllPlexHomeUsersCache() async {
     await _clearKeysWithPrefix(_prefixPlexHomeUsers);
+  }
+
+  /// All cached Plex Home users across every Plex account, read from the
+  /// `plex_home_users_{connectionId}` slots. Best-effort: an undecodable
+  /// slot is skipped, never thrown. Used by the log-submit redactor
+  /// ([collectPlexHomeUserNamesForLogSubmit]) so profile display names
+  /// are blanked before a debug log leaves the device — Plex Home users
+  /// are virtual profiles with no `Profile` row, so the registry alone
+  /// never sees their names.
+  List<PlexHomeUser> readAllCachedPlexHomeUsers() {
+    final users = <PlexHomeUser>[];
+    for (final key in prefs.keys.where((k) => k.startsWith(_prefixPlexHomeUsers))) {
+      final raw = readNullableString(key);
+      if (raw == null) continue;
+      try {
+        users.addAll(decodePlexHomeUsersCache(raw));
+      } catch (_) {
+        continue;
+      }
+    }
+    return users;
   }
 
   // `lastUsedAt` for ordering and future filtering of profiles by recency

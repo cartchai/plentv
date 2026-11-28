@@ -124,6 +124,7 @@ class _SettingsScreenState extends State<SettingsScreen> with FocusableTab, Moun
   static const _kAutoHidePerformanceOverlay = 'auto_hide_performance_overlay';
   static const _kShow3dButtonDebug = 'show_3d_button_debug';
   static const _kPanelWindowMemory = 'panel_window_memory';
+  static const _kCableBoxGuideBeta = 'cable_box_guide_beta';
   static const _kViewLogs = 'view_logs';
   static const _kClearImageCache = 'clear_image_cache';
   static const _kResetSettings = 'reset_settings';
@@ -600,6 +601,17 @@ class _SettingsScreenState extends State<SettingsScreen> with FocusableTab, Moun
           icon: Symbols.memory_rounded,
           title: t.settings.panelWindowMemory,
           subtitle: t.settings.panelWindowMemoryDescription,
+        ),
+        // 1.6.37 (cable box guide beta): the beta guide switch. TV,
+        // tablet and Quest only — the phone keeps the usual guide even
+        // when this is on. Default OFF; takes effect straight away, no
+        // restart, because the Live TV screen rebuilds on this pref.
+        SettingSwitchTile(
+          focusNode: _focusTracker.get(_kCableBoxGuideBeta),
+          pref: settings.SettingsService.cableBoxGuideBeta,
+          icon: Symbols.live_tv_rounded,
+          title: t.settings.cableBoxGuideBeta,
+          subtitle: t.settings.cableBoxGuideBetaDescription,
         ),
         // 1.6.23: Super Spoof moved to its own page — this row opens
         // it. The master toggle and the four sub-settings live in

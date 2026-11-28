@@ -1,0 +1,2940 @@
+// 1.6.37 (cable box guide beta): the TiviMate-style Live TV guide —
+// the whole Live TV tab when Settings → Advanced → "Cable box guide
+// (beta)" is on, on TV / tablet / Quest only. The phone keeps the usual
+// guide either way, and with the beta off this screen is never built.
+//
+// Layout (TiviMate 5.x, measured): preview window top-left, info pane
+// top-right following focus, groups column sliding in from the left,
+// channel rows with programme blocks sized by duration, thin now-line.
+// Colours: bg #131619, cells #1B1E21, accent #2196F3, header #90CAF9,
+// focus = white pill. No old PlenTV guide surface is visible here —
+// the §7 fate table is the checklist; every item marked "goes" is gone
+// in this screen, and the OFF path (GuideTab) is untouched.
+//
+// Performance (binding, spec §8): the guide pipeline rules from 1.6.32 /
+// 1.6.34 carry over — EPG is fetched lazily per visible row only, the
+// idle sweep is bounded (2 s idle, 8/pass, max 5), group switching is a
+// pure in-memory filter over the loaded rows (no re-fetch, no
+// re-materialization), and focus moves never rebuild the guide data —
+// only the visible rows repaint. The 1.6.35 Show more rule applies too:
+// nothing in the beta paths loads a whole category eagerly.
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
+import 'package:material_symbols_icons/symbols.dart';
+import 'package:provider/provider.dart';
+
+import '../../../exceptions/media_server_exceptions.dart';
+import '../../../focus/dpad_navigator.dart';
+import '../../../focus/dpad_select_long_press_controller.dart';
+import '../../../focus/key_event_utils.dart';
+import '../../../i18n/strings.g.dart';
+import '../../../media/ids.dart';
+import '../../../media/iptv_client.dart';
+import '../../../media/iptv_live_tv.dart';
+import '../../../media/media_server_client.dart';
+import '../../../mixins/mounted_set_state_mixin.dart';
+import '../../../models/livetv_channel.dart';
+import '../../../models/livetv_program.dart';
+import '../../../models/media_grab_operation.dart';
+import '../../../mpv/player/player.dart';
+import '../../../mpv/video.dart';
+import '../../../providers/multi_server_provider.dart';
+import '../../../services/iptv/iptv_epg_sources.dart';
+import '../../../services/iptv/iptv_playback_activity.dart';
+import '../../../services/lowend/epg_cadence_log.dart';
+import '../../../services/settings_service.dart';
+import '../../../utils/app_logger.dart';
+import '../../../utils/live_tv_matching.dart';
+import '../../../utils/live_tv_player_navigation.dart';
+import '../../../widgets/app_icon.dart';
+import '../../../widgets/optimized_media_image.dart';
+import '../../settings/iptv_categories_screen.dart';
+import '../../settings/iptv_epg_assign_screen.dart';
+import '../../settings/iptv_refusals_screen.dart';
+import '../epg_channel_detail_sheet.dart';
+import '../live_tv_mini_player.dart';
+import '../live_tv_server_iteration.dart';
+import '../livetv_recording_actions.dart';
+import '../tabs/recordings_tab.dart';
+import 'cable_box_guide_menus.dart';
+
+/// The beta guide screen. [channels] is the visible lineup (hidden
+/// channels already removed) with NO source/category/favourites filter
+/// applied — the beta does its own grouping and filtering in memory.
+class CableBoxGuideScreen extends StatefulWidget {
+  final List<LiveTvChannel> channels;
+
+  /// Visible live categories per IPTV server id, in provider order.
+  final Map<String, List<({String id, String name})>> categoriesByServer;
+  final bool Function(LiveTvChannel channel)? isFavoriteChannel;
+  final void Function(LiveTvChannel)? onToggleFavorite;
+
+  /// Hide a channel. IPTV channels only — the menu omits the item for
+  /// Plex/Jellyfin/Emby, same as the usual guide.
+  final void Function(LiveTvChannel)? onHideChannel;
+
+  /// The channel's category for the context menu, resolved at menu-open
+  /// time. Null when the channel has no IPTV category.
+  final Future<({String id, String name, bool hidden})?> Function(LiveTvChannel channel)? channelCategory;
+
+  /// Flip a whole category's hidden state.
+  final void Function(LiveTvChannel channel, String categoryId, String categoryName)? onToggleCategory;
+
+  /// Move focus out to the far-left rail (LEFT from the groups column).
+  final VoidCallback? onNavigateUp;
+
+  /// Leave the Live TV tab (BACK from the guide root — D3: does NOT
+  /// exit the app, unlike TiviMate).
+  final VoidCallback? onBack;
+
+  /// Manual guide refresh (stale-feed status strip).
+  final VoidCallback? onManualRefresh;
+  final bool isLoading;
+  final String? error;
+  final VoidCallback? onRetryLoad;
+
+  /// True when every loaded channel is hidden — the beta shows the
+  /// all-hidden empty state with a way into the categories screen.
+  final bool allChannelsHidden;
+
+  /// Seed for the initial group from Settings → Live TV → Default tab:
+  /// 'favorites' opens the beta on the Favorites group.
+  final bool initialFavorites;
+
+  /// Test seams for the preview player: a fake player factory, a
+  /// placeholder video surface, and a fullscreen stub. The real paths
+  /// construct a native [Player], render the real video surface, and
+  /// open the full player — no native surface is ever created in
+  /// widget tests.
+  final Player Function()? debugPlayerFactory;
+  final Widget Function(BuildContext context, Player player)? debugVideoBuilder;
+  final Future<void> Function(LiveTvChannel channel)? debugFullscreenHandler;
+
+  const CableBoxGuideScreen({
+    super.key,
+    required this.channels,
+    this.categoriesByServer = const {},
+    this.isFavoriteChannel,
+    this.onToggleFavorite,
+    this.onHideChannel,
+    this.channelCategory,
+    this.onToggleCategory,
+    this.onNavigateUp,
+    this.onBack,
+    this.onManualRefresh,
+    this.isLoading = false,
+    this.error,
+    this.onRetryLoad,
+    this.allChannelsHidden = false,
+    this.initialFavorites = false,
+    this.debugPlayerFactory,
+    this.debugVideoBuilder,
+    this.debugFullscreenHandler,
+  });
+
+  @override
+  State<CableBoxGuideScreen> createState() => CableBoxGuideScreenState();
+}
+
+/// One row of the groups column: a selectable group item, or a
+/// collapsible server header above its categories.
+sealed class _GroupRow {
+  const _GroupRow();
+}
+
+final class _GroupItemRow extends _GroupRow {
+  const _GroupItemRow(this.group, this.label, {this.icon});
+  final CableBoxGroup group;
+  final String label;
+  final IconData? icon;
+}
+
+final class _GroupServerHeaderRow extends _GroupRow {
+  const _GroupServerHeaderRow(this.serverId, this.serverName, this.expanded);
+  final String serverId;
+  final String serverName;
+  final bool expanded;
+}
+
+enum _CableBoxZone { groups, grid }
+
+/// What overlay sits above the guide (at most one): the future-programme
+/// dropdown, the programme detail view, the long-OK context menu, or the
+/// search screen. BACK closes the topmost one first.
+enum _CableBoxOverlay { none, dropdown, detail, contextMenu, search }
+
+class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSetStateMixin, WidgetsBindingObserver {
+  // TiviMate 5.x measured palette / geometry (spec §2.2, §4.1): the
+  // reference is 1920×1080; everything scales linearly from there.
+  static const _background = Color(0xFF131619);
+  static const _cell = Color(0xFF1B1E21);
+  static const _cellPast = Color(0xFF17191B);
+  static const _accent = Color(0xFF2196F3);
+  static const _headerText = Color(0xFF90CAF9);
+  static const _panel = Color(0xFF232629);
+  static const _mutedText = Color(0xFF9AA0A6);
+
+  /// Programme cells: 320 px per 30 min at 1920 wide.
+  static const _slotWidthAt1920 = 320.0;
+
+  /// Channel rows: 78 px pitch at 1080 high.
+  static const _rowHeightAt1080 = 78.0;
+
+  /// Channel column: number + logo tile + name.
+  static const _channelColumnWidthAt1920 = 360.0;
+
+  /// Groups column width at 1920 wide.
+  static const _groupsWidthAt1920 = 480.0;
+
+  /// Preview window: 640×360 at 1920×1080 (~⅓ screen wide).
+  static const _previewWidthAt1920 = 640.0;
+  static const _previewHeightAt1080 = 360.0;
+
+  static const _minutesPerSlot = 30;
+  static const _gridHours = 6;
+
+  /// The guide window is only auto re-anchored when it was live-anchored
+  /// and has drifted fully into the past.
+  static const _realignAfterAway = Duration(minutes: 30);
+
+  late final LiveTvMiniPlayerController _miniPlayer;
+  bool _miniPlayerVisible = false;
+
+  void _onMiniPlayerChanged() {
+    final visible = _miniPlayer.status != LiveTvMiniPlayerStatus.idle;
+    if (visible == _miniPlayerVisible) return;
+    _miniPlayerVisible = visible;
+    setStateIfMounted(() {});
+  }
+
+  // Guide data: the server-wide load (non-IPTV servers only — IPTV rows
+  // come from the per-channel lazy fetch below) plus the per-channel
+  // IPTV EPG state, copied from GuideTab's proven shape.
+  List<LiveTvProgram> _programs = [];
+  Map<String, List<LiveTvProgram>> _programsByChannelScope = const {};
+  Set<String> _scheduledRecordingKeys = const {};
+  Map<String, bool> _recordingOverrides = const {};
+  bool _isLoading = true;
+  bool _hasLoadedOnce = false;
+  int _programLoadGeneration = 0;
+
+  final Set<String> _iptvEpgInFlight = {};
+  final Set<String> _iptvEpgLoaded = {};
+  final Set<String> _iptvEpgFailed = {};
+  final Set<String> _iptvEpgRefused = {};
+  final Set<String> _iptvEpgLoadedEmpty = {};
+  final Set<String> _iptvEpgLoadedEmptyRetried = {};
+  Object? _iptvEpgLastError;
+  DateTime? _staleGuideUpdatedAt;
+  DateTime? _staleGuideStampCheckedAt;
+  final Map<String, int> _iptvEpgVersionByServer = {};
+  final Map<IptvLiveTvSupport, VoidCallback> _iptvEpgVersionListeners = {};
+
+  late DateTime _gridStart;
+  late DateTime _gridEnd;
+
+  final ScrollController _headerHorizontalController = ScrollController();
+  final ScrollController _gridHorizontalController = ScrollController();
+  final ScrollController _channelVerticalController = ScrollController();
+  final ScrollController _gridVerticalController = ScrollController();
+  bool _syncingScroll = false;
+  bool _channelColumnSyncScheduled = false;
+  double _pendingChannelColumnOffset = 0;
+
+  final FocusNode _guideFocusNode = FocusNode(debugLabel: 'cable_box_guide');
+  final _selectLongPressController = DpadSelectLongPressController();
+
+  /// Per-minute ticker: advances the clock, the now-line, and the
+  /// live-window drift check. The now-line and clock listen to this
+  /// notifier directly — the tick never rebuilds the whole guide.
+  final ValueNotifier<int> _nowTickNotifier = ValueNotifier<int>(0);
+  Timer? _nowTickTimer;
+  DateTime? _hiddenSince;
+  bool _nowWasInWindow = true;
+
+  // Focus state. [_focusedCell] -1 is the channel cell; otherwise the
+  // index into the row's programme list. [_focusedProgram] is resolved
+  // from the row + cell so the info pane and activation see the same
+  // programme the grid renders.
+  _CableBoxZone _focusZone = _CableBoxZone.grid;
+  int _focusedRow = 0;
+  int _focusedCell = -1;
+  LiveTvProgram? _focusedProgram;
+  bool _hasFocus = false;
+
+  // Groups column.
+  bool _groupsOpen = false;
+  CableBoxGroup _selectedGroup = const CableBoxAllChannelsGroup();
+  String? _expandedServerId;
+  int _groupsFocusIndex = 0;
+
+  // Overlays.
+  _CableBoxOverlay _overlay = _CableBoxOverlay.none;
+  CableBoxMenuTarget? _dropdownTarget;
+  CableBoxMenuTarget? _detailTarget;
+  CableBoxMenuTarget? _menuTarget;
+  bool _menuChannelOptionsPage = false;
+
+  /// Long-Left (hold Left > 500 ms) jumps to now. The timer fires once
+  /// per hold; the following KeyUp is swallowed so it cannot also move
+  /// the cursor left.
+  Timer? _longLeftTimer;
+  bool _longLeftFired = false;
+
+  /// Memoized filtered channel list (1.2.17 lesson): filtering 55k rows
+  /// on every focus-move rebuild would pay a full scan per frame. The
+  /// filter only changes when the channel list identity or the selected
+  /// group changes.
+  List<LiveTvChannel>? _filteredCache;
+  List<LiveTvChannel>? _filteredCacheSource;
+  CableBoxGroup? _filteredCacheGroup;
+
+  List<LiveTvChannel> get _filteredChannels {
+    if (identical(_filteredCacheSource, widget.channels) &&
+        _filteredCacheGroup == _selectedGroup &&
+        _filteredCache != null) {
+      return _filteredCache!;
+    }
+    final all = widget.channels;
+    final filtered = switch (_selectedGroup) {
+      CableBoxAllChannelsGroup() => all,
+      CableBoxFavoritesGroup() =>
+        all.where((c) => widget.isFavoriteChannel?.call(c) ?? false).toList(growable: false),
+      CableBoxServerGroup(:final serverId) =>
+        all.where((c) => c.serverId == serverId).toList(growable: false),
+      CableBoxCategoryGroup(:final serverId, :final categoryId) =>
+        all.where((c) => c.serverId == serverId && c.categoryId == categoryId).toList(growable: false),
+    };
+    _filteredCache = filtered;
+    _filteredCacheSource = widget.channels;
+    _filteredCacheGroup = _selectedGroup;
+    return filtered;
+  }
+
+  /// Geometry, scaled linearly from the 1920×1080 reference.
+  double get _wScale => MediaQuery.sizeOf(context).width / 1920;
+  double get _hScale => MediaQuery.sizeOf(context).height / 1080;
+  double get _slotWidth => _slotWidthAt1920 * _wScale;
+  double get _rowHeight => _rowHeightAt1080 * _hScale;
+  double get _channelColumnWidth => _channelColumnWidthAt1920 * _wScale;
+  double get _groupsWidth => _groupsWidthAt1920 * _wScale;
+  double get _previewWidth => _previewWidthAt1920 * _wScale;
+  double get _previewHeight => _previewHeightAt1080 * _hScale;
+  double get _headerHeight => 48 * _hScale;
+  double get _topBandHeight => _previewHeight + 32 * _hScale;
+
+  /// Pixels per second of guide time at the current width.
+  double get _pxPerSecond => _slotWidth / (_minutesPerSlot * 60);
+
+  /// Full width of the programme area (the 6 h window in pixels).
+  double get _gridContentWidth => _gridHours * 3600 * _pxPerSecond;
+
+  int get _gridStartEpoch => _gridStart.millisecondsSinceEpoch ~/ 1000;
+  int get _gridEndEpoch => _gridEnd.millisecondsSinceEpoch ~/ 1000;
+
+  @override
+  void initState() {
+    super.initState();
+    _miniPlayer = LiveTvMiniPlayerController(playerFactory: widget.debugPlayerFactory);
+    _miniPlayer.addListener(_onMiniPlayerChanged);
+    _selectedGroup = widget.initialFavorites
+        ? const CableBoxFavoritesGroup()
+        : const CableBoxAllChannelsGroup();
+    _initTimeRange();
+    _loadPrograms();
+    _gridHorizontalController.addListener(_syncGridToHeader);
+    _headerHorizontalController.addListener(_syncHeaderToGrid);
+    _gridVerticalController.addListener(_onGuideVerticalScroll);
+    _nowTickTimer = Timer.periodic(const Duration(seconds: 30), (_) => _onNowTick());
+    WidgetsBinding.instance.addObserver(this);
+    // The idle sweep starts 2 s after the guide opens (and re-arms on
+    // scroll and group change).
+    _scheduleEpgSweep();
+    // First-run hint toast, once ever: "Long OK: open menu / Left: show
+    // groups / Long Left: jump to now".
+    final service = SettingsService.instance;
+    if (!service.read(SettingsService.cableBoxGuideHintShown)) {
+      unawaited(service.write(SettingsService.cableBoxGuideHintShown, true));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(t.liveTv.cableBox.firstRunHint)),
+        );
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(CableBoxGuideScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.channels, widget.channels)) {
+      _programsByChannelScope = _indexProgramsByChannel(_programs, widget.channels);
+      _epgSweepPassesDone = 0;
+      _scheduleEpgSweep();
+    }
+    final filtered = _filteredChannels;
+    if (filtered.isNotEmpty && _focusedRow >= filtered.length) {
+      _focusedRow = filtered.length - 1;
+      _resolveFocusedProgram();
+    }
+  }
+
+  @override
+  void dispose() {
+    _programLoadGeneration++;
+    _epgSweepIdleTimer?.cancel();
+    _nowTickTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _miniPlayer.removeListener(_onMiniPlayerChanged);
+    unawaited(_miniPlayer.dispose());
+    for (final entry in _iptvEpgVersionListeners.entries) {
+      entry.key.epgVersionNotifier.removeListener(entry.value);
+    }
+    _iptvEpgVersionListeners.clear();
+    _selectLongPressController.dispose();
+    _longLeftTimer?.cancel();
+    _guideFocusNode.dispose();
+    _gridVerticalController.dispose();
+    _gridHorizontalController.removeListener(_syncGridToHeader);
+    _headerHorizontalController.removeListener(_syncHeaderToGrid);
+    _channelVerticalController.dispose();
+    _gridHorizontalController.dispose();
+    _headerHorizontalController.dispose();
+    _nowTickNotifier.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _hiddenSince = null;
+      _epgSweepPassesDone = 0;
+      _iptvEpgLoadedEmptyRetried.clear();
+      _scheduleEpgSweep();
+      setStateIfMounted(() {});
+      _catchUpIfStale();
+    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      _hiddenSince ??= DateTime.now();
+    }
+  }
+
+  // --- Time window + programme loading ---------------------------------
+
+  void _initTimeRange() {
+    final now = DateTime.now();
+    _gridStart = DateTime(now.year, now.month, now.day, now.hour);
+    if (now.minute >= 30) {
+      _gridStart = _gridStart.add(const Duration(minutes: 30));
+    }
+    _gridStart = _gridStart.subtract(const Duration(hours: 1));
+    _gridEnd = _gridStart.add(const Duration(hours: _gridHours));
+    _nowWasInWindow = true;
+  }
+
+  void _shiftTimeRange(int hours) {
+    setState(() {
+      _gridStart = _gridStart.add(Duration(hours: hours));
+      _gridEnd = _gridStart.add(const Duration(hours: _gridHours));
+      _nowWasInWindow = _nowInWindow(DateTime.now());
+    });
+    _loadPrograms();
+  }
+
+  void _jumpToNow() {
+    _initTimeRange();
+    _loadPrograms();
+    if (_focusedCell >= 0) {
+      _focusedCell = -1;
+      _focusedProgram = null;
+    }
+    _scrollToNow();
+  }
+
+  bool _nowInWindow(DateTime now) => !now.isBefore(_gridStart) && now.isBefore(_gridEnd);
+
+  void _onNowTick() {
+    if (!mounted) return;
+    if (_nowWasInWindow && !_nowInWindow(DateTime.now())) _jumpToNow();
+    _nowTickNotifier.value++;
+  }
+
+  void _catchUpIfStale() {
+    if (_isLoading) return;
+    final hiddenSince = _hiddenSince;
+    _hiddenSince = null;
+    final now = DateTime.now();
+    if (_nowWasInWindow && !_nowInWindow(now)) {
+      _jumpToNow();
+    } else if (_nowInWindow(now) && hiddenSince != null && now.difference(hiddenSince) >= _realignAfterAway) {
+      _scrollToNow();
+    }
+  }
+
+  bool _isCurrentProgramLoad(int generation) => mounted && generation == _programLoadGeneration;
+
+  /// Server-wide programme load. IPTV servers are SKIPPED here on
+  /// purpose: their rows come from the per-channel lazy fetch
+  /// ([_ensureIptvEpg]), which is what actually serves them — a
+  /// server-wide IPTV fetch would be the eager whole-catalog load the
+  /// 1.6.32/1.6.34 rules forbid. Plex/Jellyfin/Emby have no per-channel
+  /// fetch, so they load here, plus the scheduled-recording keys for
+  /// the record dot.
+  Future<void> _loadPrograms() async {
+    if (!mounted) return;
+    _resetIptvEpgState();
+    final loadGeneration = ++_programLoadGeneration;
+    final requestGridStart = _gridStart;
+    final requestGridEnd = _gridEnd;
+    final startEpoch = requestGridStart.millisecondsSinceEpoch ~/ 1000;
+    final endEpoch = requestGridEnd.millisecondsSinceEpoch ~/ 1000;
+    final from = DateTime.fromMillisecondsSinceEpoch(startEpoch * 1000, isUtc: true);
+    final to = DateTime.fromMillisecondsSinceEpoch(endEpoch * 1000, isUtc: true);
+    setState(() => _isLoading = true);
+
+    try {
+      final allPrograms = <LiveTvProgram>[];
+      final scheduledRecordingKeys = <String>{};
+      final multiServer = context.read<MultiServerProvider>();
+
+      await forEachLiveTvServer(
+        multiServer,
+        resolveClient: multiServer.getClientForServer,
+        isCurrent: () => _isCurrentProgramLoad(loadGeneration),
+        body: (client, serverInfo) async {
+          if (client.liveTv is IptvLiveTvSupport) return;
+          final programs = await client.liveTv.fetchSchedule(from: from, to: to);
+          if (!_isCurrentProgramLoad(loadGeneration)) return;
+          allPrograms.addAll(programs);
+          await _addScheduledRecordingKeysForServer(
+            client: client,
+            serverId: ServerId(serverInfo.serverId),
+            keys: scheduledRecordingKeys,
+            isCurrent: () => _isCurrentProgramLoad(loadGeneration),
+          );
+        },
+        onError: (client, serverInfo, error, stackTrace) {
+          if (!_isCurrentProgramLoad(loadGeneration)) return;
+          appLogger.e('Failed to load programs from server ${serverInfo.serverId}', error: error);
+        },
+      );
+
+      if (!_isCurrentProgramLoad(loadGeneration)) return;
+      final programsByChannelScope = _indexProgramsByChannel(allPrograms, widget.channels);
+
+      setState(() {
+        _programs = allPrograms;
+        _programsByChannelScope = programsByChannelScope;
+        _scheduledRecordingKeys = scheduledRecordingKeys;
+        _recordingOverrides = const {};
+        _isLoading = false;
+        _hasLoadedOnce = true;
+        if (_focusZone == _CableBoxZone.grid && _focusedCell >= 0 && _focusedProgram != null) {
+          final focused = _focusedProgram;
+          if (!_programs.any((p) => identical(p, focused))) {
+            _resolveFocusedProgram();
+          }
+        }
+      });
+      _scrollToNow(loadGeneration: loadGeneration);
+    } catch (e, stackTrace) {
+      if (!_isCurrentProgramLoad(loadGeneration)) return;
+      appLogger.e('Failed to load guide programs', error: e, stackTrace: stackTrace);
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Map<String, List<LiveTvProgram>> _indexProgramsByChannel(List<LiveTvProgram> programs, List<LiveTvChannel> channels) {
+    final programsByIdentifier = <String, List<LiveTvProgram>>{};
+    for (final program in programs) {
+      final identifier = program.channelIdentifier?.trim();
+      if (identifier == null || identifier.isEmpty) continue;
+      (programsByIdentifier[identifier] ??= []).add(program);
+    }
+
+    final indexed = <String, List<LiveTvProgram>>{};
+    for (final channel in channels) {
+      final candidates = <LiveTvProgram>{};
+      candidates.addAll(programsByIdentifier[channel.key] ?? const []);
+      final identifier = channel.identifier;
+      if (identifier != null && identifier != channel.key) {
+        candidates.addAll(programsByIdentifier[identifier] ?? const []);
+      }
+      final matching = candidates.where((program) => liveTvProgramMatchesChannel(program, channel)).toList()
+        ..sort((a, b) => (a.beginsAt ?? 0).compareTo(b.beginsAt ?? 0));
+      indexed[liveTvChannelScopeKey(channel)] = matching;
+    }
+    return indexed;
+  }
+
+  /// The programmes for a channel in the current window. REAL programmes
+  /// only — the beta shows BLANK cells where there is no EPG (spec §6.5),
+  /// never "No information" blocks.
+  List<LiveTvProgram> _getProgramsForChannel(LiveTvChannel channel) {
+    return _programsByChannelScope[liveTvChannelScopeKey(channel)] ?? const <LiveTvProgram>[];
+  }
+
+  /// The IPTV live-TV support for [channel]'s server, or null when the
+  /// channel is not served by an IPTV connection.
+  IptvLiveTvSupport? _iptvSupportFor(LiveTvChannel channel) {
+    final serverId = channel.serverId;
+    if (serverId == null) return null;
+    final client = context.read<MultiServerProvider>().getClientForServer(ServerId(serverId));
+    final liveTv = client?.liveTv;
+    return liveTv is IptvLiveTvSupport ? liveTv : null;
+  }
+
+  MediaServerClient? _clientForChannel(LiveTvChannel channel) {
+    final serverId = channel.serverId;
+    if (serverId == null) return null;
+    return context.read<MultiServerProvider>().getClientForServer(ServerId(serverId));
+  }
+
+  void _subscribeIptvEpgVersion(IptvLiveTvSupport support) {
+    if (_iptvEpgVersionListeners.containsKey(support)) return;
+    void listener() {
+      if (!mounted) return;
+      final channelKey = support.lastEpgBumpChannelKey;
+      if (channelKey == null) {
+        setState(() {});
+        return;
+      }
+      _healIptvEpgRow(support, channelKey);
+    }
+
+    _iptvEpgVersionListeners[support] = listener;
+    support.epgVersionNotifier.addListener(listener);
+  }
+
+  void _healIptvEpgRow(IptvLiveTvSupport support, String channelKey) {
+    LiveTvChannel? channel;
+    for (final candidate in widget.channels) {
+      if (candidate.key != channelKey) continue;
+      if (!identical(_iptvSupportFor(candidate), support)) continue;
+      channel = candidate;
+      break;
+    }
+    if (channel == null) return;
+    final scopeKey = liveTvChannelScopeKey(channel);
+    _iptvEpgLoaded.remove(scopeKey);
+    _iptvEpgLoadedEmpty.remove(scopeKey);
+    _ensureIptvEpg(channel);
+  }
+
+  /// Start the lazy per-channel EPG fetch for [channel] when it is an
+  /// IPTV channel whose guide has not been loaded (or failed) for this
+  /// window. Called from the row builder, so only rows the grid actually
+  /// builds — the visible ones plus cache extent — ever fetch. A fetch
+  /// in flight is never duplicated.
+  void _ensureIptvEpg(LiveTvChannel channel, {bool force = false}) {
+    final support = _iptvSupportFor(channel);
+    if (support == null) return;
+    _subscribeIptvEpgVersion(support);
+    final scopeKey = liveTvChannelScopeKey(channel);
+    final serverId = channel.serverId;
+    if (serverId != null && _iptvEpgVersionByServer[serverId] != support.epgVersion) {
+      _iptvEpgVersionByServer[serverId] = support.epgVersion;
+      _iptvEpgLoaded.clear();
+      _iptvEpgFailed.clear();
+      _iptvEpgRefused.clear();
+      _iptvEpgLoadedEmpty.clear();
+      _iptvEpgLoadedEmptyRetried.clear();
+    }
+    if (_iptvEpgLoaded.contains(scopeKey) || _iptvEpgInFlight.contains(scopeKey)) return;
+    if (_iptvEpgFailed.contains(scopeKey)) return;
+
+    _iptvEpgInFlight.add(scopeKey);
+    final requestStart = _gridStart;
+    final requestEnd = _gridEnd;
+    unawaited(
+      support
+          .fetchEpgForChannel(channel.key, from: requestStart, to: requestEnd, force: force)
+          .then((programs) {
+            if (!mounted) return;
+            final superseded = _gridStart != requestStart || _gridEnd != requestEnd;
+            var rearmSweep = false;
+            setState(() {
+              _iptvEpgInFlight.remove(scopeKey);
+              if (superseded) return;
+              _iptvEpgLoaded.add(scopeKey);
+              if (programs.isEmpty) {
+                _iptvEpgLoadedEmpty.add(scopeKey);
+                rearmSweep = !_iptvEpgLoadedEmptyRetried.contains(scopeKey) && _epgSweepPassesDone < _epgSweepMaxPasses;
+              } else {
+                _iptvEpgLoadedEmpty.remove(scopeKey);
+              }
+              _iptvEpgLastError = null;
+              _programsByChannelScope = {..._programsByChannelScope, scopeKey: programs};
+              _programs = [
+                ..._programs.where(
+                  (p) => !(p.channelIdentifier == channel.key && (p.key?.startsWith('epg:') ?? false)),
+                ),
+                ...programs,
+              ];
+            });
+            if (rearmSweep) _scheduleEpgSweep();
+            unawaited(_refreshStaleGuideStamp());
+          })
+          .catchError((Object e) async {
+            if (!mounted) return;
+            final refused =
+                MediaServerHttpException.from(e).statusCode == 403 || await _isAnyIptvSupportIn403Cooldown();
+            if (!mounted) return;
+            setState(() {
+              _iptvEpgInFlight.remove(scopeKey);
+              if (MediaServerHttpException.from(e).isCancellation) return;
+              _iptvEpgFailed.add(scopeKey);
+              if (refused) _iptvEpgRefused.add(scopeKey);
+              _iptvEpgLoadedEmpty.remove(scopeKey);
+              _iptvEpgLastError = e;
+            });
+            unawaited(_refreshStaleGuideStamp());
+          }),
+    );
+  }
+
+  /// Retry a failed channel's EPG fetch. While the 403 breaker is open a
+  /// retry cannot succeed — the row is marked refused instead of firing.
+  Future<void> _retryIptvEpg(LiveTvChannel channel) async {
+    final scopeKey = liveTvChannelScopeKey(channel);
+    if (await _isAnyIptvSupportIn403Cooldown()) {
+      if (mounted) setState(() => _iptvEpgRefused.add(scopeKey));
+      return;
+    }
+    _iptvEpgRefused.remove(scopeKey);
+    _iptvEpgFailed.remove(scopeKey);
+    _iptvEpgLoaded.remove(scopeKey);
+    _iptvEpgLoadedEmpty.remove(scopeKey);
+    _ensureIptvEpg(channel, force: true);
+    if (mounted) setState(() {});
+  }
+
+  void _resetIptvEpgState() {
+    _iptvEpgLoaded.clear();
+    _iptvEpgFailed.clear();
+    _iptvEpgRefused.clear();
+    _iptvEpgLoadedEmpty.clear();
+    _iptvEpgLoadedEmptyRetried.clear();
+    _iptvEpgLastError = null;
+    _staleGuideUpdatedAt = null;
+    _staleGuideStampCheckedAt = null;
+    _programsByChannelScope = const {};
+  }
+
+  // --- Idle EPG sweep (bounded: 2 s idle, 8/pass, max 5) ----------------
+
+  static const _epgSweepIdleDelay = Duration(seconds: 2);
+  static const _epgSweepChannelsPerPass = 8;
+  static const _epgSweepMaxPasses = 5;
+  Timer? _epgSweepIdleTimer;
+  int _epgSweepPassesDone = 0;
+
+  void _scheduleEpgSweep() {
+    _epgSweepIdleTimer?.cancel();
+    _epgSweepIdleTimer = Timer(_epgSweepIdleDelay, _runEpgSweepPass);
+  }
+
+  bool _hasUnfetchedEpgChannels() {
+    for (final channel in _filteredChannels) {
+      if (_iptvSupportFor(channel) == null) continue;
+      final scopeKey = liveTvChannelScopeKey(channel);
+      if (_iptvEpgInFlight.contains(scopeKey) || _iptvEpgFailed.contains(scopeKey)) continue;
+      if (_iptvEpgLoaded.contains(scopeKey)) {
+        if (_iptvEpgLoadedEmpty.contains(scopeKey) && !_iptvEpgLoadedEmptyRetried.contains(scopeKey)) return true;
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  Set<IptvLiveTvSupport> _visibleIptvSupports() {
+    final seen = <IptvLiveTvSupport>{};
+    for (final channel in widget.channels) {
+      final support = _iptvSupportFor(channel);
+      if (support != null) seen.add(support);
+    }
+    return seen;
+  }
+
+  Future<bool> _isAnyIptvSupportIn403Cooldown() async {
+    for (final support in _visibleIptvSupports()) {
+      if (await support.isIn403Cooldown) return true;
+    }
+    return false;
+  }
+
+  Future<void> _refreshStaleGuideStamp() async {
+    if (_staleGuideUpdatedAt != null) return;
+    final now = DateTime.now();
+    if (_staleGuideStampCheckedAt != null &&
+        now.difference(_staleGuideStampCheckedAt!) < const Duration(seconds: 1)) {
+      return;
+    }
+    _staleGuideStampCheckedAt = now;
+    DateTime? stalest;
+    for (final support in _visibleIptvSupports()) {
+      final statuses = await support.epgSourceStatuses();
+      for (final status in statuses.values) {
+        final lastSuccess = status.lastSuccess;
+        final lastFailure = status.lastFailure;
+        if (lastSuccess == null || lastFailure == null) continue;
+        if (!lastFailure.isAfter(lastSuccess)) continue;
+        if (stalest == null || lastSuccess.isBefore(stalest)) stalest = lastSuccess;
+      }
+    }
+    if (!mounted) return;
+    if (stalest != null) setState(() => _staleGuideUpdatedAt = stalest);
+  }
+
+  Future<void> _runEpgSweepPass() async {
+    _epgSweepIdleTimer = null;
+    if (!mounted) return;
+    if (_epgSweepPassesDone >= _epgSweepMaxPasses) return;
+    if (IptvPlaybackActivity.instance.isPlaying) {
+      EpgCadenceLog.recordSweepPass(
+        pass: _epgSweepPassesDone + 1,
+        started: 0,
+        skippedLoaded: 0,
+        skippedFailed: 0,
+        skippedInFlight: 0,
+        blockedByPlayback: true,
+      );
+      _scheduleEpgSweep();
+      return;
+    }
+    if (await _isAnyIptvSupportIn403Cooldown()) {
+      if (!mounted) return;
+      EpgCadenceLog.recordSweepPass(
+        pass: _epgSweepPassesDone + 1,
+        started: 0,
+        skippedLoaded: 0,
+        skippedFailed: 0,
+        skippedInFlight: 0,
+        blockedByPlayback: false,
+        blockedByRefusal: true,
+      );
+      _scheduleEpgSweep();
+      unawaited(_refreshStaleGuideStamp());
+      return;
+    }
+    if (!mounted) return;
+    var started = 0;
+    var skippedLoaded = 0;
+    var skippedFailed = 0;
+    var skippedInFlight = 0;
+    for (final channel in _filteredChannels) {
+      if (started >= _epgSweepChannelsPerPass) break;
+      final scopeKey = liveTvChannelScopeKey(channel);
+      if (_iptvEpgLoaded.contains(scopeKey)) {
+        if (_iptvEpgLoadedEmpty.contains(scopeKey) && !_iptvEpgLoadedEmptyRetried.contains(scopeKey)) {
+          _iptvEpgLoadedEmptyRetried.add(scopeKey);
+          _iptvEpgLoaded.remove(scopeKey);
+          _iptvEpgLoadedEmpty.remove(scopeKey);
+          _ensureIptvEpg(channel, force: true);
+          started++;
+          continue;
+        }
+        skippedLoaded++;
+        continue;
+      }
+      if (_iptvEpgInFlight.contains(scopeKey)) {
+        skippedInFlight++;
+        continue;
+      }
+      if (_iptvEpgFailed.contains(scopeKey)) {
+        skippedFailed++;
+        continue;
+      }
+      if (_iptvSupportFor(channel) == null) continue;
+      _ensureIptvEpg(channel);
+      started++;
+    }
+    _epgSweepPassesDone++;
+    EpgCadenceLog.recordSweepPass(
+      pass: _epgSweepPassesDone,
+      started: started,
+      skippedLoaded: skippedLoaded,
+      skippedFailed: skippedFailed,
+      skippedInFlight: skippedInFlight,
+      blockedByPlayback: false,
+    );
+    if (_epgSweepPassesDone < _epgSweepMaxPasses && _hasUnfetchedEpgChannels()) {
+      _scheduleEpgSweep();
+    }
+    unawaited(_refreshStaleGuideStamp());
+  }
+
+  // --- Recording keys (record dot) ---------------------------------------
+
+  Future<void> _addScheduledRecordingKeysForServer({
+    required MediaServerClient client,
+    required ServerId serverId,
+    required Set<String> keys,
+    bool Function()? isCurrent,
+  }) async {
+    final dvr = client.liveTvDvr;
+    if (dvr == null) return;
+    try {
+      final grabs = await dvr.fetchScheduledRecordings();
+      if (isCurrent?.call() == false) return;
+      for (final grab in grabs) {
+        _addRecordingKeysForGrab(grab, serverId: serverId, keys: keys);
+      }
+    } catch (e) {
+      if (isCurrent?.call() == false) return;
+      appLogger.d('Failed to load scheduled recordings for $serverId', error: e);
+    }
+
+    try {
+      final rules = await dvr.fetchRecordingRules(includeGrabs: true, includeStorage: false);
+      if (isCurrent?.call() == false) return;
+      for (final rule in rules) {
+        for (final grab in rule.grabOperations) {
+          _addRecordingKeysForGrab(grab, serverId: serverId, keys: keys);
+        }
+      }
+    } catch (e) {
+      if (isCurrent?.call() == false) return;
+      appLogger.d('Failed to load active recording grabs for $serverId', error: e);
+    }
+  }
+
+  void _addRecordingKeysForGrab(
+    MediaGrabOperation grab, {
+    required ServerId serverId,
+    required Set<String> keys,
+  }) {
+    if (!_isActiveScheduledGrab(grab)) return;
+    final program = grab.program;
+    if (program == null) return;
+    keys.addAll(_recordingKeysForProgram(program, fallbackServerId: serverId));
+  }
+
+  bool _isActiveScheduledGrab(MediaGrabOperation grab) {
+    final status = grab.status?.trim().toLowerCase();
+    return status == null || status.isEmpty || status == 'scheduled' || status == 'grabbing' || status == 'recording';
+  }
+
+  bool _isRecordingScheduled(LiveTvProgram program) {
+    final keys = _recordingKeysForProgram(program);
+    for (final key in keys) {
+      final override = _recordingOverrides[key];
+      if (override != null) return override;
+    }
+    if (program.recordingRuleKey != null) return true;
+    return keys.any(_scheduledRecordingKeys.contains);
+  }
+
+  void _handleRecordingStateChanged(LiveTvProgram program, bool isScheduled) {
+    final keys = _recordingKeysForProgram(program);
+    if (keys.isNotEmpty) {
+      setState(() {
+        _recordingOverrides = {..._recordingOverrides, for (final key in keys) key: isScheduled};
+      });
+    }
+    unawaited(_refreshScheduledRecordingKeys());
+  }
+
+  Future<void> _refreshScheduledRecordingKeys() async {
+    final loadGeneration = _programLoadGeneration;
+    final keys = <String>{};
+    final multiServer = context.read<MultiServerProvider>();
+    await forEachLiveTvServer(
+      multiServer,
+      resolveClient: multiServer.getClientForServer,
+      isCurrent: () => _isCurrentProgramLoad(loadGeneration),
+      body: (client, serverInfo) => _addScheduledRecordingKeysForServer(
+        client: client,
+        serverId: ServerId(serverInfo.serverId),
+        keys: keys,
+        isCurrent: () => _isCurrentProgramLoad(loadGeneration),
+      ),
+      onError: (client, serverInfo, error, stackTrace) {},
+    );
+    if (!_isCurrentProgramLoad(loadGeneration)) return;
+    setState(() => _scheduledRecordingKeys = keys);
+  }
+
+  Set<String> _recordingKeysForProgram(LiveTvProgram program, {String? fallbackServerId}) {
+    final serverId = liveTvNonEmpty(program.serverId) ?? liveTvNonEmpty(fallbackServerId);
+    if (serverId == null) return const <String>{};
+
+    final keys = <String>{};
+    void addMediaId(String? value) {
+      final normalized = liveTvNonEmpty(value);
+      if (normalized != null) keys.add(_recordingKey(ServerId(serverId), 'media', normalized));
+    }
+
+    addMediaId(program.ratingKey);
+    addMediaId(program.guid);
+    addMediaId(program.key);
+
+    final channelIdentifier = liveTvNonEmpty(program.channelIdentifier);
+    final beginsAt = program.beginsAt;
+    if (channelIdentifier != null && beginsAt != null) {
+      keys.add(_recordingKey(ServerId(serverId), 'slot', '$channelIdentifier|$beginsAt|${program.endsAt ?? ''}'));
+    }
+
+    return keys;
+  }
+
+  String _recordingKey(ServerId serverId, String type, String value) => '$serverId\u0000$type\u0000$value';
+
+  // --- Scroll sync --------------------------------------------------------
+
+  void _syncChannelColumnToGrid(double pixels) {
+    _pendingChannelColumnOffset = pixels;
+    if (_channelColumnSyncScheduled) return;
+    _channelColumnSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _channelColumnSyncScheduled = false;
+      if (_channelVerticalController.hasClients) {
+        _channelVerticalController.jumpTo(_pendingChannelColumnOffset);
+      }
+    });
+  }
+
+  void _syncGridToHeader() {
+    if (_syncingScroll) return;
+    _syncingScroll = true;
+    if (_headerHorizontalController.hasClients) {
+      _headerHorizontalController.jumpTo(_gridHorizontalController.offset);
+    }
+    _syncingScroll = false;
+  }
+
+  void _syncHeaderToGrid() {
+    if (_syncingScroll) return;
+    _syncingScroll = true;
+    if (_gridHorizontalController.hasClients) {
+      _gridHorizontalController.jumpTo(_headerHorizontalController.offset);
+    }
+    _syncingScroll = false;
+  }
+
+  void _onGuideVerticalScroll() {
+    _scheduleEpgSweep();
+    if (_gridVerticalController.hasClients) {
+      _syncChannelColumnToGrid(_gridVerticalController.offset);
+    }
+  }
+
+  void _scrollToNow({int? loadGeneration}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || (loadGeneration != null && !_isCurrentProgramLoad(loadGeneration))) return;
+      final now = DateTime.now();
+      final minutesSinceStart = now.difference(_gridStart).inMinutes;
+      final offset = (minutesSinceStart / _minutesPerSlot) * _slotWidth;
+      if (_gridHorizontalController.hasClients) {
+        _gridHorizontalController.jumpTo(
+          (offset - MediaQuery.sizeOf(context).width / 3).clamp(0, _gridHorizontalController.position.maxScrollExtent),
+        );
+      }
+    });
+  }
+
+  // --- Groups column -----------------------------------------------------
+
+  /// Flat rows for the groups column: Favorites, All channels, then one
+  /// collapsible server header per server, each with its own All-channels
+  /// row + provider categories in provider order when expanded.
+  /// Hidden categories never appear (they are not in the visible list).
+  List<_GroupRow> get _groupRows {
+    final rows = <_GroupRow>[
+      _GroupItemRow(const CableBoxFavoritesGroup(), t.liveTv.cableBox.favorites, icon: Symbols.star_rounded),
+      _GroupItemRow(const CableBoxAllChannelsGroup(), t.liveTv.cableBox.allChannels, icon: Symbols.list_rounded),
+    ];
+    final multiServer = context.read<MultiServerProvider>();
+    final serverIds = <String>[];
+    for (final channel in widget.channels) {
+      final id = channel.serverId;
+      if (id != null && !serverIds.contains(id)) serverIds.add(id);
+    }
+    for (final id in widget.categoriesByServer.keys) {
+      if (!serverIds.contains(id)) serverIds.add(id);
+    }
+    // Default: the first server expanded ('' collapses all explicitly).
+    final expandedId = _expandedServerId ?? (serverIds.isEmpty ? null : serverIds.first);
+    for (final serverId in serverIds) {
+      final name = multiServer.liveTvServerName(serverId);
+      final expanded = expandedId == serverId;
+      rows.add(_GroupServerHeaderRow(serverId, name, expanded));
+      if (expanded) {
+        rows.add(_GroupItemRow(CableBoxServerGroup(serverId), t.liveTv.cableBox.allChannels));
+        for (final category in widget.categoriesByServer[serverId] ?? const <({String id, String name})>[]) {
+          rows.add(_GroupItemRow(CableBoxCategoryGroup(serverId, category.id), category.name));
+        }
+      }
+    }
+    return rows;
+  }
+
+  int _groupRowIndexForGroup(CableBoxGroup group) {
+    final rows = _groupRows;
+    for (var i = 0; i < rows.length; i++) {
+      final row = rows[i];
+      if (row is _GroupItemRow && row.group == group) return i;
+    }
+    return 0;
+  }
+
+  /// Selecting a group filters the guide in memory — no re-fetch, no
+  /// re-materialization — and lands focus on the first row.
+  void _selectGroup(CableBoxGroup group) {
+    setState(() {
+      _selectedGroup = group;
+      _groupsOpen = false;
+      _focusZone = _CableBoxZone.grid;
+      _focusedRow = 0;
+      _focusedCell = -1;
+      _focusedProgram = null;
+      _epgSweepPassesDone = 0;
+    });
+    _scheduleEpgSweep();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _ensureRowVisible(0);
+      _scrollToNow();
+    });
+  }
+
+  // --- Focus -------------------------------------------------------------
+
+  void _handleGuideFocusChange(bool hasFocus) {
+    if (_hasFocus == hasFocus) return;
+    if (!hasFocus) _resetSelectLongPressState();
+    _hasFocus = hasFocus;
+    setStateIfMounted(() {});
+  }
+
+  void _resetSelectLongPressState() => _selectLongPressController.reset();
+
+  CableBoxMenuTarget? _focusedTarget() {
+    final filtered = _filteredChannels;
+    if (_focusZone != _CableBoxZone.grid) return null;
+    if (_focusedRow < 0 || _focusedRow >= filtered.length) return null;
+    final channel = filtered[_focusedRow];
+    if (_focusedCell < 0) return (channel: channel, program: null);
+    final programs = _getProgramsForChannel(channel);
+    if (_focusedCell >= programs.length) return (channel: channel, program: null);
+    return (channel: channel, program: programs[_focusedCell]);
+  }
+
+  /// Stable identity of the focused target for the long-press
+  /// controller: a hold must not fire after focus moved elsewhere.
+  ({String channelScopeKey, String? programKey, int? beginsAt, int? endsAt}) _focusedIdentity() {
+    final target = _focusedTarget();
+    if (target == null) return (channelScopeKey: '', programKey: null, beginsAt: null, endsAt: null);
+    final program = target.program;
+    return (
+      channelScopeKey: liveTvChannelScopeKey(target.channel),
+      programKey: program?.ratingKey ?? program?.guid ?? program?.key,
+      beginsAt: program?.beginsAt,
+      endsAt: program?.endsAt,
+    );
+  }
+
+  void _resolveFocusedProgram() {
+    final filtered = _filteredChannels;
+    if (_focusedRow < 0 || _focusedRow >= filtered.length) {
+      _focusedProgram = null;
+      return;
+    }
+    if (_focusedCell < 0) {
+      _focusedProgram = null;
+      return;
+    }
+    final programs = _getProgramsForChannel(filtered[_focusedRow]);
+    _focusedProgram = _focusedCell < programs.length ? programs[_focusedCell] : null;
+  }
+
+  LiveTvProgram? _findCurrentProgram(int rowIndex) {
+    final filtered = _filteredChannels;
+    if (rowIndex < 0 || rowIndex >= filtered.length) return null;
+    final programs = _getProgramsForChannel(filtered[rowIndex]);
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    for (final program in programs) {
+      if (program.isCurrentlyAiring) return program;
+    }
+    for (final program in programs) {
+      if ((program.beginsAt ?? 0) > now) return program;
+    }
+    return programs.isEmpty ? null : programs.last;
+  }
+
+  LiveTvProgram? _programNearTime(int rowIndex, int epoch) {
+    final filtered = _filteredChannels;
+    if (rowIndex < 0 || rowIndex >= filtered.length) return null;
+    final programs = _getProgramsForChannel(filtered[rowIndex]);
+    for (final program in programs) {
+      final begin = program.beginsAt ?? 0;
+      final end = program.endsAt ?? begin;
+      if (epoch >= begin && epoch < end) return program;
+    }
+    for (final program in programs) {
+      if ((program.beginsAt ?? 0) > epoch) return program;
+    }
+    return null;
+  }
+
+  int _programAnchorEpoch(LiveTvProgram program) => program.beginsAt ?? _gridStartEpoch;
+
+  // --- Key handling ------------------------------------------------------
+
+  KeyEventResult _handleKeyEvent(FocusNode _, KeyEvent event) {
+    final key = event.logicalKey;
+
+    if (SelectKeyUpSuppressor.consumeIfSuppressed(event)) {
+      if (event is KeyUpEvent && key.isSelectKey) _resetSelectLongPressState();
+      return KeyEventResult.handled;
+    }
+
+    if (key.isBackKey) {
+      if (BackKeyUpSuppressor.consumeIfSuppressed(event)) return KeyEventResult.handled;
+      if (_groupsOpen) {
+        if (event is KeyUpEvent) {
+          setState(() {
+            _groupsOpen = false;
+            _focusZone = _CableBoxZone.grid;
+          });
+        }
+        return KeyEventResult.handled;
+      }
+      return handleBackKeyAction(event, () => widget.onBack?.call());
+    }
+
+    // Select (short = activate, long = context menu) on the focused target.
+    final selectResult = _handleFocusedSelectKey(event);
+    if (selectResult != KeyEventResult.ignored) return selectResult;
+
+    // Context-menu key opens the context menu for the focused target.
+    if (key.isContextMenuKey && event.isActionable) {
+      _openContextMenuForFocused();
+      return KeyEventResult.handled;
+    }
+
+    // Long-Left (hold Left > 500 ms) jumps to now. Tracked before the
+    // actionable gate: the KeyUp that ends the hold must cancel the
+    // timer, and a fired hold swallows the KeyUp so it cannot also
+    // move the cursor left. Repeats while held are swallowed too —
+    // holding Left means "jump to now", not "repeat left".
+    if (key.isLeftKey) {
+      if (event is KeyDownEvent) {
+        _longLeftTimer?.cancel();
+        _longLeftFired = false;
+        _longLeftTimer = Timer(const Duration(milliseconds: 500), () {
+          if (!mounted) return;
+          _longLeftFired = true;
+          _jumpToNow();
+        });
+      } else if (event is KeyRepeatEvent) {
+        return KeyEventResult.handled;
+      } else if (event is KeyUpEvent) {
+        _longLeftTimer?.cancel();
+        if (_longLeftFired) {
+          _longLeftFired = false;
+          return KeyEventResult.handled;
+        }
+      }
+    }
+
+    if (!event.isActionable) return KeyEventResult.ignored;
+
+    return _focusZone == _CableBoxZone.groups ? _handleGroupsKey(key) : _handleGridKey(key);
+  }
+
+  KeyEventResult _handleFocusedSelectKey(KeyEvent event) {
+    if (!event.logicalKey.isSelectKey) return KeyEventResult.ignored;
+    if (_focusZone != _CableBoxZone.grid) return KeyEventResult.ignored;
+    final target = _focusedTarget();
+    if (target == null) return KeyEventResult.ignored;
+    final identity = _focusedIdentity();
+    return _selectLongPressController.handleKeyEvent(
+      event,
+      isOwnerActive: () => _focusedIdentity() == identity,
+      onShortPress: _activateFocused,
+      onLongPress: () {
+        _selectLongPressController.reset();
+        _openContextMenuForFocused();
+      },
+    );
+  }
+
+  KeyEventResult _handleGroupsKey(LogicalKeyboardKey key) {
+    final rows = _groupRows;
+    if (rows.isEmpty) return KeyEventResult.ignored;
+    if (key.isUpKey || key.isDownKey) {
+      var index = _groupsFocusIndex + (key.isUpKey ? -1 : 1);
+      if (index < 0) index = rows.length - 1;
+      if (index >= rows.length) index = 0;
+      setState(() => _groupsFocusIndex = index);
+      return KeyEventResult.handled;
+    }
+    if (key.isRightKey) {
+      // RIGHT returns to the grid, keeping the current selection.
+      setState(() {
+        _groupsOpen = false;
+        _focusZone = _CableBoxZone.grid;
+      });
+      _guideFocusNode.requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (key.isLeftKey) {
+      // LEFT again moves focus to the far-left rail.
+      widget.onNavigateUp?.call();
+      return KeyEventResult.handled;
+    }
+    if (key.isSelectKey) {
+      final row = rows[_groupsFocusIndex];
+      if (row is _GroupServerHeaderRow) {
+        setState(() {
+          _expandedServerId = row.expanded ? '' : row.serverId;
+        });
+      } else if (row is _GroupItemRow) {
+        _selectGroup(row.group);
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  KeyEventResult _handleGridKey(LogicalKeyboardKey key) {
+    final filtered = _filteredChannels;
+    if (filtered.isEmpty) return KeyEventResult.ignored;
+
+    if (key.isUpKey || key.isDownKey) {
+      _moveRow(key.isUpKey ? -1 : 1);
+      return KeyEventResult.handled;
+    }
+    if (key.isRightKey) {
+      if (_focusedCell < 0) {
+        final program = _findCurrentProgram(_focusedRow);
+        if (program != null) {
+          final programs = _getProgramsForChannel(filtered[_focusedRow]);
+          setState(() {
+            _focusedCell = programs.indexOf(program);
+            _focusedProgram = program;
+          });
+          _ensureProgramVisible();
+        }
+      } else {
+        _moveToAdjacentProgram(forward: true);
+      }
+      return KeyEventResult.handled;
+    }
+    if (key.isLeftKey) {
+      if (_focusedCell >= 0) {
+        if (!_moveToAdjacentProgram(forward: false)) {
+          setState(() {
+            _focusedCell = -1;
+            _focusedProgram = null;
+          });
+        }
+      } else {
+        // LEFT at the leftmost cell opens the groups column.
+        setState(() {
+          _groupsOpen = true;
+          _focusZone = _CableBoxZone.groups;
+          _groupsFocusIndex = _groupRowIndexForGroup(_selectedGroup);
+        });
+      }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.channelUp ||
+        key == LogicalKeyboardKey.channelDown ||
+        key == LogicalKeyboardKey.pageUp ||
+        key == LogicalKeyboardKey.pageDown ||
+        key == LogicalKeyboardKey.mediaRewind ||
+        key == LogicalKeyboardKey.mediaFastForward) {
+      // CH+/CH− and RW/FF page vertically without changing channel.
+      final viewportRows = math.max(1, (_gridViewportHeight / _rowHeight).floor());
+      final down =
+          key == LogicalKeyboardKey.channelDown ||
+          key == LogicalKeyboardKey.pageDown ||
+          key == LogicalKeyboardKey.mediaFastForward;
+      _moveRow(down ? viewportRows : -viewportRows);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.mediaPlayPause) {
+      // Play/Pause tunes the selected channel if it is airing, else no-op.
+      final target = _focusedTarget();
+      if (target != null) {
+        final program = target.program ?? _findCurrentProgram(_focusedRow);
+        if (program != null && program.isCurrentlyAiring) {
+          _tuneOrFullscreen(target.channel);
+        }
+      }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyF && _focusedCell < 0) {
+      if (_focusedRow >= 0 && _focusedRow < filtered.length) {
+        widget.onToggleFavorite?.call(filtered[_focusedRow]);
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  double get _gridViewportHeight {
+    if (_gridVerticalController.hasClients) {
+      return _gridVerticalController.position.viewportDimension;
+    }
+    return MediaQuery.sizeOf(context).height - _topBandHeight - _headerHeight;
+  }
+
+  /// Move the focused row by [delta] rows, wrapping at both ends.
+  /// A focused programme keeps its time anchor on the new row; a row
+  /// with nothing at that time lands on its channel cell.
+  void _moveRow(int delta) {
+    final filtered = _filteredChannels;
+    if (filtered.isEmpty) return;
+    var row = (_focusedRow + delta) % filtered.length;
+    if (row < 0) row += filtered.length;
+    final anchor = _focusedProgram;
+    setState(() {
+      _focusedRow = row;
+      if (_focusedCell >= 0) {
+        final next = anchor == null ? _findCurrentProgram(row) : _programNearTime(row, _programAnchorEpoch(anchor));
+        if (next != null) {
+          final programs = _getProgramsForChannel(filtered[row]);
+          _focusedCell = programs.indexOf(next);
+          _focusedProgram = next;
+        } else {
+          _focusedCell = -1;
+          _focusedProgram = null;
+        }
+      }
+    });
+    _ensureRowVisible(row);
+    if (_focusedCell >= 0) _ensureProgramVisible();
+  }
+
+  /// Move one programme left/right in the focused row. Returns false
+  /// when there is no programme in that direction: left then lands on
+  /// the channel cell; right past the last programme shifts the window
+  /// +2 h and lands on the first programme of the new window.
+  bool _moveToAdjacentProgram({required bool forward}) {
+    final filtered = _filteredChannels;
+    if (_focusedRow < 0 || _focusedRow >= filtered.length) return false;
+    final programs = _getProgramsForChannel(filtered[_focusedRow]);
+    final next = _focusedCell + (forward ? 1 : -1);
+    if (next < 0 || next >= programs.length) {
+      if (forward) {
+        _shiftTimeRange(2);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (_focusedRow >= _filteredChannels.length) return;
+          final after = _getProgramsForChannel(_filteredChannels[_focusedRow]);
+          if (after.isNotEmpty) {
+            setState(() {
+              _focusedCell = 0;
+              _focusedProgram = after.first;
+            });
+            _ensureProgramVisible();
+          }
+        });
+        return true;
+      }
+      return false;
+    }
+    setState(() {
+      _focusedCell = next;
+      _focusedProgram = programs[next];
+    });
+    _ensureProgramVisible();
+    return true;
+  }
+
+  void _ensureRowVisible(int row) {
+    if (!_gridVerticalController.hasClients) return;
+    final offset = row * _rowHeight;
+    final viewport = _gridVerticalController.position.viewportDimension;
+    final current = _gridVerticalController.offset;
+    if (offset < current) {
+      _gridVerticalController.jumpTo(offset);
+    } else if (offset + _rowHeight > current + viewport) {
+      _gridVerticalController.jumpTo(offset + _rowHeight - viewport);
+    }
+  }
+
+  void _ensureProgramVisible() {
+    final target = _focusedTarget();
+    if (target == null || target.program == null) return;
+    final program = target.program!;
+    final cellLeft = ((program.beginsAt ?? _gridStartEpoch) - _gridStartEpoch) * _pxPerSecond;
+    final cellRight = ((program.endsAt ?? _gridEndEpoch) - _gridStartEpoch) * _pxPerSecond;
+    if (!_gridHorizontalController.hasClients) return;
+    final viewportWidth = MediaQuery.sizeOf(context).width - _channelColumnWidth;
+    final current = _gridHorizontalController.offset;
+    if (cellLeft < current) {
+      _gridHorizontalController.jumpTo(math.max(0, cellLeft));
+    } else if (cellRight > current + viewportWidth) {
+      _gridHorizontalController.jumpTo(cellRight - viewportWidth);
+    }
+  }
+
+  // --- Activation + preview ----------------------------------------------
+
+  /// OK on the focused target: channel cell and airing programmes tune
+  /// in the preview (first OK) or go fullscreen (second OK, or when the
+  /// channel is already playing in the preview); future programmes open
+  /// the dropdown; past programmes play catch-up where offered, else
+  /// open the detail view.
+  void _activateFocused() {
+    final target = _focusedTarget();
+    if (target == null) return;
+    final channel = target.channel;
+    final program = target.program;
+    if (program == null) {
+      _tuneOrFullscreen(channel);
+      return;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (program.isCurrentlyAiring) {
+      _tuneOrFullscreen(channel);
+    } else if ((program.beginsAt ?? 0) > now) {
+      _openDropdown(channel, program);
+    } else if (program.beginsAt != null && channel.offersCatchUpForProgramStart(program.beginsAt!)) {
+      unawaited(
+        _tunePreview(channel, catchUpStartEpoch: program.beginsAt, catchUpProgrammeTitle: program.displayTitle),
+      );
+    } else {
+      _openDetail(channel, program);
+    }
+  }
+
+  /// First OK retunes the preview; second OK (same channel already
+  /// playing) goes fullscreen; OK on an already-playing channel goes
+  /// fullscreen directly.
+  void _tuneOrFullscreen(LiveTvChannel channel) {
+    final playing = _miniPlayer.channel;
+    if (playing != null &&
+        liveTvChannelScopeKey(playing) == liveTvChannelScopeKey(channel) &&
+        _miniPlayer.status == LiveTvMiniPlayerStatus.active) {
+      unawaited(_openFullscreen());
+      return;
+    }
+    unawaited(_tunePreview(channel));
+  }
+
+  Future<void> _tunePreview(
+    LiveTvChannel channel, {
+    int? catchUpStartEpoch,
+    String? catchUpProgrammeTitle,
+  }) async {
+    if (!mounted) return;
+    await _miniPlayer.tune(
+      channel: channel,
+      multiServer: context.read<MultiServerProvider>(),
+      catchUpStartEpoch: catchUpStartEpoch,
+      catchUpProgrammeTitle: catchUpProgrammeTitle,
+    );
+  }
+
+  Future<void> _openFullscreen() async {
+    final channel = _miniPlayer.channel;
+    if (channel == null) return;
+    await _miniPlayer.stopForFullscreen();
+    if (!mounted) return;
+    final handler = widget.debugFullscreenHandler;
+    if (handler != null) {
+      await handler(channel);
+      return;
+    }
+    await navigateToLiveTv(
+      context,
+      multiServer: context.read<MultiServerProvider>(),
+      channel: channel,
+      channels: _filteredChannels,
+    );
+  }
+
+  Future<void> _resumePreview() async {
+    if (!mounted) return;
+    await _miniPlayer.retry(multiServer: context.read<MultiServerProvider>());
+  }
+
+  Future<void> _watchPreviewLive() async {
+    if (!mounted) return;
+    await _miniPlayer.watchLive(multiServer: context.read<MultiServerProvider>());
+  }
+
+  // --- Overlays ----------------------------------------------------------
+
+  void _openDropdown(LiveTvChannel channel, LiveTvProgram program) {
+    setState(() {
+      _dropdownTarget = (channel: channel, program: program);
+      _overlay = _CableBoxOverlay.dropdown;
+    });
+  }
+
+  void _openDetail(LiveTvChannel channel, LiveTvProgram program) {
+    setState(() {
+      _detailTarget = (channel: channel, program: program);
+      _overlay = _CableBoxOverlay.detail;
+    });
+  }
+
+  void _openContextMenuForFocused() {
+    final target = _focusedTarget();
+    if (target == null) return;
+    setState(() {
+      _menuTarget = target;
+      _menuChannelOptionsPage = false;
+      _overlay = _CableBoxOverlay.contextMenu;
+    });
+  }
+
+  void _openSearch() {
+    setState(() => _overlay = _CableBoxOverlay.search);
+  }
+
+  void _closeOverlay() {
+    setState(() {
+      _overlay = _CableBoxOverlay.none;
+      _dropdownTarget = null;
+      _detailTarget = null;
+      _menuTarget = null;
+      _menuChannelOptionsPage = false;
+    });
+    _guideFocusNode.requestFocus();
+  }
+
+  // --- Touch -------------------------------------------------------------
+
+  void _onChannelCellTap(LiveTvChannel channel, int row) {
+    setState(() {
+      _focusedRow = row;
+      _focusedCell = -1;
+      _focusedProgram = null;
+      _focusZone = _CableBoxZone.grid;
+    });
+    _guideFocusNode.requestFocus();
+    _tuneOrFullscreen(channel);
+  }
+
+  void _onChannelCellLongPress(LiveTvChannel channel, int row) {
+    setState(() {
+      _focusedRow = row;
+      _focusedCell = -1;
+      _focusedProgram = null;
+      _focusZone = _CableBoxZone.grid;
+    });
+    _openContextMenuForFocused();
+  }
+
+  void _onProgramCellTap(LiveTvChannel channel, LiveTvProgram program, int row, int cell) {
+    setState(() {
+      _focusedRow = row;
+      _focusedCell = cell;
+      _focusedProgram = program;
+      _focusZone = _CableBoxZone.grid;
+    });
+    _guideFocusNode.requestFocus();
+    _activateFocused();
+  }
+
+  void _onProgramCellLongPress(LiveTvChannel channel, LiveTvProgram program, int row, int cell) {
+    setState(() {
+      _focusedRow = row;
+      _focusedCell = cell;
+      _focusedProgram = program;
+      _focusZone = _CableBoxZone.grid;
+    });
+    _openContextMenuForFocused();
+  }
+
+  // --- Build ---------------------------------------------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    final filtered = _filteredChannels;
+    return Focus(
+      autofocus: true,
+      focusNode: _guideFocusNode,
+      onFocusChange: _handleGuideFocusChange,
+      onKeyEvent: _handleKeyEvent,
+      // No opaque background on this root: the preview's native video
+      // plane shows through transparent Flutter pixels only (same rule
+      // as the phone mini-player — a black root would cover the video).
+      // Every section below paints its own #131619, so only the
+      // preview rect itself is transparent while a channel plays.
+      child: Stack(
+        children: [
+          Column(
+            children: [
+              _buildTopBand(),
+              _buildHeaderRow(),
+              _buildStatusStrip(),
+              Expanded(child: _buildGridArea(filtered)),
+            ],
+          ),
+          if (_groupsOpen) _buildGroupsColumn(),
+          // Tap-outside barrier for the dropdown / detail / context
+          // menu: a tap anywhere off the panel closes the overlay.
+          // (The search overlay covers the screen itself, so it needs
+          // none.) The barrier sits behind the panel in the Stack.
+          if (_overlay == _CableBoxOverlay.dropdown && _dropdownTarget != null)
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: _closeOverlay,
+                child: const SizedBox.expand(),
+              ),
+            ),
+          if (_overlay == _CableBoxOverlay.dropdown && _dropdownTarget != null)
+            Positioned(
+              left: _dropdownLeft,
+              top: _dropdownTop,
+              child: CableBoxProgramDropdown(
+                target: _dropdownTarget!,
+                dvrApplies: _dropdownTarget!.program == null
+                    ? false
+                    : _dvrApplies(_dropdownTarget!.channel, _dropdownTarget!.program!),
+                onRecord: _onDropdownRecord,
+                onDescription: () {
+                  final target = _dropdownTarget!;
+                  _closeOverlay();
+                  _openDetail(target.channel, target.program!);
+                },
+                onClose: _closeOverlay,
+              ),
+            ),
+          if (_overlay == _CableBoxOverlay.detail && _detailTarget != null)
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: _closeOverlay,
+                child: const SizedBox.expand(),
+              ),
+            ),
+          if (_overlay == _CableBoxOverlay.detail && _detailTarget != null)
+            Center(
+              child: CableBoxProgramDetail(
+                target: _detailTarget!,
+                groupLabel: _selectedGroupLabel,
+                dvrApplies: _detailTarget!.program == null
+                    ? false
+                    : _dvrApplies(_detailTarget!.channel, _detailTarget!.program!),
+                isRecordingScheduled: _isRecordingScheduled(_detailTarget!.program!),
+                onWatch: _onDetailWatch,
+                onWatchFromStart: _onDetailWatchFromStart,
+                onRecord: _onDetailRecord,
+                onClose: _closeOverlay,
+              ),
+            ),
+          if (_overlay == _CableBoxOverlay.contextMenu && _menuTarget != null)
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: _closeOverlay,
+                child: const SizedBox.expand(),
+              ),
+            ),
+          if (_overlay == _CableBoxOverlay.contextMenu && _menuTarget != null)
+            Positioned(
+              right: 16,
+              top: 16,
+              bottom: 16,
+              child: SizedBox(
+                width: 512 * _wScale,
+                child: CableBoxContextMenu(
+                  target: _menuTarget!,
+                  selectedGroup: _selectedGroup,
+                  isFavorite: widget.isFavoriteChannel?.call(_menuTarget!.channel) ?? false,
+                  channelCategory: widget.channelCategory,
+                  onToggleFavorite: widget.onToggleFavorite,
+                  onHideChannel: widget.onHideChannel,
+                  onToggleCategory: widget.onToggleCategory,
+                  dvrApplies: _menuTarget!.program == null
+                      ? false
+                      : _dvrApplies(_menuTarget!.channel, _menuTarget!.program!),
+                  canHide:
+                      widget.onHideChannel != null && _iptvSupportFor(_menuTarget!.channel) != null,
+                  canAssignEpg: _iptvSupportFor(_menuTarget!.channel) != null,
+                  onRecord: _onMenuRecord,
+                  onDescription: _onMenuDescription,
+                  channelOptionsPage: _menuChannelOptionsPage,
+                  onChannelOptionsPage: (page) => setState(() => _menuChannelOptionsPage = page),
+                  onSearch: () {
+                    _closeOverlay();
+                    _openSearch();
+                  },
+                  onShowEpgDetails: (channel) {
+                    _closeOverlay();
+                    _showEpgDetailsForMenu(channel);
+                  },
+                  onAssignEpg: (channel) {
+                    _closeOverlay();
+                    _assignEpgForMenu(channel);
+                  },
+                  onManageVisibility: () {
+                    _closeOverlay();
+                    _manageVisibilityForMenu();
+                  },
+                  onOpenRecordings: () {
+                    _closeOverlay();
+                    _openRecordingsFullScreen();
+                  },
+                  onClose: _closeOverlay,
+                ),
+              ),
+            ),
+          if (_overlay == _CableBoxOverlay.search)
+            CableBoxSearchOverlay(
+              channels: widget.channels,
+              programsByChannelScope: _programsByChannelScope,
+              isFavoriteChannel: widget.isFavoriteChannel,
+              onChannelSelected: _jumpToChannelFromSearch,
+              onProgramSelected: _jumpToProgramFromSearch,
+              onClose: _closeOverlay,
+            ),
+        ],
+      ),
+    );
+  }
+
+  String get _selectedGroupLabel {
+    for (final row in _groupRows) {
+      if (row is _GroupItemRow && row.group == _selectedGroup) return row.label;
+    }
+    return t.liveTv.cableBox.allChannels;
+  }
+
+  // --- Top band: preview + info pane -------------------------------------
+
+  Widget _buildTopBand() {
+    return SizedBox(
+      height: _topBandHeight,
+      child: Padding(
+        padding: EdgeInsets.all(16 * _wScale),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(width: _previewWidth, child: _buildPreviewPane()),
+            SizedBox(width: 16 * _wScale),
+            Expanded(child: _buildInfoPane()),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPreviewPane() {
+    return ListenableBuilder(
+      listenable: _miniPlayer,
+      builder: (context, _) {
+        final status = _miniPlayer.status;
+        final channel = _miniPlayer.channel;
+        final player = _miniPlayer.player;
+        // Black until tuned; transparent while playing so the native
+        // video plane shows through (see the build comment above).
+        final isPlaying = status == LiveTvMiniPlayerStatus.active && player != null;
+        return Container(
+          color: isPlaying ? Colors.transparent : Colors.black,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (isPlaying)
+                widget.debugVideoBuilder != null
+                    ? widget.debugVideoBuilder!(context, player)
+                    : Video(player: player, hasFirstFrame: _miniPlayer.hasFirstFrame),
+              if (status == LiveTvMiniPlayerStatus.tuning)
+                const Center(child: CircularProgressIndicator(color: _accent)),
+              if (status == LiveTvMiniPlayerStatus.failed) _buildPreviewFailedCard(),
+              if (status == LiveTvMiniPlayerStatus.stopped) _buildPreviewStoppedCard(),
+              if (isPlaying && channel != null)
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  bottom: 8,
+                  child: Text(
+                    channel.displayName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: Colors.white, fontSize: 15 * _hScale, fontWeight: FontWeight.w600),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildPreviewFailedCard() {
+    final channel = _miniPlayer.channel;
+    final isMissingRecording = _miniPlayer.failureKind == LiveTvMiniPlayerFailureKind.missingRecording;
+    final isLineBusy = _miniPlayer.failureKind == LiveTvMiniPlayerFailureKind.lineBusy;
+    final message = isMissingRecording
+        ? (channel == null
+              ? t.liveTv.failedToStartChannel
+              : _miniPlayer.catchUpProgrammeTitle != null
+                  ? t.iptv.miniPlayerMissingRecording(
+                      programme: _miniPlayer.catchUpProgrammeTitle!,
+                      channel: channel.displayName,
+                    )
+                  : t.iptv.miniPlayerMissingRecordingNoProgramme(channel: channel.displayName))
+        : isLineBusy
+            ? t.iptv.miniPlayerLineBusy
+            : t.liveTv.failedToStartChannel;
+    return Container(
+      color: Colors.black,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(message, style: const TextStyle(color: Colors.white, fontSize: 15)),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              if (isMissingRecording)
+                _PreviewPaneButton(label: t.iptv.miniPlayerWatchLive, onPressed: _watchPreviewLive),
+              if (isMissingRecording) const SizedBox(width: 8),
+              _PreviewPaneButton(label: t.common.retry, onPressed: _resumePreview),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPreviewStoppedCard() {
+    return Container(
+      color: Colors.black,
+      child: Center(
+        child: IconButton(
+          key: const Key('cable-box-preview-resume'),
+          tooltip: t.common.play,
+          iconSize: 48,
+          color: Colors.white,
+          icon: const Icon(Symbols.play_arrow_rounded),
+          onPressed: () => unawaited(_resumePreview()),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInfoPane() {
+    final target = _focusedTarget();
+    final channel = target?.channel;
+    final program = target?.program ?? (channel != null ? _findCurrentProgram(_focusedRow) : null);
+    final isFavorite = channel != null && (widget.isFavoriteChannel?.call(channel) ?? false);
+    return Container(
+      color: _background,
+      padding: EdgeInsets.symmetric(horizontal: 16 * _wScale, vertical: 8 * _hScale),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (program != null) ...[
+            Text(
+              program.displayTitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: Colors.white, fontSize: 22 * _hScale, fontWeight: FontWeight.w600),
+            ),
+            SizedBox(height: 4 * _hScale),
+            Row(
+              children: [
+                Text(
+                  _formatTimeRange(program),
+                  style: TextStyle(color: _headerText, fontSize: 15 * _hScale),
+                ),
+                if (program.isCurrentlyAiring) ...[
+                  SizedBox(width: 8 * _wScale),
+                  _livePill(),
+                  SizedBox(width: 8 * _wScale),
+                  Text(
+                    t.liveTv.cableBox.minutesRemaining(minutes: _minutesRemaining(program)),
+                    style: TextStyle(color: Colors.white, fontSize: 15 * _hScale),
+                  ),
+                ],
+              ],
+            ),
+            SizedBox(height: 6 * _hScale),
+            Text(
+              program.summary ?? '',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: const Color(0xFFD7DADD), fontSize: 15 * _hScale),
+            ),
+          ] else if (channel != null) ...[
+            Text(
+              channel.displayName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: Colors.white, fontSize: 22 * _hScale, fontWeight: FontWeight.w600),
+            ),
+            SizedBox(height: 6 * _hScale),
+            Text(
+              t.liveTv.noInformationAvailable,
+              style: TextStyle(color: _mutedText, fontSize: 15 * _hScale),
+            ),
+          ] else ...[
+            Text(
+              t.liveTv.noChannels,
+              style: TextStyle(color: _mutedText, fontSize: 15 * _hScale),
+            ),
+          ],
+          const Spacer(),
+          Row(
+            children: [
+              InkWell(
+                onTap: channel == null ? null : () => widget.onToggleFavorite?.call(channel),
+                borderRadius: BorderRadius.circular(20),
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: AppIcon(
+                    isFavorite ? Symbols.star_rounded : Symbols.star_outline_rounded,
+                    size: 22,
+                    color: isFavorite ? _accent : Colors.white,
+                  ),
+                ),
+              ),
+              SizedBox(width: 8 * _wScale),
+              Expanded(
+                child: Text(
+                  _selectedGroupLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: _mutedText, fontSize: 14 * _hScale),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// "02:30 — 03:45 PM" — 12-hour clock, start without meridiem.
+  String _formatTimeRange(LiveTvProgram program) {
+    final start = program.startTime;
+    final end = program.endTime;
+    if (start == null || end == null) return '';
+    return '${DateFormat('hh:mm').format(start)} — ${DateFormat('hh:mm a').format(end)}';
+  }
+
+  int _minutesRemaining(LiveTvProgram program) {
+    final endsAt = program.endsAt;
+    if (endsAt == null) return 0;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    return math.max(0, ((endsAt - now) / 60).ceil());
+  }
+
+  Widget _livePill() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(color: _accent, borderRadius: BorderRadius.circular(10)),
+      child: Text(
+        t.liveTv.live,
+        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700),
+      ),
+    );
+  }
+
+  // --- Header row: date + clock + timeline --------------------------------
+
+  Widget _buildHeaderRow() {
+    return Container(
+      color: _background,
+      height: _headerHeight,
+      child: Row(
+        children: [
+          SizedBox(
+            width: _channelColumnWidth,
+            child: ValueListenableBuilder<int>(
+              valueListenable: _nowTickNotifier,
+              builder: (context, _, _) {
+                final now = DateTime.now();
+                return Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 16 * _wScale),
+                  child: Text(
+                    '${DateFormat('EEEE, MMMM d').format(now)}  •  ${DateFormat('h:mm a').format(now)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: _headerText, fontSize: 16 * _hScale, fontWeight: FontWeight.w600),
+                  ),
+                );
+              },
+            ),
+          ),
+          Expanded(
+            child: SingleChildScrollView(
+              controller: _headerHorizontalController,
+              scrollDirection: Axis.horizontal,
+              physics: const NeverScrollableScrollPhysics(),
+              child: SizedBox(
+                width: _gridContentWidth,
+                child: Stack(
+                  children: [
+                    Row(
+                      children: [
+                        for (var i = 0; i < _gridHours * 2; i++)
+                          SizedBox(
+                            width: _slotWidth,
+                            child: Padding(
+                              padding: EdgeInsets.only(left: 4 * _wScale, top: 12 * _hScale),
+                              child: Text(
+                                DateFormat('h:mm a').format(_gridStart.add(Duration(minutes: _minutesPerSlot * i))),
+                                style: TextStyle(color: _headerText, fontSize: 14 * _hScale),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    ValueListenableBuilder<int>(
+                      valueListenable: _nowTickNotifier,
+                      builder: (context, _, _) {
+                        final x = _nowLineX;
+                        if (x == null) return const SizedBox.shrink();
+                        return Positioned(
+                          left: x - 4,
+                          top: 0,
+                          child: Container(
+                            width: 8,
+                            height: 8,
+                            decoration: const BoxDecoration(color: _headerText, shape: BoxShape.circle),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// The now-line's x inside the programme area, or null when now is
+  /// outside the current window.
+  double? get _nowLineX {
+    final now = DateTime.now();
+    if (!_nowInWindow(now)) return null;
+    return now.difference(_gridStart).inSeconds * _pxPerSecond;
+  }
+
+  // --- Status strip (refusal / stale only) ---------------------------------
+
+  Widget _buildStatusStrip() {
+    final refused =
+        _iptvEpgRefused.isNotEmpty ||
+        (_iptvEpgLastError != null && classifyEpgFeedError(_iptvEpgLastError!) == IptvEpgFeedOutcomeKind.denied);
+    if (refused) {
+      return _statusStripRow(
+        icon: Symbols.block_rounded,
+        text: t.iptv.epgGuideDenied,
+        onTap: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => const IptvRefusalsScreen())),
+      );
+    }
+    if (_staleGuideUpdatedAt != null) {
+      return _statusStripRow(
+        icon: Symbols.schedule_rounded,
+        text: t.liveTv.staleFeedBanner,
+        onTap: () => widget.onManualRefresh?.call(),
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
+  Widget _statusStripRow({required IconData icon, required String text, required VoidCallback onTap}) {
+    return Material(
+      color: _panel,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: 16 * _wScale, vertical: 8 * _hScale),
+          child: Row(
+            children: [
+              AppIcon(icon, size: 18, color: _accent),
+              SizedBox(width: 8 * _wScale),
+              Expanded(
+                child: Text(
+                  text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: Colors.white, fontSize: 14 * _hScale, fontWeight: FontWeight.w500),
+                ),
+              ),
+              AppIcon(Symbols.chevron_right_rounded, size: 18, color: Colors.white),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // --- Dropdown / detail actions -------------------------------------------
+
+  bool _dvrApplies(LiveTvChannel channel, LiveTvProgram program) {
+    final client = _clientForChannel(channel);
+    final guid = program.guid;
+    return client?.liveTvDvr != null && guid != null && guid.isNotEmpty;
+  }
+
+  Future<void> _onDropdownRecord() async {
+    final target = _dropdownTarget;
+    if (target == null || target.program == null) return;
+    final client = _clientForChannel(target.channel);
+    if (client == null) return;
+    final program = target.program!;
+    _closeOverlay();
+    final outcome = await recordProgram(context, client, program);
+    if (outcome == RecordOutcome.scheduled) {
+      _handleRecordingStateChanged(program, true);
+    }
+  }
+
+  void _onDetailWatch() {
+    final target = _detailTarget;
+    if (target == null) return;
+    _closeOverlay();
+    _tuneOrFullscreen(target.channel);
+  }
+
+  void _onDetailWatchFromStart() {
+    final target = _detailTarget;
+    if (target == null || target.program?.beginsAt == null) return;
+    final channel = target.channel;
+    final program = target.program!;
+    _closeOverlay();
+    unawaited(
+      _tunePreview(channel, catchUpStartEpoch: program.beginsAt, catchUpProgrammeTitle: program.displayTitle),
+    );
+  }
+
+  Future<void> _onDetailRecord() async {
+    final target = _detailTarget;
+    if (target == null || target.program == null) return;
+    final client = _clientForChannel(target.channel);
+    if (client == null) return;
+    final program = target.program!;
+    final outcome = await recordProgram(context, client, program);
+    if (outcome == RecordOutcome.scheduled) {
+      _handleRecordingStateChanged(program, true);
+      if (mounted) _closeOverlay();
+    }
+  }
+
+  /// Context-menu Record / Program description, mirroring the dropdown
+  /// versions but for the menu target.
+  Future<void> _onMenuRecord() async {
+    final target = _menuTarget;
+    if (target == null || target.program == null) return;
+    final client = _clientForChannel(target.channel);
+    if (client == null) return;
+    final program = target.program!;
+    _closeOverlay();
+    final outcome = await recordProgram(context, client, program);
+    if (outcome == RecordOutcome.scheduled) {
+      _handleRecordingStateChanged(program, true);
+    }
+  }
+
+  void _onMenuDescription() {
+    final target = _menuTarget;
+    if (target == null || target.program == null) return;
+    _closeOverlay();
+    _openDetail(target.channel, target.program!);
+  }
+
+  /// The status strip's height when visible, else 0: 8 px vertical
+  /// padding on each side + the 18 px icon. The dropdown anchor sits
+  /// below it, so it has to be accounted for here.
+  double get _statusStripHeight {
+    final refused =
+        _iptvEpgRefused.isNotEmpty ||
+        (_iptvEpgLastError != null && classifyEpgFeedError(_iptvEpgLastError!) == IptvEpgFeedOutcomeKind.denied);
+    if (!refused && _staleGuideUpdatedAt == null) return 0;
+    return 16 * _hScale + 18;
+  }
+
+  /// The dropdown's left edge: the focused programme cell's left edge
+  /// inside the programme area, clamped inside the viewport.
+  double get _dropdownLeft {
+    final target = _dropdownTarget;
+    final beginsAt = target?.program?.beginsAt;
+    if (beginsAt == null) return 16 * _wScale;
+    final cellLeft = (beginsAt - _gridStartEpoch) * _pxPerSecond;
+    final hOffset = _gridHorizontalController.hasClients ? _gridHorizontalController.offset : 0;
+    final left = _channelColumnWidth + cellLeft - hOffset;
+    final width = CableBoxProgramDropdown.widthAt1920 * _wScale;
+    final viewportWidth = MediaQuery.sizeOf(context).width;
+    final maxLeft = math.max(16 * _wScale, viewportWidth - width - 16 * _wScale);
+    return left.clamp(16 * _wScale, maxLeft);
+  }
+
+  /// The dropdown's top edge: just under the focused row, pulled up
+  /// when it would overflow the bottom of the screen.
+  double get _dropdownTop {
+    final target = _dropdownTarget;
+    final showRecord =
+        target?.program != null && _dvrApplies(target!.channel, target.program!);
+    final height = CableBoxProgramDropdown.estimatedHeight(showRecord: showRecord, hScale: _hScale);
+    final vOffset = _gridVerticalController.hasClients ? _gridVerticalController.offset : 0;
+    final cellTop =
+        _topBandHeight + _headerHeight + _statusStripHeight + _focusedRow * _rowHeight - vOffset;
+    final top = cellTop + _rowHeight;
+    final viewportHeight = MediaQuery.sizeOf(context).height;
+    final maxTop = math.max(0.0, viewportHeight - height - 16 * _hScale);
+    return top.clamp(0.0, maxTop);
+  }
+
+  // --- Context-menu actions -------------------------------------------------
+
+  Future<void> _showEpgDetailsForMenu(LiveTvChannel channel) async {
+    final support = _iptvSupportFor(channel);
+    if (support == null) return;
+    await showEpgChannelDetailSheet(context, support: support, channel: channel);
+  }
+
+  Future<void> _assignEpgForMenu(LiveTvChannel channel) async {
+    final support = _iptvSupportFor(channel);
+    if (support == null) return;
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => IptvEpgAssignScreen(
+          support: support,
+          channelKey: channel.key,
+          channelName: channel.title ?? channel.key,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _manageVisibilityForMenu() async {
+    // The categories screen is per-connection: the selected group's
+    // server first, else the first IPTV connection behind the guide.
+    String? serverId;
+    final group = _selectedGroup;
+    if (group is CableBoxServerGroup) {
+      serverId = group.serverId;
+    } else if (group is CableBoxCategoryGroup) {
+      serverId = group.serverId;
+    }
+    MediaServerClient? client;
+    if (serverId != null) {
+      client = context.read<MultiServerProvider>().getClientForServer(ServerId(serverId));
+    }
+    client ??= _firstIptvClient();
+    if (client is! IptvClient) return;
+    // Capture into a final: the promotion above does not survive into
+    // the route builder closure.
+    final iptvClient = client;
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => IptvCategoriesScreen(connection: iptvClient.connection)));
+  }
+
+  IptvClient? _firstIptvClient() {
+    final multiServer = context.read<MultiServerProvider>();
+    for (final channel in widget.channels) {
+      final serverId = channel.serverId;
+      if (serverId == null) continue;
+      final client = multiServer.getClientForServer(ServerId(serverId));
+      if (client is IptvClient) return client;
+    }
+    return null;
+  }
+
+  void _openRecordingsFullScreen() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => RecordingsTab(
+          key: const ValueKey('cable_box_recordings'),
+          onNavigateUp: () {},
+          onBack: () => Navigator.of(context).pop(),
+        ),
+      ),
+    );
+  }
+
+  void _jumpToChannelFromSearch(LiveTvChannel channel) {
+    // The search runs over the full lineup; drop the group filter so
+    // the target row exists to land on (same rule as the usual guide
+    // search), then focus its channel cell.
+    final index = _filteredChannels.indexWhere((c) => liveTvChannelScopeKey(c) == liveTvChannelScopeKey(channel));
+    if (index < 0) {
+      setState(() {
+        _selectedGroup = const CableBoxAllChannelsGroup();
+        _focusedRow = 0;
+        _focusedCell = -1;
+        _focusedProgram = null;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final after = _filteredChannels.indexWhere(
+          (c) => liveTvChannelScopeKey(c) == liveTvChannelScopeKey(channel),
+        );
+        if (after >= 0) {
+          setState(() {
+            _focusedRow = after;
+            _focusedCell = -1;
+            _focusedProgram = null;
+          });
+          _ensureRowVisible(after);
+        }
+      });
+      return;
+    }
+    setState(() {
+      _focusedRow = index;
+      _focusedCell = -1;
+      _focusedProgram = null;
+    });
+    _ensureRowVisible(index);
+  }
+
+  void _jumpToProgramFromSearch(LiveTvChannel channel, LiveTvProgram program) {
+    _jumpToChannelFromSearch(channel);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final programs = _getProgramsForChannel(channel);
+      final index = programs.indexWhere((p) => p.beginsAt == program.beginsAt);
+      if (index < 0) return;
+      setState(() {
+        _focusedCell = index;
+        _focusedProgram = programs[index];
+      });
+      _ensureProgramVisible();
+    });
+  }
+
+  // --- Grid area (empty states + skeleton) ---------------------------------
+
+  Widget _buildGridArea(List<LiveTvChannel> filtered) {
+    if (widget.isLoading && !_hasLoadedOnce) {
+      return _buildSkeletonGrid();
+    }
+    if (widget.error != null) {
+      return Container(
+        color: _background,
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                widget.error!,
+                style: TextStyle(color: Colors.white, fontSize: 16 * _hScale),
+                textAlign: TextAlign.center,
+              ),
+              SizedBox(height: 16 * _hScale),
+              FilledButton(onPressed: widget.onRetryLoad, child: Text(t.common.retry)),
+            ],
+          ),
+        ),
+      );
+    }
+    if (widget.channels.isEmpty) {
+      return _buildEmptyMessage(t.liveTv.noChannels);
+    }
+    if (widget.allChannelsHidden) {
+      return Container(
+        color: _background,
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                t.liveTv.cableBox.allChannelsHidden,
+                style: TextStyle(color: Colors.white, fontSize: 16 * _hScale),
+                textAlign: TextAlign.center,
+              ),
+              SizedBox(height: 16 * _hScale),
+              FilledButton(
+                onPressed: _manageVisibilityForMenu,
+                child: Text(t.liveTv.cableBox.manageVisibility),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (filtered.isEmpty) {
+      return _buildEmptyMessage(
+        _selectedGroup is CableBoxFavoritesGroup
+            ? t.liveTv.cableBox.noFavoriteChannels
+            : t.liveTv.cableBox.noChannelsInGroup,
+      );
+    }
+    return _buildGrid(filtered);
+  }
+
+  Widget _buildEmptyMessage(String message) {
+    return Container(
+      color: _background,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            message,
+            style: TextStyle(color: Colors.white, fontSize: 16 * _hScale),
+            textAlign: TextAlign.center,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// First load: grey skeleton rows, never a blocking spinner.
+  Widget _buildSkeletonGrid() {
+    return Container(
+      color: _background,
+      child: ListView.builder(
+        physics: const NeverScrollableScrollPhysics(),
+        itemExtent: _rowHeight,
+        itemCount: 8,
+        itemBuilder: (context, i) => Padding(
+          padding: EdgeInsets.symmetric(vertical: 4 * _hScale, horizontal: 16 * _wScale),
+          child: Row(
+            children: [
+              Container(
+                width: _channelColumnWidth * 0.5,
+                height: _rowHeight * 0.5,
+                decoration: BoxDecoration(color: _cell, borderRadius: BorderRadius.circular(8)),
+              ),
+              SizedBox(width: 16 * _wScale),
+              Expanded(
+                child: Container(
+                  height: _rowHeight * 0.6,
+                  decoration: BoxDecoration(color: _cell, borderRadius: BorderRadius.circular(8)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // --- Grid ------------------------------------------------------------------
+
+  Widget _buildGrid(List<LiveTvChannel> filtered) {
+    // The 30 s tick rebuilds the visible rows too, so "past" dimming and
+    // the current-programme highlight stay true as programmes end — the
+    // rebuild only ever touches the rows on screen.
+    return ValueListenableBuilder<int>(
+      valueListenable: _nowTickNotifier,
+      builder: (context, _, _) => Container(
+        color: _background,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Channel column — synced vertically with the grid, never
+            // scrollable on its own.
+            SizedBox(
+              width: _channelColumnWidth,
+              child: ListView.builder(
+                controller: _channelVerticalController,
+                physics: const NeverScrollableScrollPhysics(),
+                itemExtent: _rowHeight,
+                itemCount: filtered.length,
+                itemBuilder: (context, i) => _buildChannelCell(filtered[i], i),
+              ),
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                controller: _gridHorizontalController,
+                scrollDirection: Axis.horizontal,
+                child: SizedBox(
+                  width: _gridContentWidth,
+                  child: Stack(
+                    children: [
+                      CustomScrollView(
+                        controller: _gridVerticalController,
+                        slivers: [
+                          SliverList(
+                            delegate: SliverChildBuilderDelegate(
+                              (context, i) => _buildProgramRow(filtered[i], i),
+                              childCount: filtered.length,
+                            ),
+                          ),
+                        ],
+                      ),
+                      ValueListenableBuilder<int>(
+                        valueListenable: _nowTickNotifier,
+                        builder: (context, _, _) {
+                          final x = _nowLineX;
+                          if (x == null) return const SizedBox.shrink();
+                          return Positioned(
+                            left: x,
+                            top: 0,
+                            bottom: 0,
+                            child: Container(width: 2, color: const Color(0xFF384C5C)),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildChannelCell(LiveTvChannel channel, int row) {
+    final isFocusedRow = _focusZone == _CableBoxZone.grid && _hasFocus && _focusedRow == row;
+    final isFocused = isFocusedRow && _focusedCell == -1;
+    final isFavorite = widget.isFavoriteChannel?.call(channel) ?? false;
+    final client = _clientForChannel(channel);
+    return SizedBox(
+      height: _rowHeight,
+      child: Padding(
+        padding: EdgeInsets.only(right: 8 * _wScale, bottom: 4 * _hScale, top: 4 * _hScale),
+        child: Material(
+          color: isFocused ? Colors.white : _cell,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            canRequestFocus: false,
+            onTap: () => _onChannelCellTap(channel, row),
+            onLongPress: () => _onChannelCellLongPress(channel, row),
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: 10 * _wScale),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 44 * _wScale,
+                    child: Text(
+                      '${row + 1}',
+                      style: TextStyle(
+                        color: isFocused ? Colors.black : Colors.white,
+                        fontSize: 16 * _hScale,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  _buildLogoTile(channel, client, isFocused),
+                  SizedBox(width: 10 * _wScale),
+                  Expanded(
+                    child: Text(
+                      channel.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: isFocused ? Colors.black : Colors.white, fontSize: 16 * _hScale),
+                    ),
+                  ),
+                  if (isFavorite)
+                    AppIcon(Symbols.star_rounded, size: 16, color: isFocused ? Colors.black : _accent),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Logo tile, 56×48 at the reference size. Falls back to the channel's
+  /// initials when there is no logo.
+  Widget _buildLogoTile(LiveTvChannel channel, MediaServerClient? client, bool isFocused) {
+    final width = 56 * _wScale;
+    final height = 48 * _hScale;
+    final child = channel.thumb != null && client != null
+        ? OptimizedMediaImage.thumb(
+            client: client,
+            imagePath: channel.thumb,
+            width: width,
+            height: height,
+            fit: BoxFit.contain,
+          )
+        : Center(
+            child: Text(
+              _channelInitials(channel),
+              style: TextStyle(
+                color: isFocused ? Colors.black : _mutedText,
+                fontSize: 14 * _hScale,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          );
+    return SizedBox(
+      width: width,
+      height: height,
+      child: Container(
+        decoration: BoxDecoration(
+          color: isFocused ? Colors.white : _panel,
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: child,
+      ),
+    );
+  }
+
+  String _channelInitials(LiveTvChannel channel) {
+    final name = channel.displayName.trim();
+    if (name.isEmpty) return '?';
+    final letters = name.replaceAll(RegExp(r'[^A-Za-z0-9]'), '');
+    if (letters.isEmpty) return name.characters.first;
+    return letters.substring(0, math.min(2, letters.length)).toUpperCase();
+  }
+
+  Widget _buildProgramRow(LiveTvChannel channel, int row) {
+    // Lazy per-visible-row EPG fetch (same rule as the usual guide).
+    _ensureIptvEpg(channel);
+    final programs = _getProgramsForChannel(channel);
+    final scopeKey = liveTvChannelScopeKey(channel);
+    final isRefused = _iptvEpgRefused.contains(scopeKey);
+    final isFailed = _iptvEpgFailed.contains(scopeKey);
+    // Visible horizontal window ± one slot, so blocks scroll into view
+    // already built.
+    final hOffset = _gridHorizontalController.hasClients ? _gridHorizontalController.offset : 0;
+    final viewportWidth = MediaQuery.sizeOf(context).width - _channelColumnWidth;
+    final visibleStart = _gridStartEpoch + ((hOffset - _slotWidth) / _pxPerSecond).floor();
+    final visibleEnd = _gridStartEpoch + ((hOffset + viewportWidth + _slotWidth) / _pxPerSecond).ceil();
+    return SizedBox(
+      height: _rowHeight,
+      child: Stack(
+        children: [
+          for (var i = 0; i < programs.length; i++)
+            if ((programs[i].endsAt ?? _gridEndEpoch) > visibleStart &&
+                (programs[i].beginsAt ?? _gridStartEpoch) < visibleEnd)
+              _buildProgramBlock(channel, programs[i], row, i),
+          if (isRefused)
+            _buildRowNotice(t.liveTv.cableBox.panelRefused)
+          else if (isFailed && programs.isEmpty)
+            _buildRowNotice(t.liveTv.guideLoadFailed, onTap: () => _retryIptvEpg(channel)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRowNotice(String text, {VoidCallback? onTap}) {
+    final label = Align(
+      alignment: Alignment.centerLeft,
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: 12 * _wScale),
+        child: Text(
+          text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: _mutedText, fontSize: 14 * _hScale),
+        ),
+      ),
+    );
+    if (onTap == null) return label;
+    return GestureDetector(onTap: onTap, child: label);
+  }
+
+  Widget _buildProgramBlock(LiveTvChannel channel, LiveTvProgram program, int row, int cell) {
+    final start = program.beginsAt ?? _gridStartEpoch;
+    final end = program.endsAt ?? _gridEndEpoch;
+    final left = math.max(0, start - _gridStartEpoch) * _pxPerSecond;
+    final right = (end - _gridStartEpoch) * _pxPerSecond;
+    final width = math.max(8.0, right - left - 4 * _wScale);
+    final isFocused = _focusZone == _CableBoxZone.grid && _hasFocus && _focusedRow == row && _focusedCell == cell;
+    final isPast = end <= DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final isCurrent = program.isCurrentlyAiring;
+    final showText = width > 60 * _wScale;
+    return Positioned(
+      left: left,
+      top: 4 * _hScale,
+      width: width,
+      height: _rowHeight - 8 * _hScale,
+      child: GestureDetector(
+        onTap: () => _onProgramCellTap(channel, program, row, cell),
+        onLongPress: () => _onProgramCellLongPress(channel, program, row, cell),
+        child: Container(
+          decoration: BoxDecoration(
+            color: isFocused ? Colors.white : (isPast ? _cellPast : _cell),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          padding: EdgeInsets.symmetric(horizontal: 10 * _wScale, vertical: 6 * _hScale),
+          child: showText
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        // Record dot, only for scheduled recordings.
+                        if (_isRecordingScheduled(program))
+                          Container(
+                            width: 8,
+                            height: 8,
+                            margin: EdgeInsets.only(right: 6 * _wScale),
+                            decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
+                          ),
+                        Expanded(
+                          child: Text(
+                            program.displayTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: isFocused ? Colors.black : Colors.white,
+                              fontSize: 15 * _hScale,
+                              fontWeight: isCurrent ? FontWeight.w600 : FontWeight.w400,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (width > 140 * _wScale)
+                      Text(
+                        program.summary ?? '',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: isFocused ? Colors.black54 : _mutedText,
+                          fontSize: 13 * _hScale,
+                        ),
+                      ),
+                  ],
+                )
+              : null,
+        ),
+      ),
+    );
+  }
+
+  // --- Groups column ---------------------------------------------------------
+
+  Widget _buildGroupsColumn() {
+    final rows = _groupRows;
+    return Positioned(
+      left: 0,
+      top: 0,
+      bottom: 0,
+      width: _groupsWidth,
+      child: Container(
+        decoration: BoxDecoration(
+          color: _background,
+          border: Border(right: BorderSide(color: _panel, width: 1)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(16 * _wScale, 20 * _hScale, 16 * _wScale, 8 * _hScale),
+              child: Text(
+                t.liveTv.cableBox.groups,
+                style: TextStyle(color: Colors.white, fontSize: 20 * _hScale, fontWeight: FontWeight.w700),
+              ),
+            ),
+            Expanded(
+              child: ListView.builder(
+                itemExtent: 64 * _hScale,
+                itemCount: rows.length,
+                itemBuilder: (context, i) {
+                  final row = rows[i];
+                  final isFocused = _focusZone == _CableBoxZone.groups && _groupsFocusIndex == i;
+                  if (row is _GroupServerHeaderRow) {
+                    return _buildGroupHeaderRow(row, isFocused);
+                  }
+                  final item = row as _GroupItemRow;
+                  return _buildGroupItemRow(item, isFocused, item.group == _selectedGroup);
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildGroupHeaderRow(_GroupServerHeaderRow row, bool isFocused) {
+    return InkWell(
+      onTap: () => setState(() {
+        _expandedServerId = row.expanded ? '' : row.serverId;
+      }),
+      child: Container(
+        color: isFocused ? Colors.white : Colors.transparent,
+        padding: EdgeInsets.symmetric(horizontal: 16 * _wScale),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                row.serverName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: isFocused ? Colors.black : Colors.white,
+                  fontSize: 16 * _hScale,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            AppIcon(
+              row.expanded ? Symbols.keyboard_arrow_up_rounded : Symbols.keyboard_arrow_down_rounded,
+              size: 20,
+              color: isFocused ? Colors.black : _mutedText,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildGroupItemRow(_GroupItemRow item, bool isFocused, bool isSelected) {
+    final isServerScoped = item.group is CableBoxServerGroup || item.group is CableBoxCategoryGroup;
+    return InkWell(
+      onTap: () => _selectGroup(item.group),
+      child: Container(
+        color: isFocused
+            ? Colors.white
+            : isSelected
+                ? _panel
+                : Colors.transparent,
+        padding: EdgeInsets.only(left: (isServerScoped ? 40 : 16) * _wScale, right: 16 * _wScale),
+        child: Row(
+          children: [
+            if (item.icon != null) ...[
+              AppIcon(
+                item.icon!,
+                size: 18,
+                color: isFocused ? Colors.black : (isSelected ? _accent : Colors.white),
+              ),
+              SizedBox(width: 10 * _wScale),
+            ],
+            Expanded(
+              child: Text(
+                item.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: isFocused ? Colors.black : Colors.white,
+                  fontSize: 16 * _hScale,
+                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+                ),
+              ),
+            ),
+            if (isSelected && !isFocused)
+              AppIcon(Symbols.check_rounded, size: 18, color: _accent),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Small outlined button on the preview's failed card.
+class _PreviewPaneButton extends StatelessWidget {
+  const _PreviewPaneButton({required this.label, required this.onPressed});
+
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return OutlinedButton(
+      onPressed: onPressed,
+      style: OutlinedButton.styleFrom(
+        foregroundColor: Colors.white,
+        side: const BorderSide(color: Colors.white54),
+      ),
+      child: Text(label),
+    );
+  }
+}

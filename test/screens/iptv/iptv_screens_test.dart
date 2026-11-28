@@ -1053,6 +1053,10 @@ void main() {
       // plain words.
       expect(strings.about.changelog2354, hasLength(1));
       expect(strings.about.changelog2354.first, contains('no longer leaves the screen dead'));
+      // 1.6.37: the cable box guide beta's entry exists and reads in
+      // plain words.
+      expect(strings.about.changelog2355, hasLength(1));
+      expect(strings.about.changelog2355.first, contains('Cable box guide'));
     });
 
     testWidgets('About screen shows PlenTV and the changelog, newest first', (tester) async {

@@ -18,6 +18,7 @@ import 'package:plezy/services/auto_dump_service.dart';
 import 'package:plezy/services/downloads_media_store.dart';
 import 'package:plezy/services/file_picker_service.dart';
 import 'package:plezy/services/last_crash_store.dart';
+import 'package:plezy/services/storage_service.dart';
 import 'package:plezy/utils/app_logger.dart';
 import 'package:plezy/utils/media_server_http_client.dart';
 
@@ -223,8 +224,78 @@ void main() {
     expect(requests, 1);
   });
 
-  testWidgets('submit failure shows the hint and leaves Continue startup working', (tester) async {
-    final client = fakeSubmitClient(onRequest: (_) {}, status: 500, body: 'boom');
+  // 1.6.37: the emergency saver has no database in scope, but the Plex
+  // Home user names still have to be blanked from the dump before it is
+  // submitted — they come from the persisted home-users cache, not the
+  // registry. Synthetic names only, never real profile names.
+  testWidgets('submit blanks Plex Home user names from the emergency dump', (tester) async {
+    // The dump reads the rolling log file: seed it with the binder lines
+    // that named the profiles in the public issues. Real async I/O and
+    // the prefs read need a runAsync window inside testWidgets.
+    await tester.runAsync(() async {
+      await File('${tempDir.path}/plentv-rolling-log.txt').writeAsString(
+        'ActiveProfileBinder: bound 1/1 Plex servers for Alex Rivers\n'
+        'ActiveProfileBinder: cache lookup for Sam Taylor (account=plex-conn-1, useCache=true, preVerified=false): MISS\n'
+        'Discover loaded 19 items\n',
+      );
+      final storage = await StorageService.getInstance();
+      await storage.savePlexHomeUsersCache('plex-conn-1', [
+        {
+          'id': 1,
+          'uuid': 'home-uuid-alex',
+          'title': 'Alex Rivers',
+          'username': 'alexr',
+          'email': null,
+          'friendlyName': 'Alex Rivers',
+          'thumb': '',
+          'hasPassword': false,
+          'restricted': false,
+          'updatedAt': null,
+          'admin': true,
+          'guest': false,
+          'protected': false,
+        },
+        {
+          'id': 2,
+          'uuid': 'home-uuid-sam',
+          'title': 'Sam Taylor',
+          'username': 'samt',
+          'email': null,
+          'friendlyName': null,
+          'thumb': '',
+          'hasPassword': false,
+          'restricted': false,
+          'updatedAt': null,
+          'admin': false,
+          'guest': false,
+          'protected': false,
+        },
+      ]);
+    });
+
+    String? postedBody;
+    final client = fakeSubmitClient(
+      onRequest: (request) {
+        final payload = jsonDecode(request.body) as Map<String, dynamic>;
+        postedBody = payload['body'] as String?;
+      },
+    );
+    await pumpSaver(
+      tester,
+      showSavePicker: false,
+      logSubmitEndpointOverride: workerEndpoint,
+      logSubmitClient: client,
+    );
+    await tapSubmit(tester);
+
+    expect(postedBody, isNotNull);
+    expect(postedBody, isNot(contains('Alex Rivers')));
+    expect(postedBody, isNot(contains('Sam Taylor')));
+    expect(postedBody, contains('bound 1/1 Plex servers for [REDACTED]'));
+    expect(postedBody, contains('Discover loaded 19 items'));
+  });
+
+  testWidgets('submit failure shows the hint and leaves Continue startup working', (tester) async {    final client = fakeSubmitClient(onRequest: (_) {}, status: 500, body: 'boom');
     var continued = false;
     await pumpSaver(
       tester,

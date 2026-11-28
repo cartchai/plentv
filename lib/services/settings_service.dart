@@ -963,6 +963,22 @@ class SettingsService extends BaseSharedPreferencesService {
   /// clamp to 'guide'.
   static const liveTvDefaultTab = StringPref('live_tv_default_tab', defaultValue: 'guide');
 
+  /// Cable box guide (beta) — 1.6.37: when on, the Live TV tab on a TV,
+  /// tablet or Quest uses the TiviMate-style guide (groups column sliding
+  /// in from the left, preview window top-left, info pane top-right)
+  /// instead of the usual guide. Default OFF. Immediate effect, no
+  /// restart — the Live TV screen rebuilds on this pref via
+  /// [SettingsBuilder]. Phone keeps the usual guide either way.
+  static const cableBoxGuideBeta = BoolPref('cable_box_guide_beta', defaultValue: false);
+
+  /// Cable box guide (beta) — 1.6.37, device-local, NOT backed up: the
+  /// first-run hint toast shows once, then this flips true.
+  static const cableBoxGuideHintShown = BoolPref('cable_box_guide_hint_shown', defaultValue: false);
+
+  /// Cable box guide (beta) — 1.6.37, device-local, NOT backed up: the
+  /// beta search screen's history, most recent first, capped at 10.
+  static const cableBoxGuideSearchHistory = StringListPref('cable_box_guide_search_history');
+
   /// Quest 3D (1.6.29) — every pref here is Quest-only in the UI. The
   /// 3D button, sheet and settings are hidden entirely on phone and TV;
   /// detection still runs everywhere (it is invisible) and feeds the
@@ -2052,6 +2068,7 @@ class SettingsService extends BaseSharedPreferencesService {
     musicQualityPreset,
     liveTvDefaultFavorites,
     liveTvDefaultTab,
+    cableBoxGuideBeta,
     iptvShowCatchUpBadge,
     iptvXtreamUserAgent,
     iptvXtreamUserAgentCustom,

@@ -250,10 +250,14 @@ class _EmergencyDebugLogSaverScreenState extends State<EmergencyDebugLogSaverScr
   /// crash the same way" guarantee — so the submit runs on pattern
   /// redaction alone (the dump text is already redacted by
   /// [DebugLogExportService], and [submitDiagnosticLog] applies the
-  /// pattern rules on top). A submit never resets the failed-start
-  /// counter and never navigates anywhere: on success the issue link
-  /// shows inline and the user still saves or continues as usual; on
-  /// failure the hint shows and every button stays live.
+  /// pattern rules on top). 1.6.37: the Plex Home user names are also
+  /// gathered — they need no database either (they come from the
+  /// persisted home-users cache in SharedPreferences), so the dump's
+  /// ActiveProfileBinder lines are blanked just like the Logs-screen
+  /// path. A submit never resets the failed-start counter and never
+  /// navigates anywhere: on success the issue link shows inline and the
+  /// user still saves or continues as usual; on failure the hint shows
+  /// and every button stays live.
   Future<void> _submitLog() async {
     if (_submitting || _submittedIssueUrl != null) return;
     final endpoint = widget.logSubmitEndpointOverride ?? logSubmitEndpoint;
@@ -262,6 +266,12 @@ class _EmergencyDebugLogSaverScreenState extends State<EmergencyDebugLogSaverScr
       _submitting = true;
       _submitFailed = false;
     });
+    Set<String> sensitiveValues = const {};
+    try {
+      sensitiveValues = await collectPlexHomeUserNamesForLogSubmit();
+    } catch (_) {
+      // Best effort: pattern redaction still applies.
+    }
     try {
       final dumpText = await AutoDumpService.buildDumpText(
         failedStarts: widget.failedStarts,
@@ -272,6 +282,7 @@ class _EmergencyDebugLogSaverScreenState extends State<EmergencyDebugLogSaverScr
       final issue = await submitDiagnosticLog(
         title: 'PlenTV emergency debug log ${DateTime.now().toUtc().toIso8601String().substring(0, 10)}',
         logText: dumpText,
+        sensitiveValues: sensitiveValues,
         client: widget.logSubmitClient,
         endpointOverride: endpoint,
       );

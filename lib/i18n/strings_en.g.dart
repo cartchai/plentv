@@ -1619,6 +1619,12 @@ class Translations$settings$en {
 	/// en: 'Show the 3D button on every video, on any device, even when no 3D file was detected. A debug switch — it does not turn on 3D by itself.'
 	String get show3dButtonDebugDescription => 'Show the 3D button on every video, on any device, even when no 3D file was detected. A debug switch — it does not turn on 3D by itself.';
 
+	/// en: 'Cable box guide (beta)'
+	String get cableBoxGuideBeta => 'Cable box guide (beta)';
+
+	/// en: 'Switch the Live TV tab to a cable-box style guide, with channel groups, a preview window and programme details on one screen. TV, tablet and Quest only — the phone keeps the usual guide. Turn it off to go back.'
+	String get cableBoxGuideBetaDescription => 'Switch the Live TV tab to a cable-box style guide, with channel groups, a preview window and programme details on one screen. TV, tablet and Quest only — the phone keeps the usual guide. Turn it off to go back.';
+
 	/// en: 'Remember panel size'
 	String get panelWindowMemory => 'Remember panel size';
 
@@ -4297,6 +4303,9 @@ class Translations$about$en {
 	List<String> get changelog2343 => [
 		'New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you',
 	];
+	List<String> get changelog2355 => [
+		'New: a beta cable-box style guide for Live TV, in Settings → Advanced — turn on \'Cable box guide (beta)\' and the Live TV tab looks like a regular TV guide, with the channel groups sliding in from the left, a small preview window in the corner, and the programme details next to it. The usual guide is still there when the beta is off, and nothing else changes.',
+	];
 	List<String> get changelog2354 => [
 		'Fixed: removing a TV service no longer leaves the screen dead for seconds — clearing its search rows now runs in the background instead of on the screen\'s own thread, and while it works the screen shows what is being cleared, step by step. Removing a service also now writes how long each step took to the debug log, so the next slow removal names the slow step instead of going silent. Also fixed: the red \'refused access\' banner no longer stays up after the panel answers again — once a check proves the panel is answering, the banner clears right away.',
 	];
@@ -5319,6 +5328,8 @@ class Translations$liveTv$en {
 
 	/// en: 'That channel isn't in the guide any more — try refreshing it.'
 	String get searchJumpNotFound => 'That channel isn\'t in the guide any more — try refreshing it.';
+
+	late final Translations$liveTv$cableBox$en cableBox = Translations$liveTv$cableBox$en.internal(_root);
 
 	/// en: 'Channels'
 	String get channelsSection => 'Channels';
@@ -10019,6 +10030,111 @@ class Translations$explore$detail$en {
 	String get linkUnavailable => 'Couldn\'t open this link on this device';
 }
 
+// Path: liveTv.cableBox
+class Translations$liveTv$cableBox$en {
+	Translations$liveTv$cableBox$en.internal(this._root);
+
+	final Translations _root; // ignore: unused_field
+
+	// Translations
+
+	/// en: 'Groups'
+	String get groups => 'Groups';
+
+	/// en: 'Favorites'
+	String get favorites => 'Favorites';
+
+	/// en: 'All channels'
+	String get allChannels => 'All channels';
+
+	/// en: 'No channels in this group'
+	String get noChannelsInGroup => 'No channels in this group';
+
+	/// en: 'All channels are hidden — turn some on in Settings → IPTV → Categories'
+	String get allChannelsHidden => 'All channels are hidden — turn some on in Settings → IPTV → Categories';
+
+	/// en: 'No favourite channels yet — long-press a channel and choose Add to Favorites'
+	String get noFavoriteChannels => 'No favourite channels yet — long-press a channel and choose Add to Favorites';
+
+	/// en: 'Search'
+	String get search => 'Search';
+
+	/// en: 'Search history'
+	String get searchHistory => 'Search history';
+
+	/// en: 'Speak to search'
+	String get speakToSearch => 'Speak to search';
+
+	/// en: 'No history'
+	String get noHistory => 'No history';
+
+	/// en: 'Channels'
+	String get channels => 'Channels';
+
+	/// en: 'Programs'
+	String get programs => 'Programs';
+
+	/// en: 'Program description'
+	String get programDescription => 'Program description';
+
+	/// en: 'Watch'
+	String get watch => 'Watch';
+
+	/// en: 'Watch from start'
+	String get watchFromStart => 'Watch from start';
+
+	/// en: 'Record'
+	String get record => 'Record';
+
+	/// en: 'Add to Favorites'
+	String get addToFavorites => 'Add to Favorites';
+
+	/// en: 'Remove from Favorites'
+	String get removeFromFavorites => 'Remove from Favorites';
+
+	/// en: 'Hide channel'
+	String get hideChannel => 'Hide channel';
+
+	/// en: 'Channel options'
+	String get channelOptions => 'Channel options';
+
+	/// en: 'Assign EPG'
+	String get assignEpg => 'Assign EPG';
+
+	/// en: 'Manage visibility'
+	String get manageVisibility => 'Manage visibility';
+
+	/// en: 'Recordings'
+	String get recordings => 'Recordings';
+
+	/// en: '${minutes} min left'
+	String minutesRemaining({required Object minutes}) => '${minutes} min left';
+
+	/// en: 'Long OK: open menu / Left: show groups / Long Left: jump to now'
+	String get firstRunHint => 'Long OK: open menu / Left: show groups / Long Left: jump to now';
+
+	/// en: 'Panel refused access'
+	String get panelRefused => 'Panel refused access';
+
+	/// en: 'No matches for "${query}"'
+	String noMatches({required Object query}) => 'No matches for "${query}"';
+
+	/// en: 'Group options'
+	String get groupOptions => 'Group options';
+
+	/// en: 'Program'
+	String get programSection => 'Program';
+
+	/// en: 'Channel'
+	String get channelSection => 'Channel';
+
+	/// en: 'Voice search isn't in this beta yet'
+	String get voiceSearchNotInBeta => 'Voice search isn\'t in this beta yet';
+
+	/// en: 'Not available'
+	String get notAvailable => 'Not available';
+}
+
 // Path: liveTv.recordSettings
 class Translations$liveTv$recordSettings$en {
 	Translations$liveTv$recordSettings$en.internal(this._root);
@@ -11224,6 +11340,8 @@ extension on Translations {
 			'settings.autoHidePerformanceOverlayDescription' => 'Fade the performance overlay with the playback controls',
 			'settings.show3dButtonDebug' => 'Always show the 3D button',
 			'settings.show3dButtonDebugDescription' => 'Show the 3D button on every video, on any device, even when no 3D file was detected. A debug switch — it does not turn on 3D by itself.',
+			'settings.cableBoxGuideBeta' => 'Cable box guide (beta)',
+			'settings.cableBoxGuideBetaDescription' => 'Switch the Live TV tab to a cable-box style guide, with channel groups, a preview window and programme details on one screen. TV, tablet and Quest only — the phone keeps the usual guide. Turn it off to go back.',
 			'settings.panelWindowMemory' => 'Remember panel size',
 			'settings.panelWindowMemoryDescription' => 'On a Quest headset, reopen the panel at the size you left it instead of the default size. Turn it off to always start at the default size.',
 			'settings.showNavBarLabels' => 'Show Navigation Bar Labels',
@@ -11717,10 +11835,10 @@ extension on Translations {
 			'messages.errorLoading' => ({required Object error}) => 'Error: ${error}',
 			'messages.searchPartialResults' => 'Some media servers could not be searched. Showing available results.',
 			'messages.streamInterrupted' => 'The stream was interrupted. Press play or seek to retry.',
-			'messages.liveStreamInterrupted' => 'The live stream was interrupted. Press play to retry.',
-			'messages.fileInfoNotAvailable' => 'File information not available',
 			_ => null,
 		} ?? switch (path) {
+			'messages.liveStreamInterrupted' => 'The live stream was interrupted. Press play to retry.',
+			'messages.fileInfoNotAvailable' => 'File information not available',
 			'messages.playbackAuthenticationRequired' => 'Sign in to the media server again to play this item.',
 			'messages.playbackServerUnavailable' => 'The media server is unavailable. Try again later.',
 			'messages.playbackDataInvalid' => 'The server returned invalid playback information.',
@@ -12231,14 +12349,15 @@ extension on Translations {
 			'about.changelog2328.4' => 'New: downloads now save to your Downloads folder, so you can find them in the Files app',
 			'about.changelog2328.5' => 'Removed: the app no longer points at the old services or funding page',
 			'about.changelog2328.6' => 'Cleanup: the unused crash-reporting code is gone',
-			'about.changelog2329.0' => 'Fixed: TV show pages now show the details your TV service already sends — poster art, genres, cast, director, year and episode length — instead of a bare title and a star score',
-			'about.changelog2329.1' => 'Fixed: episode rows now show their own still image, and fall back to the show\'s poster when a still is missing, instead of a black placeholder',
 			_ => null,
 		} ?? switch (path) {
+			'about.changelog2329.0' => 'Fixed: TV show pages now show the details your TV service already sends — poster art, genres, cast, director, year and episode length — instead of a bare title and a star score',
+			'about.changelog2329.1' => 'Fixed: episode rows now show their own still image, and fall back to the show\'s poster when a still is missing, instead of a black placeholder',
 			'about.changelog2329.2' => 'Fixed: movie pages now show an Overview with plot, cast, director, genres, year and runtime',
 			'about.changelog2329.3' => 'New: movie pages now show Rotten Tomatoes, IMDb, TMDB, Metacritic and Letterboxd scores, like Plex does',
 			'about.changelog2329.4' => 'Fixed: the Discover banner and Continue Watching cards now show the show\'s art instead of a black panel',
 			'about.changelog2343.0' => 'New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you',
+			'about.changelog2355.0' => 'New: a beta cable-box style guide for Live TV, in Settings → Advanced — turn on \'Cable box guide (beta)\' and the Live TV tab looks like a regular TV guide, with the channel groups sliding in from the left, a small preview window in the corner, and the programme details next to it. The usual guide is still there when the beta is off, and nothing else changes.',
 			'about.changelog2354.0' => 'Fixed: removing a TV service no longer leaves the screen dead for seconds — clearing its search rows now runs in the background instead of on the screen\'s own thread, and while it works the screen shows what is being cleared, step by step. Removing a service also now writes how long each step took to the debug log, so the next slow removal names the slow step instead of going silent. Also fixed: the red \'refused access\' banner no longer stays up after the panel answers again — once a check proves the panel is answering, the banner clears right away.',
 			'about.changelog2353.0' => 'New: signing in to a TV service you already added now asks whether to update that connection instead of adding a second copy of it. Each TV service in IPTV settings now has its own Remove button underneath it, showing when it was added, so two services with the same name can be told apart and just one removed; removing a service from a profile now really removes it everywhere once no profile is using it any more. A TV service no longer shows up as a person in the Accounts menu, and the extra \'trex\' profile that came with it is gone — the service itself, its channels, guide, favourites and settings are all still there. If the app crashes several times, the emergency log screen now has a button to send the log straight to us. And tapping Show more on a home-page category no longer freezes the TV — the list now loads a page at a time instead of all at once',
 			'about.changelog2352.0' => 'Faster all round: opening a movie or series category now shows the first titles straight away instead of loading the whole category first; the first catalog sync is quicker — it no longer downloads everything twice if you tap refresh while it is still running, and the guide can use fresh live channels before the whole sync finishes; long-pressing a movie or series now opens its menu straight away, with the category filling in a moment later; and a stream that stalls now tells you it has stalled and tries reconnecting on its own instead of sitting on a frozen picture',
@@ -12744,11 +12863,11 @@ extension on Translations {
 			'explore.stats.watching' => ({required Object n}) => '${n} watching it',
 			'explore.stats.completed' => ({required Object n}) => '${n} completed',
 			'explore.stats.onHold' => ({required Object n}) => '${n} on hold',
+			_ => null,
+		} ?? switch (path) {
 			'explore.stats.dropped' => ({required Object n}) => '${n} dropped',
 			'explore.season.winter' => 'Winter',
 			'explore.season.spring' => 'Spring',
-			_ => null,
-		} ?? switch (path) {
 			'explore.season.summer' => 'Summer',
 			'explore.season.fall' => 'Fall',
 			'explore.season.withYear' => ({required Object season, required Object year}) => '${season} ${year}',
@@ -12850,6 +12969,38 @@ extension on Translations {
 			'liveTv.searchHint' => 'Search channels & programs',
 			'liveTv.searchNoResults' => ({required Object query}) => 'No matches for "${query}"',
 			'liveTv.searchJumpNotFound' => 'That channel isn\'t in the guide any more — try refreshing it.',
+			'liveTv.cableBox.groups' => 'Groups',
+			'liveTv.cableBox.favorites' => 'Favorites',
+			'liveTv.cableBox.allChannels' => 'All channels',
+			'liveTv.cableBox.noChannelsInGroup' => 'No channels in this group',
+			'liveTv.cableBox.allChannelsHidden' => 'All channels are hidden — turn some on in Settings → IPTV → Categories',
+			'liveTv.cableBox.noFavoriteChannels' => 'No favourite channels yet — long-press a channel and choose Add to Favorites',
+			'liveTv.cableBox.search' => 'Search',
+			'liveTv.cableBox.searchHistory' => 'Search history',
+			'liveTv.cableBox.speakToSearch' => 'Speak to search',
+			'liveTv.cableBox.noHistory' => 'No history',
+			'liveTv.cableBox.channels' => 'Channels',
+			'liveTv.cableBox.programs' => 'Programs',
+			'liveTv.cableBox.programDescription' => 'Program description',
+			'liveTv.cableBox.watch' => 'Watch',
+			'liveTv.cableBox.watchFromStart' => 'Watch from start',
+			'liveTv.cableBox.record' => 'Record',
+			'liveTv.cableBox.addToFavorites' => 'Add to Favorites',
+			'liveTv.cableBox.removeFromFavorites' => 'Remove from Favorites',
+			'liveTv.cableBox.hideChannel' => 'Hide channel',
+			'liveTv.cableBox.channelOptions' => 'Channel options',
+			'liveTv.cableBox.assignEpg' => 'Assign EPG',
+			'liveTv.cableBox.manageVisibility' => 'Manage visibility',
+			'liveTv.cableBox.recordings' => 'Recordings',
+			'liveTv.cableBox.minutesRemaining' => ({required Object minutes}) => '${minutes} min left',
+			'liveTv.cableBox.firstRunHint' => 'Long OK: open menu / Left: show groups / Long Left: jump to now',
+			'liveTv.cableBox.panelRefused' => 'Panel refused access',
+			'liveTv.cableBox.noMatches' => ({required Object query}) => 'No matches for "${query}"',
+			'liveTv.cableBox.groupOptions' => 'Group options',
+			'liveTv.cableBox.programSection' => 'Program',
+			'liveTv.cableBox.channelSection' => 'Channel',
+			'liveTv.cableBox.voiceSearchNotInBeta' => 'Voice search isn\'t in this beta yet',
+			'liveTv.cableBox.notAvailable' => 'Not available',
 			'liveTv.channelsSection' => 'Channels',
 			'liveTv.programsSection' => 'Programs',
 			'liveTv.now' => 'Now',
@@ -13226,6 +13377,8 @@ extension on Translations {
 			'downloads.deleteSyncRuleDownloads' => 'Also delete associated downloads',
 			'downloads.deleteSyncRuleDownloadsDescription' => 'Downloads used by another sync rule or profile will be kept.',
 			'downloads.syncRuleCreated' => ({required Object count}) => 'Sync rule created — keeping ${count} unwatched episodes',
+			_ => null,
+		} ?? switch (path) {
 			'downloads.syncRuleUpdated' => 'Sync rule updated',
 			'downloads.syncRuleRemoved' => 'Sync rule removed',
 			'downloads.syncRuleAndDownloadsRemoved' => 'Sync rule and associated downloads removed',
@@ -13261,8 +13414,6 @@ extension on Translations {
 			'downloads.backgroundWarning.reasonDataSaver' => 'Data Saver is on, which blocks background downloads on mobile data. Downloads should still run on Wi-Fi.',
 			'downloads.backgroundWarning.reasonOemUnknown' => 'Downloads repeatedly stopped while PlenTV was in the background. Check PlenTV\'s battery or background usage settings.',
 			'downloads.backgroundWarning.openSettings' => 'Open settings',
-			_ => null,
-		} ?? switch (path) {
 			'downloads.backgroundWarning.stillNotWorking' => 'Device-specific help',
 			'downloads.backgroundWarning.stillNotWorkingDescription' => 'See steps for your device, or send a log from Settings › View Logs if the issue continues.',
 			'downloads.backgroundWarning.dialogTitle' => 'Downloads may not finish',
@@ -13740,6 +13891,8 @@ extension on Translations {
 			'iptv.favorites.emptyHint' => 'Tap the heart on a channel, movie or show to keep it here.',
 			'iptv.favorites.channelUnavailable' => 'That channel is no longer available',
 			'iptv.settingsDescription' => 'Playlists, channel groups, guide and catch-up',
+			_ => null,
+		} ?? switch (path) {
 			'iptv.intro' => 'IPTV live TV lives in the Live TV tab. Movies and series live in the Library. Xtream guide data comes from the provider; for M3U, set the EPG URL when you add the playlist.',
 			'iptv.connections' => 'Connections',
 			'iptv.addConnection' => 'Add IPTV connection',
@@ -13775,8 +13928,6 @@ extension on Translations {
 			'iptv.backgroundSyncNever' => 'Never run',
 			'iptv.backgroundSyncLastRun' => ({required Object date}) => 'Last run ${date}',
 			'iptv.backgroundSyncAllSynced' => 'All catalogs synced',
-			_ => null,
-		} ?? switch (path) {
 			'iptv.backgroundSyncPartial' => ({required Object synced, required Object failed}) => '${synced} synced · ${failed} failed',
 			'iptv.backgroundSyncSkippedPlaying' => 'Skipped — a stream was playing',
 			'iptv.backgroundSyncSkippedRunning' => 'Skipped — a sync was already running',

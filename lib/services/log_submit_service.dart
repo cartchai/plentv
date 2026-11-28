@@ -8,6 +8,7 @@ import '../profiles/profile_connection_registry.dart';
 import '../profiles/profile_registry.dart';
 import '../utils/log_redaction_manager.dart';
 import '../utils/media_server_http_client.dart';
+import 'storage_service.dart';
 
 // 1.2.22 §66 (U1): the debug-log submit no longer posts to the upstream
 // Plezy relay. It posts the log — redacted on-device first — to OUR
@@ -205,7 +206,7 @@ final _windowsHomeDirPattern = RegExp(r'([A-Za-z]:\\Users\\)[^\\"\s]+', caseSens
 /// 1. [extraSensitiveValues] — known identifiers gathered from the app's
 ///    own state by [collectSensitiveValuesForLogSubmit]: connection
 ///    names, server URLs + hosts, usernames, passwords, tokens, server
-///    names, Plex profile display names, profile-connection tokens.
+///    names, Plex profile display names, Plex Home user names, profile-connection tokens.
 ///    Literal replacement, longest first.
 /// 2. Everything [LogRedactionManager] already knows: server URLs and
 ///    tokens registered at connect time (Plex/Jellyfin/Seerr), IPv4
@@ -250,11 +251,14 @@ String redactDiagnosticLogForSubmit(String text, {Iterable<String> extraSensitiv
 /// Gathers the known identifiers in [db] that must never appear in a
 /// submitted log: every connection's names, server URLs (+ hosts),
 /// usernames, passwords and tokens; every profile's display name; every
-/// profile connection's user token + identifier. Best-effort: a registry
-/// that cannot be read contributes nothing instead of failing the
-/// submit — the pattern rules in [redactDiagnosticLogForSubmit] still
-/// apply. All values are synthetic-safe: callers pass the live database,
-/// tests pass an in-memory one seeded with fixture values.
+/// Plex Home user's display name and identifiers (from the persisted
+/// home-users cache — virtual profiles have no `Profile` row, so the
+/// registry alone never sees them); every profile connection's user token
+/// + identifier. Best-effort: a registry that cannot be read contributes
+/// nothing instead of failing the submit — the pattern rules in
+/// [redactDiagnosticLogForSubmit] still apply. All values are
+/// synthetic-safe: callers pass the live database, tests pass an
+/// in-memory one seeded with fixture values.
 Future<Set<String>> collectSensitiveValuesForLogSubmit(AppDatabase db) async {
   final values = <String>{};
 
@@ -340,6 +344,46 @@ Future<Set<String>> collectSensitiveValuesForLogSubmit(AppDatabase db) async {
     }
   } catch (_) {
     // Best effort: pattern redaction still applies.
+  }
+  try {
+    values.addAll(await collectPlexHomeUserNamesForLogSubmit());
+  } catch (_) {
+    // Best effort: pattern redaction still applies.
+  }
+  return values;
+}
+
+/// Plex Home user identifiers (display names, titles, usernames, friendly
+/// names, emails, uuids) from the persisted Plex Home users cache, for
+/// log-submit redaction.
+///
+/// Plex Home users are virtual profiles — they have no `Profile` row, so
+/// [collectSensitiveValuesForLogSubmit] never sees them, yet their display
+/// names appear in log lines (ActiveProfileBinder binds the virtual
+/// profile). The names are read from the actual cached data at submit
+/// time, never hardcoded. Best-effort: an unreadable cache yields an
+/// empty set instead of throwing, so a submit never fails on redaction.
+/// No database is opened here, so the emergency saver (which runs in
+/// minimal startup with no database in scope) can use this directly.
+Future<Set<String>> collectPlexHomeUserNamesForLogSubmit() async {
+  final values = <String>{};
+
+  void add(String? value) {
+    final trimmed = value?.trim();
+    if (trimmed != null && trimmed.length >= 3) values.add(trimmed);
+  }
+
+  try {
+    final storage = await StorageService.getInstance();
+    for (final user in storage.readAllCachedPlexHomeUsers()) {
+      add(user.title);
+      add(user.username);
+      add(user.email);
+      add(user.friendlyName);
+      add(user.uuid);
+    }
+  } catch (_) {
+    // Best effort — the caller still redacts by pattern.
   }
   return values;
 }
