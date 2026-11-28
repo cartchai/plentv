@@ -4297,6 +4297,9 @@ class Translations$about$en {
 	List<String> get changelog2343 => [
 		'New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you',
 	];
+	List<String> get changelog2354 => [
+		'Fixed: removing a TV service no longer leaves the screen dead for seconds — clearing its search rows now runs in the background instead of on the screen\'s own thread, and while it works the screen shows what is being cleared, step by step. Removing a service also now writes how long each step took to the debug log, so the next slow removal names the slow step instead of going silent. Also fixed: the red \'refused access\' banner no longer stays up after the panel answers again — once a check proves the panel is answering, the banner clears right away.',
+	];
 	List<String> get changelog2353 => [
 		'New: signing in to a TV service you already added now asks whether to update that connection instead of adding a second copy of it. Each TV service in IPTV settings now has its own Remove button underneath it, showing when it was added, so two services with the same name can be told apart and just one removed; removing a service from a profile now really removes it everywhere once no profile is using it any more. A TV service no longer shows up as a person in the Accounts menu, and the extra \'trex\' profile that came with it is gone — the service itself, its channels, guide, favourites and settings are all still there. If the app crashes several times, the emergency log screen now has a button to send the log straight to us. And tapping Show more on a home-page category no longer freezes the TV — the list now loads a page at a time instead of all at once',
 	];
@@ -7695,6 +7698,30 @@ class Translations$iptv$en {
 
 	/// en: 'Couldn't remove '${name}' — try again.'
 	String removeConnectionFailed({required Object name}) => 'Couldn\'t remove \'${name}\' — try again.';
+
+	/// en: 'Removing '${name}''
+	String removeConnectionProgressTitle({required Object name}) => 'Removing \'${name}\'';
+
+	/// en: 'Stopping the service…'
+	String get removeConnectionProgressStopping => 'Stopping the service…';
+
+	/// en: 'Removing the connection…'
+	String get removeConnectionProgressRemoving => 'Removing the connection…';
+
+	/// en: 'Clearing search…'
+	String get removeConnectionProgressSearch => 'Clearing search…';
+
+	/// en: 'Clearing saved catalog…'
+	String get removeConnectionProgressCatalog => 'Clearing saved catalog…';
+
+	/// en: 'Clearing guide…'
+	String get removeConnectionProgressGuide => 'Clearing guide…';
+
+	/// en: 'Clearing favorites…'
+	String get removeConnectionProgressFavorites => 'Clearing favorites…';
+
+	/// en: 'Releasing downloads…'
+	String get removeConnectionProgressDownloads => 'Releasing downloads…';
 
 	/// en: 'Session expired'
 	String get sessionExpired => 'Session expired';
@@ -12212,6 +12239,7 @@ extension on Translations {
 			'about.changelog2329.3' => 'New: movie pages now show Rotten Tomatoes, IMDb, TMDB, Metacritic and Letterboxd scores, like Plex does',
 			'about.changelog2329.4' => 'Fixed: the Discover banner and Continue Watching cards now show the show\'s art instead of a black panel',
 			'about.changelog2343.0' => 'New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you',
+			'about.changelog2354.0' => 'Fixed: removing a TV service no longer leaves the screen dead for seconds — clearing its search rows now runs in the background instead of on the screen\'s own thread, and while it works the screen shows what is being cleared, step by step. Removing a service also now writes how long each step took to the debug log, so the next slow removal names the slow step instead of going silent. Also fixed: the red \'refused access\' banner no longer stays up after the panel answers again — once a check proves the panel is answering, the banner clears right away.',
 			'about.changelog2353.0' => 'New: signing in to a TV service you already added now asks whether to update that connection instead of adding a second copy of it. Each TV service in IPTV settings now has its own Remove button underneath it, showing when it was added, so two services with the same name can be told apart and just one removed; removing a service from a profile now really removes it everywhere once no profile is using it any more. A TV service no longer shows up as a person in the Accounts menu, and the extra \'trex\' profile that came with it is gone — the service itself, its channels, guide, favourites and settings are all still there. If the app crashes several times, the emergency log screen now has a button to send the log straight to us. And tapping Show more on a home-page category no longer freezes the TV — the list now loads a page at a time instead of all at once',
 			'about.changelog2352.0' => 'Faster all round: opening a movie or series category now shows the first titles straight away instead of loading the whole category first; the first catalog sync is quicker — it no longer downloads everything twice if you tap refresh while it is still running, and the guide can use fresh live channels before the whole sync finishes; long-pressing a movie or series now opens its menu straight away, with the category filling in a moment later; and a stream that stalls now tells you it has stalled and tries reconnecting on its own instead of sitting on a frozen picture',
 			'about.changelog2351.0' => 'New: long-pressing a movie or series from IPTV now shows the category it belongs to — for example NF — instead of File Info, which never worked for a stream. Tapping it turns that whole category off, so its movies and series stop showing up; turn it back on in IPTV settings. Categories that never showed up in the whole-groups list can now be turned off this way too',
@@ -12719,9 +12747,9 @@ extension on Translations {
 			'explore.stats.dropped' => ({required Object n}) => '${n} dropped',
 			'explore.season.winter' => 'Winter',
 			'explore.season.spring' => 'Spring',
-			'explore.season.summer' => 'Summer',
 			_ => null,
 		} ?? switch (path) {
+			'explore.season.summer' => 'Summer',
 			'explore.season.fall' => 'Fall',
 			'explore.season.withYear' => ({required Object season, required Object year}) => '${season} ${year}',
 			'explore.format.tv' => 'TV',
@@ -13233,9 +13261,9 @@ extension on Translations {
 			'downloads.backgroundWarning.reasonDataSaver' => 'Data Saver is on, which blocks background downloads on mobile data. Downloads should still run on Wi-Fi.',
 			'downloads.backgroundWarning.reasonOemUnknown' => 'Downloads repeatedly stopped while PlenTV was in the background. Check PlenTV\'s battery or background usage settings.',
 			'downloads.backgroundWarning.openSettings' => 'Open settings',
-			'downloads.backgroundWarning.stillNotWorking' => 'Device-specific help',
 			_ => null,
 		} ?? switch (path) {
+			'downloads.backgroundWarning.stillNotWorking' => 'Device-specific help',
 			'downloads.backgroundWarning.stillNotWorkingDescription' => 'See steps for your device, or send a log from Settings › View Logs if the issue continues.',
 			'downloads.backgroundWarning.dialogTitle' => 'Downloads may not finish',
 			'downloads.backgroundWarning.dialogDownloadAnyway' => 'Download anyway',
@@ -13726,6 +13754,14 @@ extension on Translations {
 			'iptv.removeConnectionBlockedPlaying' => 'Stop playback before removing this connection.',
 			'iptv.removeConnectionRemoved' => ({required Object name}) => '\'${name}\' removed.',
 			'iptv.removeConnectionFailed' => ({required Object name}) => 'Couldn\'t remove \'${name}\' — try again.',
+			'iptv.removeConnectionProgressTitle' => ({required Object name}) => 'Removing \'${name}\'',
+			'iptv.removeConnectionProgressStopping' => 'Stopping the service…',
+			'iptv.removeConnectionProgressRemoving' => 'Removing the connection…',
+			'iptv.removeConnectionProgressSearch' => 'Clearing search…',
+			'iptv.removeConnectionProgressCatalog' => 'Clearing saved catalog…',
+			'iptv.removeConnectionProgressGuide' => 'Clearing guide…',
+			'iptv.removeConnectionProgressFavorites' => 'Clearing favorites…',
+			'iptv.removeConnectionProgressDownloads' => 'Releasing downloads…',
 			'iptv.sessionExpired' => 'Session expired',
 			'iptv.categoriesOff' => ({required Object count}) => '${count} categories off',
 			'iptv.categoriesAllOn' => 'All categories on',
@@ -13739,6 +13775,8 @@ extension on Translations {
 			'iptv.backgroundSyncNever' => 'Never run',
 			'iptv.backgroundSyncLastRun' => ({required Object date}) => 'Last run ${date}',
 			'iptv.backgroundSyncAllSynced' => 'All catalogs synced',
+			_ => null,
+		} ?? switch (path) {
 			'iptv.backgroundSyncPartial' => ({required Object synced, required Object failed}) => '${synced} synced · ${failed} failed',
 			'iptv.backgroundSyncSkippedPlaying' => 'Skipped — a stream was playing',
 			'iptv.backgroundSyncSkippedRunning' => 'Skipped — a sync was already running',
@@ -13748,8 +13786,6 @@ extension on Translations {
 			'iptv.epgFeedProgressWithTotal' => ({required Object received, required Object total, required Object percent}) => 'Downloading feed — ${received} of ${total} (${percent}%)',
 			'iptv.catalogRedownloadConfirmTitle' => 'Re-download the whole catalog?',
 			'iptv.catalogRedownloadConfirmCellular' => 'Switching catalog mode downloads the full catalog again — about 1.5 GB on mobile data. You will see progress for each part, and you can cancel.',
-			_ => null,
-		} ?? switch (path) {
 			'iptv.catalogRedownloadConfirm' => 'Switching catalog mode downloads the full catalog again — about 1.5 GB. You will see progress for each part, and you can cancel.',
 			'iptv.catalogRedownloadConfirmAction' => 'Re-download',
 			'iptv.panelUnreachableTitle' => ({required Object name}) => '${name}: panel unreachable on this network',

@@ -1049,6 +1049,10 @@ void main() {
       // plain words.
       expect(strings.about.changelog2353, hasLength(1));
       expect(strings.about.changelog2353.first, contains('Remove button underneath it'));
+      // 1.6.36: the remove-lag update's entry exists and reads in
+      // plain words.
+      expect(strings.about.changelog2354, hasLength(1));
+      expect(strings.about.changelog2354.first, contains('no longer leaves the screen dead'));
     });
 
     testWidgets('About screen shows PlenTV and the changelog, newest first', (tester) async {

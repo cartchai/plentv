@@ -369,6 +369,17 @@ class MultiServerProvider extends ChangeNotifier with DisposableChangeNotifierMi
     // notifyListeners() will be called automatically via status stream
   }
 
+  /// Mark one server online (1.6.36, stale refusal banner): a force
+  /// probe proved the panel answers, so the refusal the banner shows
+  /// for this server must clear now instead of waiting for the next
+  /// health sweep — the sweep is still inside the 5-minute refusal
+  /// backoff and would keep re-applying the stale verdict. Delegates
+  /// to the manager, which clears the refusal entry and re-emits
+  /// status so the banner rebuilds.
+  void markServerOnline(ServerId serverId) {
+    _serverManager.updateServerStatus(serverId, true);
+  }
+
   /// Check all online servers for DVR/Live TV availability. Plex servers
   /// expose `/livetv/dvrs` (one entry per configured DVR with its own
   /// lineup); MediaBrowser servers expose `/LiveTv/Channels` with a single

@@ -1693,6 +1693,9 @@
     "changelog2343": [
       "New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you"
     ],
+    "changelog2354": [
+      "Fixed: removing a TV service no longer leaves the screen dead for seconds — clearing its search rows now runs in the background instead of on the screen's own thread, and while it works the screen shows what is being cleared, step by step. Removing a service also now writes how long each step took to the debug log, so the next slow removal names the slow step instead of going silent. Also fixed: the red 'refused access' banner no longer stays up after the panel answers again — once a check proves the panel is answering, the banner clears right away."
+    ],
     "changelog2353": [
       "New: signing in to a TV service you already added now asks whether to update that connection instead of adding a second copy of it. Each TV service in IPTV settings now has its own Remove button underneath it, showing when it was added, so two services with the same name can be told apart and just one removed; removing a service from a profile now really removes it everywhere once no profile is using it any more. A TV service no longer shows up as a person in the Accounts menu, and the extra 'trex' profile that came with it is gone — the service itself, its channels, guide, favourites and settings are all still there. If the app crashes several times, the emergency log screen now has a button to send the log straight to us. And tapping Show more on a home-page category no longer freezes the TV — the list now loads a page at a time instead of all at once"
     ],
@@ -3514,6 +3517,14 @@
     "removeConnectionBlockedPlaying": "Stop playback before removing this connection.",
     "removeConnectionRemoved": "'${name}' removed.",
     "removeConnectionFailed": "Couldn't remove '${name}' — try again.",
+    "removeConnectionProgressTitle": "Removing '${name}'",
+    "removeConnectionProgressStopping": "Stopping the service…",
+    "removeConnectionProgressRemoving": "Removing the connection…",
+    "removeConnectionProgressSearch": "Clearing search…",
+    "removeConnectionProgressCatalog": "Clearing saved catalog…",
+    "removeConnectionProgressGuide": "Clearing guide…",
+    "removeConnectionProgressFavorites": "Clearing favorites…",
+    "removeConnectionProgressDownloads": "Releasing downloads…",
     "sessionExpired": "Session expired",
     "categoriesOff": "${count} categories off",
     "categoriesAllOn": "All categories on",

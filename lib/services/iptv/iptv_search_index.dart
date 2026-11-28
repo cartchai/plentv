@@ -1404,7 +1404,48 @@ class IptvSearchIndex {
   /// Delete every indexed row for [connectionId] (connection removed, or
   /// "Refresh playlists" — the index is derived from the catalog, so a
   /// clear rebuilds it on the next sync). Never throws.
+  ///
+  /// 1.6.36 (issue #13): at Trex scale this is seconds of synchronous
+  /// FTS5 work on the calling isolate — measured 5.5 s for 301,428 rows
+  /// (55,205 live + 199,762 movies + 46,461 series) in one transaction,
+  /// ~80% of it the trigram deletes. The connection removal on the
+  /// user's phone sat silent for ~8 s in exactly this call. A
+  /// file-based index therefore deletes in a worker isolate (the same
+  /// [Isolate.run] pattern as [searchAsync]: its own connection, WAL,
+  /// 30 s busy timeout, 4 MB cache), so the caller's isolate stays
+  /// free to answer input while the delete runs — the await yields.
+  /// In-memory indexes (unit tests) have no file to open in another
+  /// isolate, so they delete synchronously. On any worker failure the
+  /// synchronous path below runs instead (the old behaviour: slow but
+  /// correct) — a failed worker must not strand the delete.
   Future<void> deleteConnection(String connectionId) async {
+    if (_closed) return;
+    final path = _dbPath;
+    if (!isMemory && path != null) {
+      try {
+        await Isolate.run(() {
+          final db = sqlite3.open(path);
+          try {
+            db.execute('PRAGMA journal_mode=WAL;');
+            db.execute('PRAGMA busy_timeout = 30000;');
+            db.execute('PRAGMA cache_size = -4096;');
+            IptvSearchIndex._(db, isMemory: false)._deleteConnectionSync(connectionId);
+          } finally {
+            db.close();
+          }
+        });
+        return;
+      } catch (e) {
+        appLogger.w('IPTV search index: async delete failed, retrying synchronously', error: e);
+      }
+    }
+    _deleteConnectionSync(connectionId);
+  }
+
+  /// The synchronous delete: one transaction over the three types,
+  /// FTS rows first (addressed by the item rowids they index), then
+  /// the items and their categories, then the meta row. Never throws.
+  void _deleteConnectionSync(String connectionId) {
     if (_closed) return;
     try {
       _db.execute('BEGIN IMMEDIATE;');

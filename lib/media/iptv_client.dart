@@ -3454,16 +3454,26 @@ class IptvClient implements MediaServerClient {
   /// itself: the caller clears it only when the probe proves the panel
   /// answers (see the detail-page Retry), so a failed probe leaves the
   /// hold exactly as it was.
+  ///
+  /// 1.6.36 (stale refusal banner): a probe that proves the panel
+  /// answers DOES publish the recovery into the cached health verdict
+  /// ([_publishHealth] online). Without this the next health sweep
+  /// inside the 5-minute refusal backoff returns the stale
+  /// accessDenied verdict with no panel call ([checkHealth] early
+  /// return) and the manager re-applies it — so a banner cleared by
+  /// the Test tap would pop straight back up.
   Future<({bool ok, int? statusCode, String? message})>
-  forceProbeAccess() {
+  forceProbeAccess() async {
     if (!_isXtream) {
-      return Future.value((
+      return (
         ok: false,
         statusCode: null,
         message: 'Not an Xtream connection',
-      ));
+      );
     }
-    return _xtreamApi.forceProbeAccess();
+    final result = await _xtreamApi.forceProbeAccess();
+    if (result.ok) _publishHealth(HealthStatus.online);
+    return result;
   }
 
   /// True when the refusal log holds a 403 for this connection recorded

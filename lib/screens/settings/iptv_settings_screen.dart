@@ -1927,6 +1927,23 @@ class _IptvConnectionRemoveButton extends StatefulWidget {
 class _IptvConnectionRemoveButtonState extends State<_IptvConnectionRemoveButton> {
   var _busy = false;
 
+  /// The current removal phase's label, for the progress dialog (1.6.36,
+  /// issue #13). Removing a Trex-scale connection takes seconds; the
+  /// dialog names what is being cleared instead of leaving a dead
+  /// screen. The label is a [ValueNotifier] because the button itself
+  /// unmounts the moment the registry row goes (the list is a
+  /// StreamBuilder on the registry), so the dialog must own its own
+  /// state — the button's `setState` cannot carry it.
+  String _progressLabel(IptvRemovalStep? step) => switch (step) {
+    null || IptvRemovalStep.removingConnection => t.iptv.removeConnectionProgressRemoving,
+    IptvRemovalStep.stoppingService => t.iptv.removeConnectionProgressStopping,
+    IptvRemovalStep.clearingSearch => t.iptv.removeConnectionProgressSearch,
+    IptvRemovalStep.clearingCatalog => t.iptv.removeConnectionProgressCatalog,
+    IptvRemovalStep.clearingGuide => t.iptv.removeConnectionProgressGuide,
+    IptvRemovalStep.clearingFavorites => t.iptv.removeConnectionProgressFavorites,
+    IptvRemovalStep.releasingDownloads => t.iptv.removeConnectionProgressDownloads,
+  };
+
   Future<void> _remove() async {
     if (_busy) return;
     final connection = widget.connection;
@@ -1952,8 +1969,57 @@ class _IptvConnectionRemoveButtonState extends State<_IptvConnectionRemoveButton
     if (!confirmed || !mounted) return;
     setState(() => _busy = true);
     final scope = SessionTeardownScope.of(context);
+    // The progress dialog appears only if the removal is still running
+    // after a short delay (fast removals and the blocked-while-playing
+    // return never flash it). Dismissing it only hides the indicator —
+    // the removal keeps running and the result snackbar still shows.
+    final progress = ValueNotifier<IptvRemovalStep?>(null);
+    var removalDone = false;
+    BuildContext? dialogContext;
+    void closeProgressDialog() {
+      if (dialogContext != null && dialogContext!.mounted) {
+        Navigator.of(dialogContext!).pop();
+      }
+    }
+
+    Future<void> showProgressDialog() async {
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      if (removalDone || !mounted) return;
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: true,
+        builder: (dialogCtx) {
+          dialogContext = dialogCtx;
+          return AlertDialog(
+            title: Text(t.iptv.removeConnectionProgressTitle(name: connection.displayName)),
+            content: ValueListenableBuilder<IptvRemovalStep?>(
+              valueListenable: progress,
+              builder: (context, step, _) => Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 12),
+                  Flexible(child: Text(_progressLabel(step))),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    }
+
+    unawaited(showProgressDialog());
     try {
-      final result = await scope.cleanup.removeIptvConnectionEverywhere(connection);
+      final result = await scope.cleanup.removeIptvConnectionEverywhere(
+        connection,
+        onStep: (step) => progress.value = step,
+      );
+      removalDone = true;
+      closeProgressDialog();
       if (result == IptvConnectionRemoval.blockedWhilePlaying) {
         // The row stays (nothing was removed), but the feedback goes
         // through the root messenger like the other outcomes — the
@@ -1969,10 +2035,14 @@ class _IptvConnectionRemoveButtonState extends State<_IptvConnectionRemoveButton
         showGlobalSuccessSnackBar(t.iptv.removeConnectionRemoved(name: connection.displayName));
       }
     } catch (e, st) {
+      removalDone = true;
+      closeProgressDialog();
       appLogger.w('Failed to remove IPTV connection ${connection.id}', error: e, stackTrace: st);
       showGlobalErrorSnackBar(t.iptv.removeConnectionFailed(name: connection.displayName));
     } finally {
+      removalDone = true;
       if (mounted) setState(() => _busy = false);
+      progress.dispose();
     }
   }
 

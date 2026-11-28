@@ -56,6 +56,38 @@ enum IptvConnectionRemoval {
   blockedWhilePlaying,
 }
 
+/// Phases of [ProfileConnectionCleanup.removeIptvConnectionEverywhere],
+/// reported through its [onStep] callback so the UI can show real
+/// progress (1.6.36, issue #13) instead of a dead screen while the
+/// search-index delete runs for seconds. The callback fires before the
+/// phase starts; it is best-effort — a phase still runs if the callback
+/// throws, and callers that pass none get no progress.
+enum IptvRemovalStep {
+  /// Dropping the live client and its health state.
+  stoppingService,
+
+  /// Join rows, per-server library prefs, and the registry row.
+  removingConnection,
+
+  /// The search index rows (the slow phase at Trex scale).
+  clearingSearch,
+
+  /// The catalog disk cache directory.
+  clearingCatalog,
+
+  /// That connection's persisted EPG directory + EPG-source keys.
+  clearingGuide,
+
+  /// Favorite prefs + the reachability verdict.
+  clearingFavorites,
+
+  /// The removed server's downloads across all profiles.
+  releasingDownloads,
+}
+
+/// Progress callback for [ProfileConnectionCleanup.removeIptvConnectionEverywhere].
+typedef IptvRemovalProgress = void Function(IptvRemovalStep step);
+
 /// Where the session should land after a profile or connection removal.
 enum PostRemovalRoute { signedOut, staySignedIn }
 
@@ -127,14 +159,41 @@ class ProfileConnectionCleanup {
   /// stop-playback-first routine: cutting a tuned stream out from under
   /// the player is worse than asking.
   ///
+  /// [onStep] reports each phase before it starts so the caller can
+  /// show real progress (1.6.36, issue #13). Every phase is also timed
+  /// into the debug log (P-05 style, one `IPTV connection removal:`
+  /// line per phase with its milliseconds, plus a `finished` total) so
+  /// the next slow removal names its slow step instead of going silent
+  /// for seconds.
+  ///
   /// Watch-state rows for the server are left alone on purpose: there
   /// is no delete-by-server path in `WatchStateStore`, and dangling
   /// resume rows keyed `<serverId>:<itemId>` never resolve once the
   /// server is gone. The global `iptvEpgLastGuideCounts` value is also
   /// left alone: it is one "channels|programmes" aggregate across every
   /// loaded feed, not per-connection.
-  Future<IptvConnectionRemoval> removeIptvConnectionEverywhere(Connection connection) async {
+  Future<IptvConnectionRemoval> removeIptvConnectionEverywhere(
+    Connection connection, {
+    IptvRemovalProgress? onStep,
+  }) async {
     if (IptvPlaybackActivity.instance.isPlaying) return IptvConnectionRemoval.blockedWhilePlaying;
+
+    final totalSw = Stopwatch()..start();
+    final id = connection.id;
+    void report(IptvRemovalStep step) {
+      try {
+        onStep?.call(step);
+      } catch (_) {}
+    }
+
+    Future<T> timed<T>(String label, Future<T> Function() work) async {
+      final sw = Stopwatch()..start();
+      try {
+        return await work();
+      } finally {
+        appLogger.i('IPTV connection removal: $label $id ${sw.elapsedMilliseconds}ms');
+      }
+    }
 
     final removedServerIds = _serverIdsForConnection(connection);
     // Profiles that may own downloads from this server: every local
@@ -148,51 +207,73 @@ class ProfileConnectionCleanup {
 
     // Runtime first: drop the live client and its health state so
     // nothing rebinds it while the rows below are deleted.
-    serverManager?.removeIptvConnection(connection);
-    await profileConnections.removeAllForConnection(connection.id);
-    for (final serverId in removedServerIds) {
-      if (!await _isServerReferenced(serverId)) {
-        await storage.clearLibraryPreferencesForServerEverywhere(serverId);
+    report(IptvRemovalStep.stoppingService);
+    await timed('stoppingService', () async {
+      serverManager?.removeIptvConnection(connection);
+    });
+    report(IptvRemovalStep.removingConnection);
+    await timed('removingConnection', () async {
+      await profileConnections.removeAllForConnection(connection.id);
+      for (final serverId in removedServerIds) {
+        if (!await _isServerReferenced(serverId)) {
+          await storage.clearLibraryPreferencesForServerEverywhere(serverId);
+        }
       }
-    }
-    await connections.remove(connection.id);
+      await connections.remove(connection.id);
+    });
 
-    await _removeIptvDerivedData(connection);
-    await _releaseIptvDownloads(connection.id, downloadOwnerIds);
+    await _removeIptvDerivedData(connection, onStep: report, timed: timed);
+    report(IptvRemovalStep.releasingDownloads);
+    await timed('releasingDownloads', () => _releaseIptvDownloads(connection.id, downloadOwnerIds));
+    appLogger.i('IPTV connection removal: finished $id in ${totalSw.elapsedMilliseconds}ms');
     return IptvConnectionRemoval.removed;
   }
 
   /// Derived data for one IPTV connection, each step best-effort: a
   /// failure in one store must not strand the rest, and must not fail a
   /// removal whose registry row is already gone.
-  Future<void> _removeIptvDerivedData(Connection connection) async {
+  Future<void> _removeIptvDerivedData(
+    Connection connection, {
+    required void Function(IptvRemovalStep step) onStep,
+    required Future<T> Function<T>(String label, Future<T> Function() work) timed,
+  }) async {
     final id = connection.id;
-    final index = searchIndex;
-    if (index != null) {
-      await index.deleteConnection(id);
-    } else {
-      try {
-        final opened = await IptvSearchIndex.open();
+    onStep(IptvRemovalStep.clearingSearch);
+    await timed('clearingSearch', () async {
+      final index = searchIndex;
+      if (index != null) {
+        await index.deleteConnection(id);
+      } else {
         try {
-          await opened.deleteConnection(id);
-        } finally {
-          opened.close();
+          final opened = await IptvSearchIndex.open();
+          try {
+            await opened.deleteConnection(id);
+          } finally {
+            opened.close();
+          }
+        } catch (e) {
+          appLogger.w('IPTV connection removal: search index delete failed for $id', error: e);
         }
-      } catch (e) {
-        appLogger.w('IPTV connection removal: search index delete failed for $id', error: e);
       }
-    }
-    await const IptvCatalogDiskCache().clear(id);
-    await IptvLiveTvSupport.deletePersistedEpgForConnection(id);
-    await IptvEpgSourcesStore(id).clearAll();
-    try {
-      final prefs = await BaseSharedPreferencesService.sharedCache();
-      await prefs.remove('iptv_fav_channels:$id');
-      await prefs.remove('iptv_fav_items:$id');
-    } catch (e) {
-      appLogger.w('IPTV connection removal: favorites delete failed for $id', error: e);
-    }
-    await PanelReachabilityStore.clearVerdict(connectionId: id);
+    });
+    onStep(IptvRemovalStep.clearingCatalog);
+    await timed('clearingCatalog', () => const IptvCatalogDiskCache().clear(id));
+    onStep(IptvRemovalStep.clearingGuide);
+    await timed('clearingGuide', () async {
+      await IptvLiveTvSupport.deletePersistedEpgForConnection(id);
+      await IptvEpgSourcesStore(id).clearAll();
+    });
+    onStep(IptvRemovalStep.clearingFavorites);
+    await timed('clearingFavorites', () async {
+      try {
+        final prefs = await BaseSharedPreferencesService.sharedCache();
+        await prefs.remove('iptv_fav_channels:$id');
+        await prefs.remove('iptv_fav_items:$id');
+      } catch (e) {
+        appLogger.w('IPTV connection removal: favorites delete failed for $id', error: e);
+      }
+      await PanelReachabilityStore.clearVerdict(connectionId: id);
+    });
   }
 
   /// Release the removed server's downloads across [profileIds].

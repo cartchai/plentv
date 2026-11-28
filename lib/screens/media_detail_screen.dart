@@ -1889,6 +1889,10 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
 
     final serverId = _metadata.serverId;
     final client = serverId == null ? null : context.tryGetMediaClientForServer(ServerId(serverId));
+    // Read before any await in this method: the context must not be
+    // used across an async gap (used by the 1.6.36 banner clear in the
+    // Retry branch below).
+    final multiServer = context.read<MultiServerProvider?>();
     if (client == null) {
       setStateIfMounted(() {
         _isLoadingSeasons = false;
@@ -1912,6 +1916,15 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
         final probe = await client.forceProbeAccess();
         if (probe.ok) {
           client.clear403Cooldown();
+          // 1.6.36 (stale refusal banner): the probe proved the panel
+          // answers — the same recovery the refusals screen's Test
+          // reports — so the banner above Discover must clear now,
+          // not wait out the refusal backoff.
+          if (multiServer != null &&
+              serverId != null &&
+              multiServer.accessDeniedServerIds.contains(serverId)) {
+            multiServer.markServerOnline(ServerId(serverId));
+          }
           stillRefused = false;
         }
       }

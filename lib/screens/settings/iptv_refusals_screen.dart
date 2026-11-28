@@ -121,6 +121,16 @@ class _IptvRefusalsScreenState extends State<IptvRefusalsScreen> {
       if (!mounted) return;
       if (result.ok) {
         showSuccessSnackBar(context, t.iptv.refusalsTestOk);
+        // 1.6.36 (stale refusal banner): the probe proved the panel
+        // answers — the same recovery the toast reports — so the banner
+        // above Discover must clear now. It would otherwise stay until
+        // the 5-minute refusal backoff expires and a health sweep runs,
+        // because the sweep re-applies the stale verdict while the
+        // backoff is open. The refusals log itself is history and
+        // stays untouched.
+        if (multiServer != null && multiServer.accessDeniedServerIds.contains(connectionId)) {
+          multiServer.markServerOnline(ServerId(connectionId));
+        }
       } else if (result.statusCode == 403) {
         showErrorSnackBar(context, t.iptv.refusalsTestRefused);
       } else {
