@@ -17,6 +17,7 @@ import 'package:plezy/media/iptv_live_tv.dart';
 import 'package:plezy/media/live_tv_support.dart';
 import 'package:plezy/media/media_backend.dart';
 import 'package:plezy/media/server_capabilities.dart';
+import 'package:plezy/mixins/tab_visibility_aware.dart';
 import 'package:plezy/models/livetv_channel.dart';
 import 'package:plezy/models/livetv_program.dart';
 import 'package:plezy/mpv/models.dart' as mpv_models;
@@ -24,6 +25,7 @@ import 'package:plezy/mpv/player/player.dart';
 import 'package:plezy/mpv/player/player_state.dart';
 import 'package:plezy/mpv/player/player_streams.dart';
 import 'package:plezy/providers/multi_server_provider.dart';
+import 'package:plezy/screens/livetv/cable_box/cable_box_guide_menus.dart';
 import 'package:plezy/screens/livetv/cable_box/cable_box_guide_screen.dart';
 import 'package:plezy/screens/livetv/live_tv_mini_player.dart';
 import 'package:plezy/screens/livetv/live_tv_screen.dart';
@@ -1800,6 +1802,281 @@ void main() {
 
     await harness.drainPendingEpg(tester);
   });
+
+  testWidgets('search overlay takes focus on open via keys only (1.6.43)', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    await _openSearchViaButtonKeys(tester);
+
+    // The field node — not the guide node — holds primary focus, with
+    // no tap and no enterText anywhere before this assertion. The
+    // primary node itself is the field's owned input node
+    // (FocusableTextField binds one under the field node), so the
+    // check is that primary focus sits under the field node — not on
+    // the guide node.
+    final fieldNode = _searchFieldNode(tester);
+    expect(fieldNode.hasFocus, isTrue);
+    final primary = FocusManager.instance.primaryFocus;
+    expect(primary, isNotNull);
+    expect(primary!.debugLabel, isNot('cable_box_guide'));
+    expect(primary.ancestors, contains(fieldNode));
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('typing a query filters channels (1.6.43)', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    await _openSearchViaButtonKeys(tester);
+    await _typeQuery(tester, 'sports');
+
+    // The typed characters landed in the field (text-input channel
+    // only — tester.enterText would focus the field itself and mask
+    // the defect).
+    final field = tester.widget<TextField>(find.byType(TextField).first);
+    expect(field.controller?.text, 'sports');
+
+    // Results are filtered, scoped to the overlay — the grid behind
+    // still shows both channels.
+    final overlay = find.byType(CableBoxSearchOverlay);
+    expect(find.descendant(of: overlay, matching: find.text('Trex Sports')), findsOneWidget);
+    expect(find.descendant(of: overlay, matching: find.text('Trex News')), findsNothing);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('Down moves into results, not the grid (1.6.43)', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Open the overlay from the grid (long-OK menu → Search row), so
+    // the grid keeps the focus zone and row 0 stays the white cell.
+    await harness.longPressOk(tester);
+    expect(find.text(t.liveTv.cableBox.addToFavorites), findsOneWidget);
+    await tester.tap(find.text(t.liveTv.cableBox.search));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text(t.liveTv.cableBox.speakToSearch), findsOneWidget);
+
+    await _typeQuery(tester, 'sports');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+
+    // The first result row is focused: its label renders black on the
+    // white pill, scoped to the overlay.
+    final focusedRowLabel = find.descendant(
+      of: find.byType(CableBoxSearchOverlay),
+      matching: find.byWidgetPredicate(
+        (w) => w is Text && w.data == 'Trex Sports' && w.style?.color == Colors.black,
+      ),
+    );
+    expect(focusedRowLabel, findsOneWidget);
+
+    // The guide grid did not move: row 0 (Trex News) still holds the
+    // white focus cell.
+    final gridFocusedNews = find.ancestor(
+      of: find.text('Trex News'),
+      matching: find.byWidgetPredicate((w) => w is Material && w.color == Colors.white),
+    );
+    expect(gridFocusedNews, findsOneWidget);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('BACK closes the overlay instantly without opening groups (1.6.43)', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Open the overlay from the grid (long-OK menu → Search row), so
+    // the groups column is closed to begin with — BACK must close the
+    // overlay, not open the column.
+    await harness.longPressOk(tester);
+    expect(find.text(t.liveTv.cableBox.addToFavorites), findsOneWidget);
+    await tester.tap(find.text(t.liveTv.cableBox.search));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text(t.liveTv.cableBox.speakToSearch), findsOneWidget);
+
+    // BACK at once, straight from the just-opened overlay.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+
+    expect(find.text(t.liveTv.cableBox.speakToSearch), findsNothing);
+    expect(find.text(t.liveTv.cableBox.groups), findsNothing);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'cable_box_guide');
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('leaving the Live TV tab dismisses an open overlay (1.6.43)', (tester) async {
+    // The beta gate needs a TV/tablet-sized surface (same as the
+    // toggle test): at the default 800x600 the old guide shows.
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 720);
+    addTearDown(() {
+      tester.view.resetDevicePixelRatio();
+      tester.view.resetPhysicalSize();
+    });
+
+    final toggle = await _pumpLiveTvScreen(tester, betaOn: true);
+    addTearDown(toggle.dispose);
+
+    // The standalone screen starts with focus on its action bar, not
+    // the guide (on the real TV, MainScreen hands focus to the tab).
+    // Put focus on the guide the way the tab switch does, so the
+    // remote keys below reach it.
+    final guideFocus = tester.widget<Focus>(
+      find.byWidgetPredicate((w) => w is Focus && w.focusNode?.debugLabel == 'cable_box_guide'),
+    ).focusNode!;
+    guideFocus.requestFocus();
+    await tester.pump();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'cable_box_guide');
+
+    // Open the search overlay via keys, as the remote does.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(find.text(t.liveTv.cableBox.speakToSearch), findsOneWidget);
+
+    // MainScreen calls this on every tab change; Live TV must
+    // implement it, and the call must dismiss the open overlay.
+    final liveTvState = tester.state(find.byType(LiveTvScreen));
+    expect(liveTvState, isA<TabVisibilityAware>());
+    (liveTvState as TabVisibilityAware).onTabHidden();
+    await tester.pump();
+
+    expect(find.text(t.liveTv.cableBox.speakToSearch), findsNothing);
+  });
+
+  testWidgets('search returns matching channels and OK jumps to the chosen channel (1.6.43)', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    await _openSearchViaButtonKeys(tester);
+    await _typeQuery(tester, 'sports');
+
+    // Query in, matching channels out: 'Trex Sports' is a result,
+    // 'Trex News' is not — scoped to the overlay, the grid behind
+    // still shows both channels.
+    final overlay = find.byType(CableBoxSearchOverlay);
+    expect(find.descendant(of: overlay, matching: find.text('Trex Sports')), findsOneWidget);
+    expect(find.descendant(of: overlay, matching: find.text('Trex News')), findsNothing);
+
+    // Down moves to the first result; Enter acts on it.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.pump();
+
+    // The overlay closed and the guide landed on Trex Sports. The
+    // jump leaves the focus zone on the groups column, where the info
+    // pane shows no target — RIGHT returns to the grid, keeping the
+    // landed row, and the info pane then titles its current
+    // programme, 'Sports Live'. The title is 34*_hScale while the
+    // grid's programme cells are 20*_hScale, so the size separates
+    // them at the harness size.
+    expect(find.text(t.liveTv.cableBox.speakToSearch), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    final infoTitle = find.byWidgetPredicate(
+      (w) => w is Text && w.data == 'Sports Live' && (w.style?.fontSize ?? 0) > 20,
+    );
+    expect(infoTitle, findsOneWidget);
+    final oldInfoTitle = find.byWidgetPredicate(
+      (w) => w is Text && w.data == 'Morning News' && (w.style?.fontSize ?? 0) > 20,
+    );
+    expect(oldInfoTitle, findsNothing);
+
+    await harness.drainPendingEpg(tester);
+  });
+}
+
+/// Opens the search overlay via the Groups "Search channels" button,
+/// keys only — the way the remote does it. Mirrors the 1.6.42 button
+/// test: LEFT opens the groups column, two Ups land on the button
+/// (white pill), Enter opens the overlay.
+Future<void> _openSearchViaButtonKeys(WidgetTester tester) async {
+  await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
+  await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+  await tester.pump();
+  await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+  await tester.pump();
+  final pill = find.ancestor(
+    of: find.text(t.liveTv.cableBox.searchChannels),
+    matching: find.byWidgetPredicate((w) => w is Container && w.color == Colors.white),
+  );
+  expect(pill, findsOneWidget);
+  await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+  await tester.pump();
+  await tester.pump();
+  expect(find.text(t.liveTv.cableBox.speakToSearch), findsOneWidget);
+}
+
+/// The search field's FocusNode: the Focus the TextField builds around
+/// its EditableText carries it.
+FocusNode _searchFieldNode(WidgetTester tester) {
+  final editable = find.descendant(
+    of: find.byType(CableBoxSearchOverlay),
+    matching: find.byType(EditableText),
+  );
+  return Focus.of(tester.element(editable.first));
+}
+
+/// Types [query] the way the TV's on-screen keyboard delivers it: over
+/// the text-input channel to the already-open connection. This does NOT
+/// tap or focus anything (unlike tester.enterText, which shows the
+/// keyboard and focuses the field itself and would mask the defect) —
+/// the field must already hold focus, so on base (no focus, no
+/// connection) the preconditions fail first.
+///
+/// Physical key events were tried first and do NOT insert text into a
+/// FocusableTextField even when focused: the host replaces the field
+/// node's key handler and the TV-keyboard architecture routes typing
+/// through the input connection (exactly how the real TV keyboard
+/// delivers it), so sendKeyEvent characters never reach EditableText.
+Future<void> _typeQuery(WidgetTester tester, String query) async {
+  // Precondition: the field already holds focus (T1 proves the open
+  // grabs it). Without focus there is no input connection to type on.
+  expect(_searchFieldNode(tester).hasFocus, isTrue);
+  expect(tester.testTextInput.isRegistered, isTrue);
+  tester.testTextInput.enterText(query);
+  await tester.pump();
 }
 
 /// --- Toggle integration harness (copied from live_tv_screen_test.dart) ---

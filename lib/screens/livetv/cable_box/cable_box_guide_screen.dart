@@ -1944,6 +1944,15 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     _guideFocusNode.requestFocus();
   }
 
+  /// Dismisses whatever overlay is open (dropdown, detail, context
+  /// menu, guide options, or search). Called when the Live TV tab is
+  /// hidden: the MainScreen IndexedStack keeps this subtree mounted,
+  /// so without this an open overlay would survive the tab switch
+  /// and sit over the guide on return. No-op when nothing is open.
+  void dismissOverlay() {
+    if (_overlay != _CableBoxOverlay.none) _closeOverlay();
+  }
+
   // --- Touch -------------------------------------------------------------
 
   void _onChannelCellTap(LiveTvChannel channel, int row) {

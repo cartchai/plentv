@@ -160,7 +160,7 @@ class _CableBoxProgramDropdownState extends State<CableBoxProgramDropdown> {
   // discarded by the framework when the scope already has a focused
   // child (the guide node), so BACK and Up/Down would keep driving
   // the grid instead of this menu. An explicit post-frame
-  // requestFocus (same pattern as the search overlay) takes it.
+  // requestFocus (same pattern as the other overlays) takes it.
   final _focusNode = FocusNode(debugLabel: 'cable_box_dropdown');
 
   @override
@@ -1138,6 +1138,15 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
     super.initState();
     _history = SettingsService.instanceOrNull?.read(SettingsService.cableBoxGuideSearchHistory) ?? const [];
     _rebuildChannelIndex();
+    // The overlay takes focus explicitly: `autofocus: true` is
+    // discarded by the framework when the scope already has a focused
+    // child (the guide node), so typing and BACK would keep driving
+    // the grid instead of this overlay. An explicit post-frame
+    // requestFocus on the search field (same pattern as the other
+    // overlays) takes it.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocusNode.requestFocus();
+    });
   }
 
   @override
@@ -1711,9 +1720,13 @@ class _SearchDetailCard extends StatelessWidget {
             SizedBox(height: 4 * hScale),
             Row(
               children: [
-                Text(
-                  _formatTimeRange(program),
-                  style: TextStyle(color: _headerBlue, fontSize: 16 * hScale),
+                Flexible(
+                  child: Text(
+                    _formatTimeRange(program),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: _headerBlue, fontSize: 16 * hScale),
+                  ),
                 ),
                 if (minutesLeft != null && program.isCurrentlyAiring) ...[
                   const SizedBox(width: 12),

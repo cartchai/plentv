@@ -24,6 +24,7 @@ import '../../models/livetv_dvr.dart';
 import '../../models/livetv_program.dart';
 import '../../mixins/refreshable.dart';
 import '../../mixins/tab_navigation_mixin.dart';
+import '../../mixins/tab_visibility_aware.dart';
 import '../../providers/multi_server_provider.dart';
 import '../../services/settings_service.dart';
 import '../../widgets/settings_builder.dart';
@@ -64,13 +65,14 @@ class LiveTvScreen extends StatefulWidget {
 
 class _LiveTvScreenState extends State<LiveTvScreen>
     with TickerProviderStateMixin, TabNavigationMixin
-    implements FocusableTab, ManualRefreshable {
+    implements FocusableTab, ManualRefreshable, TabVisibilityAware {
   final _guideTabFocusNode = FocusNode(debugLabel: 'tab_chip_guide');
   final _whatsOnTabFocusNode = FocusNode(debugLabel: 'tab_chip_whats_on');
   final _recordingsTabFocusNode = FocusNode(debugLabel: 'tab_chip_recordings');
   final _guideTabKey = GlobalKey<GuideTabState>();
   final _whatsOnTabKey = GlobalKey<WhatsOnTabState>();
   final _recordingsTabKey = GlobalKey<RecordingsTabState>();
+  final _betaGuideKey = GlobalKey<CableBoxGuideScreenState>();
 
   /// Focus target for the "Show all channels" action shown when the favorites
   /// filter empties the guide; lets D-pad users reach the action from the tab bar.
@@ -435,6 +437,22 @@ class _LiveTvScreenState extends State<LiveTvScreen>
           _recordingsTabKey.currentState?.resumeRefresh();
       }
     }
+  }
+
+  @override
+  void onTabShown() {
+    // Nothing to restore: the guide keeps its own state, and any
+    // overlay left open was dismissed by onTabHidden.
+  }
+
+  @override
+  void onTabHidden() {
+    // 1.6.43: the MainScreen IndexedStack keeps the Live TV subtree
+    // mounted, so an open beta-guide overlay would survive the tab
+    // switch and sit over the guide on return. Dismiss whatever
+    // overlay is open (no-op when none is, or when the beta scaffold
+    // is not mounted).
+    _betaGuideKey.currentState?.dismissOverlay();
   }
 
   LiveTvTab? get _currentTab {
@@ -1437,6 +1455,7 @@ class _LiveTvScreenState extends State<LiveTvScreen>
         top: false,
         bottom: false,
         child: CableBoxGuideScreen(
+          key: _betaGuideKey,
           channels: _visibleChannels,
           categoriesByServer: _guideCategoriesByServer,
           isFavoriteChannel: _isFavoriteChannel,
