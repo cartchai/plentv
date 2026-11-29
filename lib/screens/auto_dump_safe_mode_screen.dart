@@ -59,6 +59,8 @@ class EmergencyDebugLogSaverScreen extends StatefulWidget {
     // 1.2.22 §63.6: the early-read evidence for the dump (from main()).
     this.previousExitReport,
     this.watchdogRing,
+    // 1.6.39: the last operation alongside the ring.
+    this.watchdogLastOp,
     // 1.6.35: test seams for the submit path (same pattern as the Logs
     // screen's `logSubmitEndpoint` / `httpClient`). Production passes
     // neither: the endpoint comes from the build-time
@@ -77,6 +79,10 @@ class EmergencyDebugLogSaverScreen extends StatefulWidget {
   /// The previous run's main-thread watchdog ring, read before the
   /// saver decision so a new run never overwrites it first.
   final List<({DateTime at, String label})>? watchdogRing;
+
+  /// The last operation the previous run's main thread entered — its own
+  /// ring-file field, which heartbeats never touch (1.6.39).
+  final ({DateTime at, String label})? watchdogLastOp;
 
   /// Proceed to the normal startup (called after the counter reset).
   final VoidCallback onContinueStartup;
@@ -145,6 +151,7 @@ class _EmergencyDebugLogSaverScreenState extends State<EmergencyDebugLogSaverScr
       failedStarts: widget.failedStarts,
       previousExitReport: widget.previousExitReport,
       watchdogRing: widget.watchdogRing,
+      watchdogLastOp: widget.watchdogLastOp,
     );
     if (!mounted) return;
     setState(() => _saving = false);
@@ -177,6 +184,7 @@ class _EmergencyDebugLogSaverScreenState extends State<EmergencyDebugLogSaverScr
       failedStarts: widget.failedStarts,
       previousExitReport: widget.previousExitReport,
       watchdogRing: widget.watchdogRing,
+      watchdogLastOp: widget.watchdogLastOp,
     );
     if (!mounted) return;
     setState(() => _saving = false);
@@ -200,6 +208,7 @@ class _EmergencyDebugLogSaverScreenState extends State<EmergencyDebugLogSaverScr
       failedStarts: widget.failedStarts,
       previousExitReport: widget.previousExitReport,
       watchdogRing: widget.watchdogRing,
+      watchdogLastOp: widget.watchdogLastOp,
     );
     if (!mounted) return;
     setState(() => _saving = false);
@@ -278,6 +287,7 @@ class _EmergencyDebugLogSaverScreenState extends State<EmergencyDebugLogSaverScr
         dumpReason: 'emergency debug log saver after ${widget.failedStarts} failed starts',
         previousExitReport: widget.previousExitReport,
         watchdogRing: widget.watchdogRing,
+        watchdogLastOp: widget.watchdogLastOp,
       );
       final issue = await submitDiagnosticLog(
         title: 'PlenTV emergency debug log ${DateTime.now().toUtc().toIso8601String().substring(0, 10)}',

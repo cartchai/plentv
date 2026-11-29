@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:collection/collection.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -293,6 +294,10 @@ class DebugLogExportService {
   /// someone opens the file to find, at the very top, before the log —
   /// so the file is easy to access without scrolling through hundreds
   /// of lines. One line each; the sections below stay unchanged.
+  ///
+  /// 1.6.39: the summary is the protected header — [buildDebugText]
+  /// puts a `\n---\n` separator after it (and the ANR trace section),
+  /// so the submit trimmer keeps it even when the log tail is cut.
   static Future<String> buildSummarySection({
     required String baseLogsText,
     required String dumpReason,
@@ -302,6 +307,9 @@ class DebugLogExportService {
     // fresh evidence over the log scan.
     Map<String, Object?>? previousExitReport,
     List<({DateTime at, String label})>? watchdogRing,
+    // 1.6.39: the last operation the previous run's main thread entered
+    // (its own ring-file field — heartbeats never touch it).
+    ({DateTime at, String label})? watchdogLastOp,
   }) async {
     final previousExitReason = await LastCrashStore.readPreviousExitReason();
     final lines = <String>[
@@ -317,12 +325,157 @@ class DebugLogExportService {
         baseLogsText,
         previousExitReport: previousExitReport,
       ),
-      MainThreadWatchdog.summaryLine(watchdogRing ?? const []),
+      buildProcessStateSummaryLine(previousExitReport),
+      MainThreadWatchdog.summaryLine(watchdogRing ?? const [], lastOp: watchdogLastOp),
       await buildLastCrashSummaryLine(),
       await buildRefusalSummaryLine(),
       'Failed starts: $failedStarts — $dumpReason${previousExitReason == null ? '' : ' (last exit: $previousExitReason)'}',
     ];
     return lines.join('\n');
+  }
+
+  /// One line for the op label the dead process pushed via
+  /// ActivityManager.setProcessStateSummary (1.6.39, Option 3): what the
+  /// main thread was doing when it died, in its own words.
+  static String buildProcessStateSummaryLine(Map<String, Object?>? previousExitReport) {
+    final summary = previousExitReport?['processStateSummary'];
+    if (summary is String && summary.isNotEmpty) return 'Process state at exit: $summary';
+    return 'Process state at exit: none recorded';
+  }
+
+  /// The ANR trace section (1.6.39): the system trace for the previous
+  /// exit, when it was an ANR — every thread's stack, main first — with
+  /// the blocked thread and the lock owner pulled out at the top, so the
+  /// frozen step is named without reading the whole trace. The section
+  /// lives inside the protected header (before the first `\n---\n`), so
+  /// the 60 KiB submit trimmer keeps it. The trace file is consumed
+  /// (read + deleted) so the same trace is never attached twice; a
+  /// corrupt or missing file reports itself as unavailable and never
+  /// breaks the dump.
+  static Future<String> buildAnrTraceSection({
+    Map<String, Object?>? previousExitReport,
+    required String baseLogsText,
+  }) async {
+    final reportReason = previousExitReport?['reason'];
+    final isAnr =
+        reportReason == 'anr' || (reportReason == null && _previousExitReasonFromLog(baseLogsText) == 'anr');
+    if (!isAnr) return '== ANR trace ==\nANR trace: none recorded';
+    final tracePath = previousExitReport?['tracePath'];
+    final trace = await readAndConsumeAnrTrace(tracePath is String ? tracePath : null);
+    if (trace == null) return '== ANR trace ==\nANR trace: unavailable';
+    return '== ANR trace ==\n${_renderAnrTrace(trace)}';
+  }
+
+  /// Read the persisted ANR trace and delete it (1.6.39). The path from
+  /// the previous-exit report wins; without one, the newest
+  /// `anr_trace_*.txt` in the application support dir (the export path,
+  /// which never sees a report) is used. Best-effort: a stale file is
+  /// only ever read when the previous exit was an ANR, and a file that
+  /// cannot be read is deleted anyway so it is never retried.
+  static Future<String?> readAndConsumeAnrTrace(String? tracePath) async {
+    File? file;
+    if (tracePath != null && tracePath.isNotEmpty) {
+      final candidate = File(tracePath);
+      if (candidate.existsSync()) file = candidate;
+    }
+    file ??= await _findLatestAnrTracePath();
+    if (file == null) return null;
+    try {
+      return file.readAsStringSync();
+    } catch (_) {
+      return null;
+    } finally {
+      try {
+        file.deleteSync();
+      } catch (_) {}
+    }
+  }
+
+  static Future<File?> _findLatestAnrTracePath() async {
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final traces = dir
+          .listSync()
+          .whereType<File>()
+          .where((candidate) {
+            final name = p.basename(candidate.path);
+            return name.startsWith('anr_trace_') && name.endsWith('.txt');
+          })
+          .toList();
+      if (traces.isEmpty) return null;
+      // Timestamped names sort newest-last.
+      traces.sort((a, b) => a.path.compareTo(b.path));
+      return traces.last;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The previous exit's reason as the log scan sees it (the last
+  /// 'Previous Android application exit:' line), or null when the log
+  /// carries no such line.
+  static String? _previousExitReasonFromLog(String baseLogsText) {
+    const prefix = 'Previous Android application exit: ';
+    String? last;
+    for (final line in baseLogsText.split('\n')) {
+      final index = line.indexOf(prefix);
+      if (index != -1) last = line.substring(index + prefix.length).trim();
+    }
+    if (last == null) return null;
+    final match = RegExp(r'reason=([A-Za-z_]+)').firstMatch(last);
+    return match?.group(1);
+  }
+
+  /// Render a system ANR trace (traces.txt shape) for the dump. The
+  /// trace itself is capped at 32 KiB — the evidence, not the whole
+  /// file when the system wrote more. Above it, three honest lines:
+  /// the blocked main thread and the lock it waits on, the thread
+  /// holding that lock (when one is named), and — when the main thread
+  /// is parked in `nativePollOnce` — that it looked idle at capture,
+  /// which names no root cause. Pure and testable.
+  static String _renderAnrTrace(String trace) {
+    const maxRenderChars = 32 * 1024;
+    final text = trace.length > maxRenderChars ? trace.substring(0, maxRenderChars) : trace;
+    final blocks = <({String name, List<String> lines})>[];
+    for (final line in text.split('\n')) {
+      if (line.startsWith('"')) {
+        final end = line.indexOf('"', 1);
+        blocks.add((name: end == -1 ? line : line.substring(1, end), lines: <String>[line]));
+      } else if (blocks.isNotEmpty) {
+        blocks.last.lines.add(line);
+      }
+    }
+    final out = <String>[];
+    final main = blocks.where((block) => block.name == 'main').firstOrNull;
+    if (main != null) {
+      String? waitingLock;
+      var frames = 0;
+      for (final line in main.lines) {
+        final trimmed = line.trim();
+        if (trimmed.startsWith('- waiting to lock ') || trimmed.startsWith('- waiting on ')) {
+          out.add(trimmed);
+          waitingLock ??= RegExp(r'<(0x[0-9a-fA-F]+)>').firstMatch(trimmed)?.group(1);
+        } else if (trimmed.startsWith('at ') && frames < 10) {
+          out.add(trimmed);
+          frames++;
+        }
+      }
+      if (waitingLock != null) {
+        final lock = waitingLock;
+        final owner = blocks
+            .where((block) => block.name != 'main')
+            .where((block) => block.lines.any((line) => line.contains('- locked <$lock>')))
+            .firstOrNull;
+        if (owner != null) out.add('Lock owner: "${owner.name}"');
+      }
+      final idle = main.lines.any(
+        (line) => line.trim() == 'at android.os.MessageQueue.nativePollOnce(Native method)',
+      );
+      if (idle) out.add('main thread idle at capture');
+    }
+    out.add('--- trace ---');
+    out.add(text);
+    return out.join('\n');
   }
 
   /// One line on the IPTV refusal log (1.4.3 D2): how many refusals
@@ -390,11 +543,14 @@ class DebugLogExportService {
     return (text: text.substring(start), trimmed: true);
   }
 
-  /// The full debug file text: a summary block first, then the base logs
-  /// text (device + app info + startup record + logs, errors and stack
-  /// traces — the log tail CAPPED at [StorageHealth.dumpLogTailCapBytes],
-  /// L-21), plus the settings, memory and last-crash sections. The whole
-  /// file is redacted before it is returned, so a panel URL, token or
+  /// The full debug file text: a summary block first, then the ANR
+  /// trace section when the previous exit was an ANR, then a `\n---\n`
+  /// separator — everything before it is the protected header the
+  /// submit trimmer keeps — then the base logs text (device + app info
+  /// + startup record + logs, errors and stack traces — the log tail
+  /// CAPPED at [StorageHealth.dumpLogTailCapBytes], L-21), plus the
+  /// settings, memory and last-crash sections. The whole file is
+  /// redacted before it is returned, so a panel URL, token or
   /// password-like value that somehow reached the logs or the settings
   /// never lands in the file.
   ///
@@ -416,6 +572,8 @@ class DebugLogExportService {
     // 1.2.22 §63.6: forwarded to the summary (see [buildSummarySection]).
     Map<String, Object?>? previousExitReport,
     List<({DateTime at, String label})>? watchdogRing,
+    // 1.6.39: forwarded to the summary alongside the ring.
+    ({DateTime at, String label})? watchdogLastOp,
   }) async {
     final reason = dumpReason ?? 'manual export from Settings → Logs';
     final count = failedStarts ?? await LastCrashStore.readFailedStartCount();
@@ -427,10 +585,21 @@ class DebugLogExportService {
       failedStarts: count,
       previousExitReport: previousExitReport,
       watchdogRing: watchdogRing,
+      watchdogLastOp: watchdogLastOp,
+    );
+    final anrTrace = await buildAnrTraceSection(
+      previousExitReport: previousExitReport,
+      baseLogsText: baseLogsText,
     );
     final tail = capLogTail(baseLogsText, StorageHealth.dumpLogTailCapBytes);
     final buffer = StringBuffer(summary);
     buffer.writeln();
+    buffer.writeln(anrTrace);
+    // 1.6.39: the separator ends the protected header — the summary
+    // and the ANR trace section sit before the first '\n---\n', so
+    // buildLogSubmitBody keeps them when the log tail is front-trimmed
+    // at the 60 KiB submit cap (issue #15 lost its summary to that trim).
+    buffer.writeln('---');
     buffer.writeln();
     if (tail.trimmed) {
       buffer.writeln(

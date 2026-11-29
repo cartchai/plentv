@@ -70,12 +70,14 @@ abstract final class AutoDumpService {
     required int failedStarts,
     Map<String, Object?>? previousExitReport,
     List<({DateTime at, String label})>? watchdogRing,
+    ({DateTime at, String label})? watchdogLastOp,
   }) async {
     try {
       final text = await buildDumpText(
         failedStarts: failedStarts,
         previousExitReport: previousExitReport,
         watchdogRing: watchdogRing,
+        watchdogLastOp: watchdogLastOp,
       );
       final bytes = Uint8List.fromList(utf8.encode(text));
       final storageFull = _storageFullMessage(bytes.length, await StorageHealth.freeBytes());
@@ -113,6 +115,7 @@ abstract final class AutoDumpService {
     // screen) — forwarded to the summary.
     Map<String, Object?>? previousExitReport,
     List<({DateTime at, String label})>? watchdogRing,
+    ({DateTime at, String label})? watchdogLastOp,
   }) async {
     // 1.2.22 §63.6: flush the rolling file first, so lines logged in
     // the last second — still in the page cache behind the 1 s flush
@@ -125,6 +128,7 @@ abstract final class AutoDumpService {
       failedStarts: failedStarts,
       previousExitReport: previousExitReport,
       watchdogRing: watchdogRing,
+      watchdogLastOp: watchdogLastOp,
     );
   }
 
@@ -149,6 +153,7 @@ abstract final class AutoDumpService {
     required int failedStarts,
     Map<String, Object?>? previousExitReport,
     List<({DateTime at, String label})>? watchdogRing,
+    ({DateTime at, String label})? watchdogLastOp,
   }) async {
     try {
       final text = await buildDumpText(
@@ -156,6 +161,7 @@ abstract final class AutoDumpService {
         dumpReason: 'emergency debug log saver after $failedStarts failed starts',
         previousExitReport: previousExitReport,
         watchdogRing: watchdogRing,
+        watchdogLastOp: watchdogLastOp,
       );
       final bytes = Uint8List.fromList(utf8.encode(text));
       final storageFull = _storageFullMessage(bytes.length, await StorageHealth.freeBytes());
@@ -194,6 +200,7 @@ abstract final class AutoDumpService {
     required int failedStarts,
     Map<String, Object?>? previousExitReport,
     List<({DateTime at, String label})>? watchdogRing,
+    ({DateTime at, String label})? watchdogLastOp,
   }) async {
     try {
       final text = await buildDumpText(
@@ -201,14 +208,12 @@ abstract final class AutoDumpService {
         dumpReason: 'emergency debug log saver after $failedStarts failed starts',
         previousExitReport: previousExitReport,
         watchdogRing: watchdogRing,
+        watchdogLastOp: watchdogLastOp,
       );
       final bytes = Uint8List.fromList(utf8.encode(text));
       final storageFull = _storageFullMessage(bytes.length, await StorageHealth.freeBytes());
       if (storageFull != null) return (path: null, storageFullMessage: storageFull);
-      final path = await DownloadsMediaStore.writeFile(
-        fileName: dumpFileName,
-        bytes: bytes,
-      );
+      final path = await DownloadsMediaStore.writeFile(fileName: dumpFileName, bytes: bytes);
       if (path == null) return (path: null, storageFullMessage: null);
       await LastCrashStore.resetFailedStartCounter();
       return (path: path, storageFullMessage: null);
@@ -226,11 +231,13 @@ abstract final class AutoDumpService {
     required int failedStarts,
     Map<String, Object?>? previousExitReport,
     List<({DateTime at, String label})>? watchdogRing,
+    ({DateTime at, String label})? watchdogLastOp,
   }) async {
     final downloads = await writeDumpToDownloads(
       failedStarts: failedStarts,
       previousExitReport: previousExitReport,
       watchdogRing: watchdogRing,
+      watchdogLastOp: watchdogLastOp,
     );
     if (downloads.path != null) return downloads;
     // A storage-full verdict from the Downloads attempt stands: the
@@ -240,6 +247,7 @@ abstract final class AutoDumpService {
       failedStarts: failedStarts,
       previousExitReport: previousExitReport,
       watchdogRing: watchdogRing,
+      watchdogLastOp: watchdogLastOp,
     );
   }
 

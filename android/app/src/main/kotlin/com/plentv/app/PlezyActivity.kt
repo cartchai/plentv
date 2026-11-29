@@ -576,12 +576,35 @@ class PlezyActivity : FlutterActivity() {
       runtime = previousRuntimeDiagnostics
     )
     val preferences = getSharedPreferences(EXIT_DIAGNOSTICS_PREFS, Context.MODE_PRIVATE)
-    return PreviousExitReportStore(
+    val accepted = PreviousExitReportStore(
       readDedupeKey = { preferences.getString(LAST_EXIT_DEDUPE_KEY, null) },
       persistDedupeKey = { key ->
         preferences.edit().putString(LAST_EXIT_DEDUPE_KEY, key).commit()
       }
-    ).takeIfNew(report)
+    ).takeIfNew(report) ?: return null
+    // 1.6.39 — ANR evidence: the trace is persisted only after takeIfNew
+    // accepts the exit, so the same exit read twice hands the path out
+    // once and persists no second file. The trace dir is the application
+    // support dir — the same dir the watchdog ring lives in, so the Dart
+    // dump builder can find the file from the path in this map.
+    val mutable = accepted.toMutableMap()
+    if (report.reason == "anr") {
+      val traceFile = runCatching {
+        AnrTraceStore.persistTrace(
+          exitInfo.traceInputStream,
+          exitInfo.timestamp,
+          java.io.File(filesDir, "flutter")
+        )
+      }.getOrNull()
+      traceFile?.let { mutable["tracePath"] = it.absolutePath }
+    }
+    // The op label the dead process pushed via setProcessStateSummary —
+    // what the main thread was doing when it died, in one line.
+    val processState = runCatching { activityManager.processStateSummary }.getOrNull()
+    AnrTraceStore.sanitizeProcessStateSummary(processState)?.let {
+      mutable["processStateSummary"] = it
+    }
+    return mutable
   }
 
   /**
@@ -1136,6 +1159,41 @@ class PlezyActivity : FlutterActivity() {
           result.success(target != null && BackgroundWorkDiagnostics.openSettings(this, target))
         }
         "getPreviousExit" -> handlePreviousExit(result)
+        // 1.6.39 — ANR evidence: the current op label, pushed to the
+        // system on every breadcrumb so the next launch can read back
+        // what the main thread was doing when it died. Fixed
+        // vocabulary, ≤128 bytes; the system throttles it, so a
+        // rejected push is best-effort and never throws.
+        "setProcessStateSummary" -> {
+          val sanitized = AnrTraceStore.sanitizeProcessStateSummary(
+            (call.arguments as? String)?.toByteArray(Charsets.UTF_8)
+          )
+          if (sanitized == null) {
+            result.success(false)
+          } else {
+            try {
+              (getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager)
+                .setProcessStateSummary(sanitized.toByteArray(Charsets.UTF_8))
+              result.success(true)
+            } catch (_: Throwable) {
+              Log.w(TAG, "Process state summary push failed")
+              result.success(false)
+            }
+          }
+        }
+        // 1.6.39 — debug-only seam for the on-device ANR proof: block
+        // the platform thread for 10 s so the system writes an ANR
+        // trace with the main thread genuinely blocked. Debug builds
+        // only; a release build answers false and does nothing. The
+        // Settings "Test ANR" row (debug only) drives this.
+        "debugBlockMainThread" -> {
+          if (BuildConfig.DEBUG) {
+            Thread.sleep(10_000)
+            result.success(true)
+          } else {
+            result.success(false)
+          }
+        }
         // L-27 trial (1.2.19): persist the surface-render-mode opt-in.
         // getRenderMode() reads it on the next cold start; the Dart
         // setting is the source of truth and main.dart re-asserts it at

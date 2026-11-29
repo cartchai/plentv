@@ -240,7 +240,12 @@ Future<void> _bootstrapApp() async {
   // native reason is also recorded alongside the failed-start count.
   final previousExitReport = await AndroidExitDiagnostics.readPreviousExitReport();
   AndroidExitDiagnostics.holdPreviousExitReport(previousExitReport);
-  final watchdogRing = await MainThreadWatchdog.readRingSnapshot();
+  // 1.6.39: the snapshot carries the last operation alongside the ring
+  // — the op the previous run's main thread entered, which heartbeats
+  // never touch.
+  final watchdogSnapshot = await MainThreadWatchdog.readSnapshot();
+  final watchdogRing = watchdogSnapshot.ring;
+  final watchdogLastOp = watchdogSnapshot.lastOp;
   final previousExitReason = previousExitReport?['reason'];
   final failedStarts = await _recordLaunchAndCountFailedStarts(
     previousExitReason: previousExitReason is String ? previousExitReason : null,
@@ -250,6 +255,7 @@ Future<void> _bootstrapApp() async {
       failedStarts,
       previousExitReport: previousExitReport,
       watchdogRing: watchdogRing,
+      watchdogLastOp: watchdogLastOp,
     );
     return;
   }
@@ -357,6 +363,7 @@ void _runAutoDumpSafeMode(
   int failedStarts, {
   Map<String, Object?>? previousExitReport,
   List<({DateTime at, String label})>? watchdogRing,
+  ({DateTime at, String label})? watchdogLastOp,
 }) {
   AndroidExitDiagnostics.markStartupPhase(AndroidStartupPhase.runApp);
   runApp(
@@ -379,6 +386,8 @@ void _runAutoDumpSafeMode(
               // watchdog ring. Without them the dump's lines go stale.
               previousExitReport: previousExitReport,
               watchdogRing: watchdogRing,
+              // 1.6.39: the last operation alongside the ring.
+              watchdogLastOp: watchdogLastOp,
               onContinueStartup: _runNormalStartup,
               onContinueWithoutIptv: () {
                 ActiveProfileBinder.skipIptvBindForSession = true;

@@ -2,6 +2,9 @@ package com.plentv.app
 
 import android.content.Context
 import android.content.SharedPreferences
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 
@@ -397,5 +400,75 @@ internal class PreviousExitReportStore(
     if (readDedupeKey() == report.dedupeKey) return null
     if (!persistDedupeKey(report.dedupeKey)) return null
     return report.toMap()
+  }
+}
+
+/**
+ * 1.6.39 — ANR evidence collection. The trace the system writes for an
+ * ANR (every thread's stack, main first) is the only record that names
+ * the frozen step — but only the previous-exit read can reach it, and
+ * only once: the stream is consumed by the read. So the read persists
+ * it to a capped file next to the watchdog ring, and the channel map
+ * carries the path for the Dart dump builder. At most one trace is ever
+ * on disk; a newer ANR rotates the older file away.
+ */
+internal object AnrTraceStore {
+  const val MAX_TRACE_BYTES = 128L * 1024
+  private const val MAX_PROCESS_STATE_SUMMARY_BYTES = 128
+  private const val TRACE_FILE_PREFIX = "anr_trace_"
+  private const val TRACE_FILE_SUFFIX = ".txt"
+  private val allowedSummaryCharacters = Regex("[A-Za-z0-9_:.-]+")
+
+  fun traceFileName(timestamp: Long): String = "$TRACE_FILE_PREFIX$timestamp$TRACE_FILE_SUFFIX"
+
+  /**
+   * Persist [stream] (null when the system kept no trace) capped at
+   * [MAX_TRACE_BYTES]. Returns the file, or null when there was nothing
+   * to persist or the write failed. Best-effort throughout: a trace
+   * that cannot be stored must never break the exit read.
+   */
+  fun persistTrace(stream: InputStream?, timestamp: Long, dir: File): File? {
+    if (stream == null) return null
+    return runCatching {
+      if (!dir.exists()) dir.mkdirs()
+      val file = File(dir, traceFileName(timestamp))
+      stream.use { input ->
+        FileOutputStream(file).use { output ->
+          val buffer = ByteArray(8192)
+          var remaining = MAX_TRACE_BYTES
+          while (remaining > 0) {
+            val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+            if (read <= 0) break
+            output.write(buffer, 0, read)
+            remaining -= read
+          }
+        }
+      }
+      dir.listFiles { candidate ->
+        candidate.name.startsWith(TRACE_FILE_PREFIX) &&
+          candidate.name.endsWith(TRACE_FILE_SUFFIX) &&
+          candidate != file
+      }?.forEach { it.delete() }
+      file
+    }.getOrNull()
+  }
+
+  /**
+   * The process-state summary the system kept from the dead process:
+   * our own op label, pushed via ActivityManager.setProcessStateSummary
+   * on every breadcrumb. Fixed vocabulary only — anything else (a URL,
+   * a path, whitespace) is not ours and is dropped, never trusted.
+   */
+  fun sanitizeProcessStateSummary(raw: ByteArray?): String? {
+    if (raw == null) return null
+    val text = runCatching { raw.decodeToString() }.getOrNull()?.trim() ?: return null
+    if (text.isEmpty()) return null
+    val bytes = text.toByteArray(Charsets.UTF_8)
+    val truncated = if (bytes.size > MAX_PROCESS_STATE_SUMMARY_BYTES) {
+      bytes.copyOf(MAX_PROCESS_STATE_SUMMARY_BYTES).decodeToString()
+    } else {
+      text
+    }
+    return truncated.takeIf(allowedSummaryCharacters::matches)
   }
 }

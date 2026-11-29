@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../services/gamepad_service.dart';
+import '../services/main_thread_watchdog.dart';
 import '../screens/main_screen.dart';
 import '../widgets/overlay_sheet.dart';
 import '../widgets/focusable_tab_chip.dart';
@@ -97,6 +98,9 @@ mixin TabNavigationMixin<T extends StatefulWidget> on State<T>, TickerProviderSt
   }
 
   void onTabBarBack() {
+    // 1.6.39: breadcrumb — shared by the Downloads, Libraries and Live
+    // TV screens, so the label honestly says 'tab-back', not one screen.
+    MainThreadWatchdog.instance.note('tab-back');
     MainScreenFocusScope.focusSidebarOf(context);
   }
 

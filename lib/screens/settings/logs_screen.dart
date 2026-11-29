@@ -27,6 +27,7 @@ import 'package:provider/provider.dart';
 import '../../database/app_database.dart';
 import '../../services/log_submit_service.dart';
 import '../../services/lowend/benchmark_mode.dart';
+import '../../services/main_thread_watchdog.dart';
 import '../../services/settings_service.dart';
 import '../../services/startup_diagnostics.dart';
 import '../../services/video_decode_capabilities.dart';
@@ -123,6 +124,12 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
   List<LogEntry> _logs = [];
   String _deviceInfo = '';
   ({String path, DateTime modified})? _lastAutoDump;
+  // 1.6.39: the watchdog snapshot behind the summary lines in the
+  // protected submit header — read once when the screen opens (a
+  // platform-channel read must never be awaited on the submit path:
+  // it never resolves inside a widget test's fake-async zone, and a
+  // stalled submit is worse than a seconds-old snapshot).
+  WatchdogSnapshot _watchdogSnapshot = (ring: const [], lastOp: null);
   final ScrollController _scrollController = ScrollController();
   // skipTraversal: selection is pointer-driven; the region must not become a
   // D-pad/Tab stop between the action bar and the scrollable body.
@@ -141,6 +148,14 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
     _logs = MemoryLogOutput.getLogs();
     _loadDeviceInfo();
     _loadAutoDump();
+    unawaited(_refreshWatchdogSnapshot());
+  }
+
+  /// Read the watchdog ring + last operation for the submit header.
+  /// Never throws (the read tolerates a missing file) and never calls
+  /// setState — the snapshot is only consumed when formatting.
+  Future<void> _refreshWatchdogSnapshot() async {
+    _watchdogSnapshot = await MainThreadWatchdog.readSnapshot();
   }
 
   Future<void> _loadAutoDump() async {
@@ -238,14 +253,6 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
   }
 
   String _formatAllLogs({int? maxBytes}) {
-    final sections = <String>[
-      if (_deviceInfo.isNotEmpty) _deviceInfo,
-      // A launch that failed the startup gate leaves no in-memory log at all —
-      // the buffer died with that process. This is the only place its record
-      // can reach a maintainer (#1732).
-      ?StartupDiagnosticsStore.pending?.describe(),
-    ];
-    final header = sections.isEmpty ? '' : '${sections.join('\n\n')}\n---\n';
     final logs = StringBuffer();
     var isFirst = true;
     for (final log in _logs.reversed) {
@@ -263,6 +270,28 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
       }
     }
     final logText = logs.toString();
+    // 1.6.39: the summary lines sit in the protected header — the
+    // submit trimmer keeps everything before the first '\n---\n', so
+    // the previous exit and the watchdog verdict survive a 60 KiB log
+    // (issue #15 lost its summary to that trim). The previous exit is
+    // read from the log scan here: the screen never sees main()'s
+    // one-shot early read, and the log line is the same evidence.
+    final summaryLines = <String>[
+      DebugLogExportService.buildPreviousExitSummaryLine(logText),
+      MainThreadWatchdog.summaryLine(
+        _watchdogSnapshot.ring,
+        lastOp: _watchdogSnapshot.lastOp,
+      ),
+    ];
+    final sections = <String>[
+      if (_deviceInfo.isNotEmpty) _deviceInfo,
+      // A launch that failed the startup gate leaves no in-memory log at all —
+      // the buffer died with that process. This is the only place its record
+      // can reach a maintainer (#1732).
+      ?StartupDiagnosticsStore.pending?.describe(),
+      summaryLines.join('\n'),
+    ];
+    final header = sections.isEmpty ? '' : '${sections.join('\n\n')}\n---\n';
     return maxBytes == null
         ? '$header$logText'
         : constrainDiagnosticPayload(header: header, logs: logText, maxBytes: maxBytes);

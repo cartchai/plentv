@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 
 import 'app_logger.dart';
 import 'device_channel.dart';
@@ -267,6 +268,26 @@ abstract final class AndroidExitDiagnostics {
     if (downmixEnabled != null && downmixEnabled is! bool) return null;
     if (normalizationEnabled != null && normalizationEnabled is! bool) return null;
     if (uiState != null && (uiState is! String || !_allowedUiStates.contains(uiState))) return null;
+    // 1.6.39 — ANR evidence: the persisted trace's path (native wrote
+    // the file, this side only reads it) and the op label the dead
+    // process pushed. Both are fixed shapes; anything else fails the
+    // whole report, never just the field.
+    final tracePath = raw['tracePath'];
+    if (tracePath != null &&
+        (tracePath is! String ||
+            tracePath.isEmpty ||
+            tracePath.length > 512 ||
+            tracePath.runes.any(_isControlCharacter))) {
+      return null;
+    }
+    final processStateSummary = raw['processStateSummary'];
+    if (processStateSummary != null &&
+        (processStateSummary is! String ||
+            processStateSummary.isEmpty ||
+            processStateSummary.length > 256 ||
+            processStateSummary.runes.any(_isControlCharacter))) {
+      return null;
+    }
     return <String, Object?>{
       'reason': reason,
       'status': status,
@@ -289,7 +310,29 @@ abstract final class AndroidExitDiagnostics {
       if (normalizationEnabled case final bool safeNormalizationEnabled)
         'normalizationEnabled': safeNormalizationEnabled,
       if (uiState case final String safeUiState) 'uiState': safeUiState,
+      if (tracePath case final String safeTracePath) 'tracePath': safeTracePath,
+      if (processStateSummary case final String safeProcessStateSummary) 'processStateSummary': safeProcessStateSummary,
     };
+  }
+
+  /// The channel validator, exposed for tests. The native side is the
+  /// only caller in production.
+  @visibleForTesting
+  static Map<String, Object?>? validateForTesting(Map<String, Object?>? raw) => _validate(raw);
+
+  /// Debug-only seam for the on-device ANR proof (1.6.39): block the
+  /// platform thread for 10 s so the system writes an ANR trace. The
+  /// native side gates on BuildConfig.DEBUG — a release build answers
+  /// false and does nothing. Never awaited: the process is usually
+  /// killed by the ANR before the call returns. Returns false off
+  /// Android or when the channel is missing.
+  static Future<bool> debugBlockMainThread() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await deviceChannel.invokeMethod<bool>('debugBlockMainThread') ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 
   static bool _isMemoryKb(Object value) => value is int && value >= 1 && value <= _maxMemoryKb;

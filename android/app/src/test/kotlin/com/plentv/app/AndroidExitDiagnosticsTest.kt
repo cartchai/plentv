@@ -1,6 +1,8 @@
 package com.plentv.app
 
 import android.app.ApplicationExitInfo
+import java.io.File
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -246,6 +248,96 @@ class AndroidExitDiagnosticsTest {
     assertNull(AndroidRuntimeDiagnostics.codecContextForMime("https://example.test/private"))
     assertEquals("unknown", AndroidRuntimeDiagnostics.sanitizeDecoderName("decoder with a remote label"))
     assertNull(AndroidRuntimeDiagnostics.sanitizeUiState("server-name"))
+  }
+
+  // 1.6.39 — ANR evidence collection. The trace the system writes for an
+  // ANR is capped before it is persisted, so a huge trace can never
+  // grow the app's storage without bound.
+  @Test
+  fun persistsAnrTraceCappedAt128KiB() {
+    val dir = Files.createTempDirectory("anr-trace-test").toFile()
+    try {
+      val big = ByteArray(1024 * 1024) { 'x'.code.toByte() }
+      val file = AnrTraceStore.persistTrace(big.inputStream(), 100L, dir)
+      assertNotNull(file)
+      assertTrue(file!!.length() <= 128L * 1024)
+      assertTrue(file.readText().startsWith("xxxx"))
+    } finally {
+      dir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun newerAnrTraceReplacesTheOldOne() {
+    val dir = Files.createTempDirectory("anr-trace-test").toFile()
+    try {
+      val first = AnrTraceStore.persistTrace("trace-one".byteInputStream(), 100L, dir)
+      assertNotNull(first)
+      assertTrue(first!!.exists())
+      val second = AnrTraceStore.persistTrace("trace-two".byteInputStream(), 101L, dir)
+      assertNotNull(second)
+      assertFalse(first.exists())
+      assertEquals("trace-two", second!!.readText())
+    } finally {
+      dir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun persistsNothingForANullTraceStream() {
+    val dir = Files.createTempDirectory("anr-trace-test").toFile()
+    try {
+      assertNull(AnrTraceStore.persistTrace(null, 100L, dir))
+      assertEquals(0, dir.listFiles()?.size ?: 0)
+    } finally {
+      dir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun sanitizesProcessStateSummaryToFixedVocabularyBytes() {
+    val sanitize = AnrTraceStore::sanitizeProcessStateSummary
+    assertEquals("feed-parse:slide", sanitize("feed-parse:slide".toByteArray(Charsets.UTF_8)))
+    assertNull(sanitize(null))
+    assertNull(sanitize("   ".toByteArray(Charsets.UTF_8)))
+    assertNull(sanitize("bad\u0000label".toByteArray(Charsets.UTF_8)))
+    assertNull(sanitize("https://example.test/private".toByteArray(Charsets.UTF_8)))
+    assertEquals(128, sanitize("a".repeat(200).toByteArray(Charsets.UTF_8))!!.length)
+  }
+
+  @Test
+  fun persistsTraceUnderTheTimestampedName() {
+    val dir = Files.createTempDirectory("anr-trace-test").toFile()
+    try {
+      val file = AnrTraceStore.persistTrace("trace-one".byteInputStream(), 100L, dir)
+      assertNotNull(file)
+      assertEquals("anr_trace_100.txt", file!!.name)
+      assertEquals("trace-one", file.readText())
+    } finally {
+      dir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun sameExitReadTwiceYieldsTheTracePathOnce() {
+    // Production attaches the trace path to the map only after takeIfNew
+    // accepts the exit — and takeIfNew accepts a dedupe key once. So the
+    // same exit read twice hands its trace path to the caller exactly
+    // once, and the second read persists no new trace either.
+    var storedKey: String? = null
+    val store = PreviousExitReportStore(
+      readDedupeKey = { storedKey },
+      persistDedupeKey = { key ->
+        storedKey = key
+        true
+      }
+    )
+    val report = mappedRecord(timestamp = 100)
+
+    val first = store.takeIfNew(report)?.toMutableMap()?.also { it["tracePath"] = "/tmp/anr_trace_100.txt" }
+    assertNotNull(first)
+    assertEquals("/tmp/anr_trace_100.txt", first!!["tracePath"])
+    assertNull(store.takeIfNew(report))
   }
 
   private fun mappedRecord(timestamp: Long, startupPhase: String? = null): PreviousExitReport = AndroidExitReportMapper.map(

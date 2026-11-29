@@ -36,6 +36,7 @@ import '../../services/settings_mutation_service.dart';
 import '../../services/supporter/supporter_mode.dart';
 import '../../widgets/background_download_warning_banner.dart';
 import '../../services/update_service.dart';
+import '../../utils/android_exit_diagnostics.dart';
 import '../../utils/dialogs.dart';
 import '../../utils/snackbar_helper.dart';
 import '../../utils/platform_detector.dart';
@@ -648,8 +649,12 @@ class _SettingsScreenState extends State<SettingsScreen> with FocusableTab, Moun
             subtitle: 'Block the main thread for 10 seconds',
             onTap: () {
               showSnackBar(context, 'Blocking main thread...');
-              final end = DateTime.now().add(const Duration(seconds: 10));
-              while (DateTime.now().isBefore(end)) {}
+              // 1.6.39: the native platform thread blocks for 10 s, so
+              // the system writes an ANR trace with the main thread
+              // genuinely blocked (the old Dart busy-loop left it
+              // parked idle). Fire-and-forget: the ANR usually kills
+              // the process before the call returns.
+              unawaited(AndroidExitDiagnostics.debugBlockMainThread());
             },
           ),
       ],

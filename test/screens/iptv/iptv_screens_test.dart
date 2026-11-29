@@ -1057,6 +1057,10 @@ void main() {
       // plain words.
       expect(strings.about.changelog2355, hasLength(1));
       expect(strings.about.changelog2355.first, contains('Cable box guide'));
+      // 1.6.39: the ANR-evidence update's entry exists and reads in
+      // plain words.
+      expect(strings.about.changelog2358, hasLength(1));
+      expect(strings.about.changelog2358.first, contains('freeze'));
       // 1.6.38: the beta-toggle move's entry exists and reads in
       // plain words.
       expect(strings.about.changelog2356, hasLength(1));

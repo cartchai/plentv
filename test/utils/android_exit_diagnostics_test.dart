@@ -44,4 +44,38 @@ void main() {
     expect(elapsed[2], greaterThanOrEqualTo(elapsed[1]));
   });
 
+  test('the validator allows the ANR trace path and the process-state summary (1.6.39)', () {
+    const base = <String, Object?>{
+      'reason': 'anr',
+      'status': 0,
+      'importance': 100,
+      'timestamp': 1792000000000,
+      'deviceModel': 'Chromecast',
+      'apiLevel': 34,
+      'abi': 'armeabi-v7a',
+      'lowRam': false,
+    };
+    final withTrace = AndroidExitDiagnostics.validateForTesting({
+      ...base,
+      'tracePath': '/tmp/anr_trace_1792000000000.txt',
+      'processStateSummary': 'feed-parse:slide',
+    });
+    expect(withTrace, isNotNull);
+    expect(withTrace!['tracePath'], '/tmp/anr_trace_1792000000000.txt');
+    expect(withTrace['processStateSummary'], 'feed-parse:slide');
+
+    // An unexpected key is dropped, never trusted.
+    final withSurprise = AndroidExitDiagnostics.validateForTesting({
+      ...base,
+      'tracePath': '/tmp/x.txt',
+      'surpriseKey': 'nope',
+    });
+    expect(withSurprise, isNotNull);
+    expect(withSurprise!.containsKey('surpriseKey'), isFalse);
+
+    // A control character in the path fails the whole report, not just
+    // the field — the path is never trusted from the channel.
+    final badPath = AndroidExitDiagnostics.validateForTesting({...base, 'tracePath': '/tmp/bad\u0000.txt'});
+    expect(badPath, isNull);
+  });
 }

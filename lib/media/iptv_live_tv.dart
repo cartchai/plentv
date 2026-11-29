@@ -26,6 +26,7 @@ import '../services/iptv/iptv_feed_row_store.dart';
 import '../services/iptv/iptv_heavy_work_gate.dart';
 import '../services/iptv/iptv_feed_refresh_activity.dart';
 import '../services/iptv/iptv_playback_activity.dart';
+import '../services/main_thread_watchdog.dart';
 import '../services/iptv/m3u_parser.dart';
 import '../services/iptv/metered_network.dart';
 import '../services/iptv/warp_tunnel_service.dart';
@@ -3079,6 +3080,9 @@ class IptvLiveTvSupport implements LiveTvSupport {
     final maxIds = _CachedXmltvGuide.maxWindowFeedIds;
     if (maxIds == 0) return (slid: false, channelCount: 0, reason: null);
     if (outcome.loaded.isEmpty) return (slid: false, channelCount: 0, reason: 'no-feed');
+    // 1.6.39: breadcrumb — the window slide is the EPG work the Reload
+    // does after the match loop, so the next freeze names it.
+    MainThreadWatchdog.instance.note('epg-window-slide');
     // The rows to prepare: the registry, or the first screen when it
     // is empty (the guide was never opened, or >60 s since the last
     // fetch).
@@ -5437,6 +5441,10 @@ class IptvLiveTvSupport implements LiveTvSupport {
     // thermal snapshot, so the debug log can say which path started a
     // parse — the 2026-11-15 log had 7 parse starts with no caller.
     debugLastFeedParseCaller = caller;
+    // 1.6.39: breadcrumb — the op the main thread entered, so the next
+    // ANR's evidence names the parse (and its caller) instead of only
+    // proving the thread was alive.
+    MainThreadWatchdog.instance.note('feed-parse:$caller');
     final parseWatch = Stopwatch()..start();
     final parseRssBeforeMb = ProcessInfo.currentRss >> 20;
     unawaited(ThermalProbe.snapshot('feed-parse-start:$caller'));

@@ -15,6 +15,7 @@ import '../../utils/iptv_initials.dart';
 import '../../utils/json_utils.dart';
 import '../../utils/search_relevance.dart';
 import '../lowend/slow_op_log.dart';
+import '../main_thread_watchdog.dart';
 import 'iptv_streaming_json.dart';
 import 'xtream_api.dart';
 
@@ -586,6 +587,9 @@ class IptvSearchIndex {
   /// (L-5's subject) — the timing wrapper covers all three type arms
   /// through this one entry point. Silence is the pass signal.
   List<IptvSearchIndexRow> search(String connectionId, String type, String needle, {int limit = ftsQueryLimit}) {
+    // 1.6.39: breadcrumb — the query runs synchronously on the calling
+    // isolate, so the next freeze names it.
+    MainThreadWatchdog.instance.note('fts-query');
     return SlowOpLog.instance.timeSync(
       'fts-query',
       () => _searchInner(connectionId, type, needle, limit: limit),
@@ -1420,6 +1424,10 @@ class IptvSearchIndex {
   /// correct) — a failed worker must not strand the delete.
   Future<void> deleteConnection(String connectionId) async {
     if (_closed) return;
+    // 1.6.39: breadcrumb — the isolate delete, and its synchronous
+    // fallback below, are the steps the removal lag came from
+    // (issue #13).
+    MainThreadWatchdog.instance.note('search-index-delete');
     final path = _dbPath;
     if (!isMemory && path != null) {
       try {
@@ -1437,6 +1445,7 @@ class IptvSearchIndex {
         return;
       } catch (e) {
         appLogger.w('IPTV search index: async delete failed, retrying synchronously', error: e);
+        MainThreadWatchdog.instance.note('search-index-delete-fallback');
       }
     }
     _deleteConnectionSync(connectionId);

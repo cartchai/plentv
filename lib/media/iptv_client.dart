@@ -46,6 +46,8 @@ import '../services/iptv/iptv_call_pacer.dart';
 import '../services/iptv/iptv_epg_sources.dart';
 import '../services/lowend/epg_cadence_log.dart';
 import '../services/lowend/phase_rss_sampler.dart';
+import '../services/lowend/slow_op_log.dart';
+import '../services/main_thread_watchdog.dart';
 import '../services/iptv/panel_reachability_store.dart';
 import '../services/iptv/catalog_sync_foreground_service.dart';
 import '../services/iptv/iptv_playback_activity.dart';
@@ -2274,10 +2276,17 @@ class IptvClient implements MediaServerClient {
             final type = dueTypes[i];
             final fetchFuture = fetchFutures[i];
             Future<void> step() async {
+              // 1.6.39: breadcrumb — the type being synced, so the next
+              // ANR's evidence names it. The write below also gains
+              // the missing sync-type slow-op record (threshold 10 s):
+              // the fetch is timed by its own path, so only the write
+              // is timed here.
+              MainThreadWatchdog.instance.note('sync-type:$type');
               final outcome = await fetchFuture;
               attempts += outcome.requests;
               if (i > 0) await writeFutures[i - 1];
               abortController.throwIfAborted();
+              final writeWatch = Stopwatch()..start();
               await _writeTypeOutcome(
                 type: type,
                 outcome: outcome,
@@ -2290,6 +2299,12 @@ class IptvClient implements MediaServerClient {
                 consumedResumePaths: consumedResumePaths,
                 transportFailed: transportFailed,
                 onProgress: onProgress,
+              );
+              writeWatch.stop();
+              SlowOpLog.instance.record(
+                'sync-type',
+                writeWatch.elapsedMilliseconds,
+                detail: 'type=$type',
               );
             }
             writeFutures.add(step());
@@ -7841,6 +7856,10 @@ class IptvClient implements MediaServerClient {
         // on Reload TV details). On any isolate failure (closed index,
         // busy lock) fall back to the synchronous path below (the old
         // behaviour, slow but correct).
+        // 1.6.39: breadcrumb — the materialize and its synchronous
+        // fallback are the two paths that can hold the UI thread while
+        // the guide rebuilds.
+        MainThreadWatchdog.instance.note('guide-materialize');
         try {
           final materialized = await index.materializeLiveGuideAsync(
             connection.id,
@@ -7873,6 +7892,9 @@ class IptvClient implements MediaServerClient {
           return materialized.channels;
         } catch (e) {
           appLogger.w('IPTV: guide isolate materialization failed, falling back to the synchronous path', error: e);
+          // 1.6.39: breadcrumb — the fallback runs on the UI thread, so
+          // it is the step the next freeze names if it stalls.
+          MainThreadWatchdog.instance.note('guide-materialize-fallback');
         }
         // Synchronous fallback (the pre-1.6.32 path): read + materialize
         // on the UI thread. Only reached when the isolate fails.

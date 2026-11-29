@@ -45,6 +45,7 @@ import '../../../providers/multi_server_provider.dart';
 import '../../../services/iptv/iptv_epg_sources.dart';
 import '../../../services/iptv/iptv_playback_activity.dart';
 import '../../../services/lowend/epg_cadence_log.dart';
+import '../../../services/main_thread_watchdog.dart';
 import '../../../services/settings_service.dart';
 import '../../../utils/app_logger.dart';
 import '../../../utils/live_tv_matching.dart';
@@ -1188,6 +1189,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     }
 
     if (key.isBackKey) {
+      // 1.6.39: breadcrumb — BACK in the beta guide is the step the
+      // ~19:12:53 ANR followed, so the next freeze names it.
+      MainThreadWatchdog.instance.note('guide-back');
       if (BackKeyUpSuppressor.consumeIfSuppressed(event)) return KeyEventResult.handled;
       // BACK, first press: open the groups column from the grid (the
       // same column LEFT at the leftmost cell opens). Second press,
