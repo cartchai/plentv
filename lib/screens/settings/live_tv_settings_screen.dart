@@ -76,6 +76,20 @@ class LiveTvSettingsScreen extends StatelessWidget {
                         subtitle: Text(t.liveTv.settingsEmptyHint),
                       ),
                       defaultTabTile,
+                      // 1.6.38: the cable box guide beta switch moved here
+                      // from Settings → Advanced — this is the screen
+                      // where live TV sources are turned on/off and the
+                      // Default tab is picked. Same pref, same default
+                      // OFF; takes effect straight away, no restart,
+                      // because the Live TV screen rebuilds on this pref.
+                      // TV, tablet and Quest only — the phone keeps the
+                      // usual guide even when this is on.
+                      SettingSwitchTile(
+                        pref: SettingsService.cableBoxGuideBeta,
+                        icon: Symbols.live_tv_rounded,
+                        title: t.settings.cableBoxGuideBeta,
+                        subtitle: t.settings.cableBoxGuideBetaDescription,
+                      ),
                     ],
                   );
                 }
@@ -90,6 +104,12 @@ class LiveTvSettingsScreen extends StatelessWidget {
                         onChanged: (value) => multiServer.setLiveTvServerHidden(serverId, !value),
                       ),
                     defaultTabTile,
+                    SettingSwitchTile(
+                      pref: SettingsService.cableBoxGuideBeta,
+                      icon: Symbols.live_tv_rounded,
+                      title: t.settings.cableBoxGuideBeta,
+                      subtitle: t.settings.cableBoxGuideBetaDescription,
+                    ),
                   ],
                 );
               },

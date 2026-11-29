@@ -1445,7 +1445,6 @@ class _LiveTvScreenState extends State<LiveTvScreen>
           channelCategory: _channelCategory,
           onToggleCategory: _toggleChannelCategory,
           onNavigateUp: focusTabBar,
-          onBack: onTabBarBack,
           onManualRefresh: manualRefresh,
           isLoading: _isLoading,
           error: _error,

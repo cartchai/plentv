@@ -1695,6 +1695,9 @@
     "changelog2343": [
       "New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you"
     ],
+    "changelog2356": [
+      "New: the 'Cable box guide (beta)' switch moved — it now lives in Settings → Live TV, alongside the live TV source switches and the Default tab choice, instead of under Settings → Advanced. Nothing else changes: the beta guide itself works exactly as before, and the switch is still off unless you turn it on."
+    ],
     "changelog2355": [
       "New: a beta cable-box style guide for Live TV, in Settings → Advanced — turn on 'Cable box guide (beta)' and the Live TV tab looks like a regular TV guide, with the channel groups sliding in from the left, a small preview window in the corner, and the programme details next to it. The usual guide is still there when the beta is off, and nothing else changes."
     ],

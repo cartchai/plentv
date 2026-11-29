@@ -286,6 +286,10 @@ final class _CableBoxHarness {
   /// Channels the test's fullscreen stub was asked to open.
   final List<LiveTvChannel> fullscreenRequests = [];
 
+  /// Times the screen asked to move focus up to the side rail
+  /// (BACK with the groups column open, or LEFT in the column).
+  int navigateUpCalls = 0;
+
   /// Rebuilds the pumped subtree (captured from the StatefulBuilder).
   /// The favourite row flips in place because the menu rebuilds with
   /// the new state — without this the tap would look like a no-op.
@@ -354,6 +358,7 @@ final class _CableBoxHarness {
                               name: c.categoryId == '1' ? 'General' : 'Sports',
                               hidden: false,
                             ),
+                      onNavigateUp: () => navigateUpCalls++,
                       initialFavorites: initialFavorites,
                       allChannelsHidden: allChannelsHidden,
                       debugPlayerFactory: () {
@@ -713,6 +718,184 @@ void main() {
     await tester.pump();
     expect(find.text('Trex News'), findsWidgets);
     expect(find.text('Trex Sports'), findsNothing);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('BACK from the grid opens the groups column (1.6.38)', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Closed at first: the grid is showing All channels.
+    expect(find.text(t.liveTv.cableBox.groups), findsNothing);
+    expect(find.text('Trex News'), findsWidgets);
+    expect(find.text('Trex Sports'), findsWidgets);
+
+    // BACK opens the column instead of leaving the tab — the focused
+    // group is All channels, the group the grid is showing.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(find.text(t.liveTv.cableBox.groups), findsOneWidget);
+    expect(find.text(t.liveTv.cableBox.favorites), findsOneWidget);
+    expect(find.text('General'), findsOneWidget);
+    expect(find.text('Sports'), findsOneWidget);
+
+    // ENTER selects the focused row — All channels — and the grid is
+    // still the full lineup.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(find.text(t.liveTv.cableBox.groups), findsNothing);
+    expect(find.text('Trex News'), findsWidgets);
+    expect(find.text('Trex Sports'), findsWidgets);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('BACK from the grid opens the groups column in Favorites (1.6.38)', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    harness.favorites.add('100');
+    await harness.pump(tester, initialFavorites: true);
+    // Only the one favourite channel is visible, so only one short-EPG
+    // call is made.
+    await harness.waitForEpgCalls(tester, 1);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // The grid is showing Favourites only.
+    expect(find.text('Trex News'), findsWidgets);
+    expect(find.text('Trex Sports'), findsNothing);
+    expect(find.text(t.liveTv.cableBox.groups), findsNothing);
+
+    // BACK opens the column with Favorites focused.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(find.text(t.liveTv.cableBox.groups), findsOneWidget);
+
+    // ENTER selects the focused row — Favorites — and the grid stays
+    // on Favourites only.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(find.text(t.liveTv.cableBox.groups), findsNothing);
+    expect(find.text('Trex News'), findsWidgets);
+    expect(find.text('Trex Sports'), findsNothing);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('BACK from the grid opens the groups column in a named group (1.6.38)', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Pick Sports via the column first.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    await tester.tap(find.text('Sports'));
+    await tester.pump();
+    expect(find.text('Trex News'), findsNothing);
+    expect(find.text('Trex Sports'), findsWidgets);
+
+    // BACK reopens the column with Sports focused.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(find.text(t.liveTv.cableBox.groups), findsOneWidget);
+
+    // ENTER selects the focused row — Sports — and the grid stays on it.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(find.text(t.liveTv.cableBox.groups), findsNothing);
+    expect(find.text('Trex News'), findsNothing);
+    expect(find.text('Trex Sports'), findsWidgets);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('BACK with the groups column open focuses the rail and keeps the column open (1.6.38)', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    expect(harness.navigateUpCalls, 0);
+
+    // First BACK opens the column; the rail is not asked for yet.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(find.text(t.liveTv.cableBox.groups), findsOneWidget);
+    expect(harness.navigateUpCalls, 0);
+
+    // Second BACK moves focus to the side rail — the column stays
+    // open, it does not close back to the grid.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(harness.navigateUpCalls, 1);
+    expect(find.text(t.liveTv.cableBox.groups), findsOneWidget);
+    expect(find.text(t.liveTv.cableBox.favorites), findsOneWidget);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('BACK from the search overlay closes it and leaves the groups column closed (1.6.38)', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Long OK opens the context menu; Search opens the overlay.
+    await harness.longPressOk(tester);
+    expect(find.text(t.liveTv.cableBox.addToFavorites), findsOneWidget);
+    await tester.tap(find.text(t.liveTv.cableBox.search));
+    await tester.pump();
+    expect(find.text(t.liveTv.cableBox.speakToSearch), findsOneWidget);
+
+    // Type a query — the search field holds the focus while searching.
+    await tester.enterText(find.byType(TextField).first, 'trex');
+    await tester.pump();
+
+    // BACK closes the overlay; the groups column never opened.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(find.text(t.liveTv.cableBox.speakToSearch), findsNothing);
+    expect(find.text(t.liveTv.cableBox.groups), findsNothing);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('BACK from the context menu closes it and leaves the groups column closed (1.6.38)', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Long OK opens the context menu.
+    await harness.longPressOk(tester);
+    expect(find.text(t.liveTv.cableBox.addToFavorites), findsOneWidget);
+
+    // BACK closes the menu; the groups column never opened.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(find.text(t.liveTv.cableBox.addToFavorites), findsNothing);
+    expect(find.text(t.liveTv.cableBox.groups), findsNothing);
 
     await harness.drainPendingEpg(tester);
   });

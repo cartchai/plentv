@@ -4303,6 +4303,9 @@ class Translations$about$en {
 	List<String> get changelog2343 => [
 		'New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you',
 	];
+	List<String> get changelog2356 => [
+		'New: the \'Cable box guide (beta)\' switch moved — it now lives in Settings → Live TV, alongside the live TV source switches and the Default tab choice, instead of under Settings → Advanced. Nothing else changes: the beta guide itself works exactly as before, and the switch is still off unless you turn it on.',
+	];
 	List<String> get changelog2355 => [
 		'New: a beta cable-box style guide for Live TV, in Settings → Advanced — turn on \'Cable box guide (beta)\' and the Live TV tab looks like a regular TV guide, with the channel groups sliding in from the left, a small preview window in the corner, and the programme details next to it. The usual guide is still there when the beta is off, and nothing else changes.',
 	];
@@ -12357,6 +12360,7 @@ extension on Translations {
 			'about.changelog2329.3' => 'New: movie pages now show Rotten Tomatoes, IMDb, TMDB, Metacritic and Letterboxd scores, like Plex does',
 			'about.changelog2329.4' => 'Fixed: the Discover banner and Continue Watching cards now show the show\'s art instead of a black panel',
 			'about.changelog2343.0' => 'New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you',
+			'about.changelog2356.0' => 'New: the \'Cable box guide (beta)\' switch moved — it now lives in Settings → Live TV, alongside the live TV source switches and the Default tab choice, instead of under Settings → Advanced. Nothing else changes: the beta guide itself works exactly as before, and the switch is still off unless you turn it on.',
 			'about.changelog2355.0' => 'New: a beta cable-box style guide for Live TV, in Settings → Advanced — turn on \'Cable box guide (beta)\' and the Live TV tab looks like a regular TV guide, with the channel groups sliding in from the left, a small preview window in the corner, and the programme details next to it. The usual guide is still there when the beta is off, and nothing else changes.',
 			'about.changelog2354.0' => 'Fixed: removing a TV service no longer leaves the screen dead for seconds — clearing its search rows now runs in the background instead of on the screen\'s own thread, and while it works the screen shows what is being cleared, step by step. Removing a service also now writes how long each step took to the debug log, so the next slow removal names the slow step instead of going silent. Also fixed: the red \'refused access\' banner no longer stays up after the panel answers again — once a check proves the panel is answering, the banner clears right away.',
 			'about.changelog2353.0' => 'New: signing in to a TV service you already added now asks whether to update that connection instead of adding a second copy of it. Each TV service in IPTV settings now has its own Remove button underneath it, showing when it was added, so two services with the same name can be told apart and just one removed; removing a service from a profile now really removes it everywhere once no profile is using it any more. A TV service no longer shows up as a person in the Accounts menu, and the extra \'trex\' profile that came with it is gone — the service itself, its channels, guide, favourites and settings are all still there. If the app crashes several times, the emergency log screen now has a button to send the log straight to us. And tapping Show more on a home-page category no longer freezes the TV — the list now loads a page at a time instead of all at once',
@@ -12862,9 +12866,9 @@ extension on Translations {
 			'explore.stats.votes' => ({required Object n}) => '${n} votes',
 			'explore.stats.watching' => ({required Object n}) => '${n} watching it',
 			'explore.stats.completed' => ({required Object n}) => '${n} completed',
-			'explore.stats.onHold' => ({required Object n}) => '${n} on hold',
 			_ => null,
 		} ?? switch (path) {
+			'explore.stats.onHold' => ({required Object n}) => '${n} on hold',
 			'explore.stats.dropped' => ({required Object n}) => '${n} dropped',
 			'explore.season.winter' => 'Winter',
 			'explore.season.spring' => 'Spring',
@@ -13376,9 +13380,9 @@ extension on Translations {
 			'downloads.removeListSyncRuleConfirm' => ({required Object title}) => 'Stop syncing "${title}"?',
 			'downloads.deleteSyncRuleDownloads' => 'Also delete associated downloads',
 			'downloads.deleteSyncRuleDownloadsDescription' => 'Downloads used by another sync rule or profile will be kept.',
-			'downloads.syncRuleCreated' => ({required Object count}) => 'Sync rule created — keeping ${count} unwatched episodes',
 			_ => null,
 		} ?? switch (path) {
+			'downloads.syncRuleCreated' => ({required Object count}) => 'Sync rule created — keeping ${count} unwatched episodes',
 			'downloads.syncRuleUpdated' => 'Sync rule updated',
 			'downloads.syncRuleRemoved' => 'Sync rule removed',
 			'downloads.syncRuleAndDownloadsRemoved' => 'Sync rule and associated downloads removed',
@@ -13890,9 +13894,9 @@ extension on Translations {
 			'iptv.favorites.empty' => 'Nothing favourited yet',
 			'iptv.favorites.emptyHint' => 'Tap the heart on a channel, movie or show to keep it here.',
 			'iptv.favorites.channelUnavailable' => 'That channel is no longer available',
-			'iptv.settingsDescription' => 'Playlists, channel groups, guide and catch-up',
 			_ => null,
 		} ?? switch (path) {
+			'iptv.settingsDescription' => 'Playlists, channel groups, guide and catch-up',
 			'iptv.intro' => 'IPTV live TV lives in the Live TV tab. Movies and series live in the Library. Xtream guide data comes from the provider; for M3U, set the EPG URL when you add the playlist.',
 			'iptv.connections' => 'Connections',
 			'iptv.addConnection' => 'Add IPTV connection',

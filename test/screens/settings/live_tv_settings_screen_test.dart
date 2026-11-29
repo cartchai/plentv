@@ -62,4 +62,24 @@ void main() {
 
     expect(SettingsService.instance.read(SettingsService.liveTvDefaultTab), 'favorites');
   });
+
+  testWidgets('Cable box guide (beta) toggle is present, default OFF (1.6.38)', (tester) async {
+    await _pumpPage(tester);
+
+    expect(find.text(t.settings.cableBoxGuideBeta), findsOneWidget);
+    expect(SettingsService.instance.read(SettingsService.cableBoxGuideBeta), isFalse);
+  });
+
+  testWidgets('tapping the beta toggle flips the pref on and off (1.6.38)', (tester) async {
+    await _pumpPage(tester);
+
+    await tester.scrollUntilVisible(find.text(t.settings.cableBoxGuideBeta), 200);
+    await tester.tap(find.text(t.settings.cableBoxGuideBeta));
+    await tester.pumpAndSettle();
+    expect(SettingsService.instance.read(SettingsService.cableBoxGuideBeta), isTrue);
+
+    await tester.tap(find.text(t.settings.cableBoxGuideBeta));
+    await tester.pumpAndSettle();
+    expect(SettingsService.instance.read(SettingsService.cableBoxGuideBeta), isFalse);
+  });
 }

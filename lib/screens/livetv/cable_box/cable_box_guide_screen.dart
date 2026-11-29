@@ -30,7 +30,6 @@ import 'package:provider/provider.dart';
 import '../../../exceptions/media_server_exceptions.dart';
 import '../../../focus/dpad_navigator.dart';
 import '../../../focus/dpad_select_long_press_controller.dart';
-import '../../../focus/key_event_utils.dart';
 import '../../../i18n/strings.g.dart';
 import '../../../media/ids.dart';
 import '../../../media/iptv_client.dart';
@@ -87,10 +86,6 @@ class CableBoxGuideScreen extends StatefulWidget {
   /// Move focus out to the far-left rail (LEFT from the groups column).
   final VoidCallback? onNavigateUp;
 
-  /// Leave the Live TV tab (BACK from the guide root — D3: does NOT
-  /// exit the app, unlike TiviMate).
-  final VoidCallback? onBack;
-
   /// Manual guide refresh (stale-feed status strip).
   final VoidCallback? onManualRefresh;
   final bool isLoading;
@@ -124,7 +119,6 @@ class CableBoxGuideScreen extends StatefulWidget {
     this.channelCategory,
     this.onToggleCategory,
     this.onNavigateUp,
-    this.onBack,
     this.onManualRefresh,
     this.isLoading = false,
     this.error,
@@ -1195,16 +1189,23 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
 
     if (key.isBackKey) {
       if (BackKeyUpSuppressor.consumeIfSuppressed(event)) return KeyEventResult.handled;
-      if (_groupsOpen) {
-        if (event is KeyUpEvent) {
+      // BACK, first press: open the groups column from the grid (the
+      // same column LEFT at the leftmost cell opens). Second press,
+      // with the column open: move focus to the side rail — the column
+      // stays open, so picking a group or pressing RIGHT gets back to
+      // the grid. (1.6.38)
+      if (event is KeyUpEvent) {
+        if (!_groupsOpen) {
           setState(() {
-            _groupsOpen = false;
-            _focusZone = _CableBoxZone.grid;
+            _groupsOpen = true;
+            _focusZone = _CableBoxZone.groups;
+            _groupsFocusIndex = _groupRowIndexForGroup(_selectedGroup);
           });
+        } else {
+          widget.onNavigateUp?.call();
         }
-        return KeyEventResult.handled;
       }
-      return handleBackKeyAction(event, () => widget.onBack?.call());
+      return KeyEventResult.handled;
     }
 
     // Select (short = activate, long = context menu) on the focused target.

@@ -832,6 +832,23 @@ void main() {
     await expectMovedRowsAbsent();
   });
 
+  testWidgets('cable box guide toggle lives on Live TV settings, not Advanced (1.6.38)', (tester) async {
+    final harness = await _pumpSettingsScreen(tester);
+    addTearDown(() => harness.dispose(tester));
+
+    // Advanced has no beta row any more — it moved to Settings → Live
+    // TV. The row used to sit between the panel-memory tile and the
+    // Super Spoof entry, so check at both ends of that spot: a row
+    // that still existed would be built and visible at one of those
+    // scroll positions.
+    await tester.scrollUntilVisible(find.text(t.settings.superSpoof), 200);
+    await tester.pump();
+    expect(find.text(t.settings.cableBoxGuideBeta), findsNothing);
+    await tester.scrollUntilVisible(find.text(t.settings.viewLogs), 200);
+    await tester.pump();
+    expect(find.text(t.settings.cableBoxGuideBeta), findsNothing);
+  });
+
   testWidgets('restoring a fork backup re-resolves the active profile before rebinding', (tester) async {
     // 1.3.25 §68 (d): the restore writes the restored active-profile id
     // to storage, but the in-memory provider never learns it — so the
