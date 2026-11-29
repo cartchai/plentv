@@ -6,6 +6,7 @@ import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.AudioManager
@@ -599,8 +600,12 @@ class PlezyActivity : FlutterActivity() {
       traceFile?.let { mutable["tracePath"] = it.absolutePath }
     }
     // The op label the dead process pushed via setProcessStateSummary —
-    // what the main thread was doing when it died, in one line.
-    val processState = runCatching { activityManager.processStateSummary }.getOrNull()
+    // what the main thread was doing when it died, in one line. The
+    // summary is read back from the dead process's exit record
+    // (ApplicationExitInfo, API 33+); ActivityManager has only the
+    // setter, no getter. On API 30–32 the call throws and runCatching
+    // turns it into null — best-effort, same as the trace read above.
+    val processState = runCatching { exitInfo.processStateSummary }.getOrNull()
     AnrTraceStore.sanitizeProcessStateSummary(processState)?.let {
       mutable["processStateSummary"] = it
     }
@@ -1187,7 +1192,7 @@ class PlezyActivity : FlutterActivity() {
         // only; a release build answers false and does nothing. The
         // Settings "Test ANR" row (debug only) drives this.
         "debugBlockMainThread" -> {
-          if (BuildConfig.DEBUG) {
+          if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             Thread.sleep(10_000)
             result.success(true)
           } else {
