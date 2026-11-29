@@ -107,10 +107,12 @@ class CableBoxGuideScreen extends StatefulWidget {
   /// placeholder video surface, and a fullscreen stub. The real paths
   /// construct a native [Player], render the real video surface, and
   /// open the full player — no native surface is ever created in
-  /// widget tests.
+  /// widget tests. The fullscreen stub receives the handoff record
+  /// (1.6.42) — the detached player + session, or null on the cold
+  /// path — exactly what the real navigation would carry.
   final Player Function()? debugPlayerFactory;
   final Widget Function(BuildContext context, Player player)? debugVideoBuilder;
-  final Future<void> Function(LiveTvChannel channel)? debugFullscreenHandler;
+  final Future<void> Function(LiveTvChannel channel, DetachedMiniPlayer? adopted)? debugFullscreenHandler;
 
   const CableBoxGuideScreen({
     super.key,
@@ -273,6 +275,10 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   final ScrollController _gridHorizontalController = ScrollController();
   final ScrollController _channelVerticalController = ScrollController();
   final ScrollController _gridVerticalController = ScrollController();
+  // 1.6.42: the groups list had no controller and no ensureVisible, so
+  // the white pill walked off-screen past the visible window and never
+  // came back.
+  final ScrollController _groupsScrollController = ScrollController();
   bool _syncingScroll = false;
   bool _channelColumnSyncScheduled = false;
   double _pendingChannelColumnOffset = 0;
@@ -341,6 +347,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   CableBoxGroup _selectedGroup = const CableBoxAllChannelsGroup();
   String? _expandedServerId;
   int _groupsFocusIndex = 0;
+  // 1.6.42: the "Search channels" button above the Groups heading
+  // holds focus instead of a list row — Up from row 0 lands on it.
+  bool _groupsSearchFocused = false;
 
   // Overlays.
   _CableBoxOverlay _overlay = _CableBoxOverlay.none;
@@ -480,6 +489,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     _channelVerticalController.dispose();
     _gridHorizontalController.dispose();
     _headerHorizontalController.dispose();
+    _groupsScrollController.dispose();
     _nowTickNotifier.dispose();
     _focusVersionNotifier.dispose();
     _dataVersionNotifier.dispose();
@@ -1260,8 +1270,14 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     _groupsOpen = open;
     if (open) {
       _groupsSlideController.forward();
+      // 1.6.42: the list lays out on the next frame — scroll the
+      // focused row into view then.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _ensureGroupRowVisible(_groupsFocusIndex);
+      });
     } else {
       _groupsSlideController.value = 0;
+      _groupsSearchFocused = false;
     }
     setState(() {});
   }
@@ -1481,10 +1497,36 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     final rows = _groupRows;
     if (rows.isEmpty) return KeyEventResult.ignored;
     if (key.isUpKey || key.isDownKey) {
+      if (_groupsSearchFocused) {
+        // 1.6.42: Up from the search button wraps to the last row;
+        // Down from it returns to row 0.
+        if (key.isUpKey) {
+          setState(() {
+            _groupsSearchFocused = false;
+            _groupsFocusIndex = rows.length - 1;
+          });
+          _ensureGroupRowVisible(rows.length - 1);
+        } else {
+          setState(() {
+            _groupsSearchFocused = false;
+            _groupsFocusIndex = 0;
+          });
+          _ensureGroupRowVisible(0);
+        }
+        return KeyEventResult.handled;
+      }
       var index = _groupsFocusIndex + (key.isUpKey ? -1 : 1);
-      if (index < 0) index = rows.length - 1;
+      if (index < 0) {
+        // 1.6.42: Up from row 0 focuses the search button above the
+        // Groups heading instead of wrapping.
+        setState(() => _groupsSearchFocused = true);
+        return KeyEventResult.handled;
+      }
       if (index >= rows.length) index = 0;
       setState(() => _groupsFocusIndex = index);
+      // 1.6.42: every move, wraps included — the pill never leaves
+      // the visible window.
+      _ensureGroupRowVisible(index);
       return KeyEventResult.handled;
     }
     if (key.isRightKey) {
@@ -1503,11 +1545,14 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       return KeyEventResult.handled;
     }
     if (key.isSelectKey) {
+      // 1.6.42: OK on the search button opens the guide search.
+      if (_groupsSearchFocused) {
+        _openSearch();
+        return KeyEventResult.handled;
+      }
       final row = rows[_groupsFocusIndex];
       if (row is _GroupServerHeaderRow) {
-        setState(() {
-          _expandedServerId = row.expanded ? '' : row.serverId;
-        });
+        _toggleServerExpanded(row);
       } else if (row is _GroupItemRow) {
         _selectGroup(row.group);
       }
@@ -1551,6 +1596,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
         setState(() {
           _focusZone = _CableBoxZone.groups;
           _groupsFocusIndex = _groupRowIndexForGroup(_selectedGroup);
+          _groupsSearchFocused = false;
         });
         _focusVersionNotifier.value++;
         _setGroupsOpen(true);
@@ -1675,6 +1721,40 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     }
   }
 
+  /// 1.6.42: the groups list follows focus, like the grid does — the
+  /// white pill never walks off-screen. Instant jumpTo, no
+  /// smooth-scroll (the pill must be visible on the same frame the
+  /// focus moves, not chasing it).
+  void _ensureGroupRowVisible(int index) {
+    if (!_groupsScrollController.hasClients) return;
+    final rowHeight = 64 * _hScale;
+    final offset = index * rowHeight;
+    final viewport = _groupsScrollController.position.viewportDimension;
+    final current = _groupsScrollController.offset;
+    if (offset < current) {
+      _groupsScrollController.jumpTo(offset);
+    } else if (offset + rowHeight > current + viewport) {
+      _groupsScrollController.jumpTo(offset + rowHeight - viewport);
+    }
+  }
+
+  /// Toggle a server's expanded state, then keep the focused row in
+  /// view (1.6.42: collapsing shrinks the list — clamp the focus index
+  /// into the new rows first, then scroll it into view post-frame,
+  /// once the list has laid out at its new length).
+  void _toggleServerExpanded(_GroupServerHeaderRow row) {
+    setState(() {
+      _expandedServerId = row.expanded ? '' : row.serverId;
+    });
+    final newRows = _groupRows;
+    if (_groupsFocusIndex >= newRows.length) {
+      setState(() => _groupsFocusIndex = newRows.length - 1);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _ensureGroupRowVisible(_groupsFocusIndex);
+    });
+  }
+
   void _ensureProgramVisible() {
     final target = _focusedTarget();
     if (target == null || target.program == null) return;
@@ -1759,11 +1839,32 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   Future<void> _openFullscreen() async {
     final channel = _miniPlayer.channel;
     if (channel == null) return;
-    await _miniPlayer.stopForFullscreen();
-    if (!mounted) return;
+    // 1.6.42 handoff: a rendering preview goes to fullscreen alive —
+    // same player, same session, no cold re-tune. A preview that never
+    // rendered (idle / tuning / failed / audio-only) falls back to
+    // today's cold path: stop, then open fresh.
+    final adopted = _miniPlayer.detachForFullscreen();
+    if (!mounted) {
+      // Detached under a race with disposal: nobody will take the
+      // player back — drop it rather than leaking it.
+      if (adopted != null) unawaited(adopted.player.dispose());
+      return;
+    }
+    if (adopted == null) {
+      // Cold path: release the preview before anything else opens —
+      // the test handler sees the same released state the fullscreen
+      // screen would (the stop used to sit after the handler branch,
+      // so the seam never ran it).
+      await _miniPlayer.stopForFullscreen();
+      if (!mounted) return;
+    }
     final handler = widget.debugFullscreenHandler;
     if (handler != null) {
-      await handler(channel);
+      // Test seam: the handler stands in for the fullscreen screen —
+      // it receives exactly what the real navigation would, then the
+      // player comes straight back, as if the screen had popped.
+      await handler(channel, adopted);
+      if (adopted != null) _miniPlayer.readoptPlayer(adopted.player, adopted.session);
       return;
     }
     await navigateToLiveTv(
@@ -1771,6 +1872,20 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       multiServer: context.read<MultiServerProvider>(),
       channel: channel,
       channels: _filteredChannels,
+      adoptedPlayer: adopted?.player,
+      adoptedSession: adopted?.session,
+      adoptedCatchUpStartEpoch: adopted == null ? null : _miniPlayer.catchUpStartEpoch,
+      onAdoptedPlayerReturned: adopted == null
+          ? null
+          : (player, session) {
+              if (session != null) {
+                _miniPlayer.readoptPlayer(player, session);
+              } else {
+                // No session came back (the screen never adopted it):
+                // drop the player rather than leaking it.
+                unawaited(player.dispose());
+              }
+            },
     );
   }
 
@@ -2093,24 +2208,40 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       builder: (context, _) {
         final status = _miniPlayer.status;
         final player = _miniPlayer.player;
-        // Black until tuned; transparent while playing so the native
-        // video plane shows through (see the build comment above).
-        final isPlaying = status == LiveTvMiniPlayerStatus.active && player != null;
-        return Container(
-          color: isPlaying ? Colors.transparent : Colors.black,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              if (isPlaying)
-                widget.debugVideoBuilder != null
-                    ? widget.debugVideoBuilder!(context, player)
-                    : Video(player: player, hasFirstFrame: _miniPlayer.hasFirstFrame),
-              if (status == LiveTvMiniPlayerStatus.tuning)
-                const Center(child: CircularProgressIndicator(color: _accent)),
-              if (status == LiveTvMiniPlayerStatus.failed) _buildPreviewFailedCard(),
-              if (status == LiveTvMiniPlayerStatus.stopped) _buildPreviewStoppedCard(),
-            ],
-          ),
+        // 1.6.42 (sizing gap 1): mount the video surface whenever a
+        // player exists — the rect is sent during tuning, so the 500 ms
+        // rect wait in tune() can succeed instead of timing out on a
+        // surface that only mounts after the tune. The container stays
+        // black until the first frame actually lands (never transparent
+        // on a frameless tune — that void is the gap), and carries the
+        // 1 px edge only while not yet playing. The inner builder
+        // listens to hasFirstFrame directly: the reveal does not notify
+        // the controller, so the outer builder alone would never
+        // repaint the cover away.
+        return ListenableBuilder(
+          listenable: _miniPlayer.hasFirstFrame,
+          builder: (context, _) {
+            final hasFrame = _miniPlayer.hasFirstFrame.value;
+            return Container(
+              decoration: BoxDecoration(
+                color: hasFrame ? Colors.transparent : Colors.black,
+                border: hasFrame ? null : Border.all(color: const Color(0xFF2A2E33)),
+              ),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (player != null)
+                    widget.debugVideoBuilder != null
+                        ? widget.debugVideoBuilder!(context, player)
+                        : Video(player: player, hasFirstFrame: _miniPlayer.hasFirstFrame),
+                  if (status == LiveTvMiniPlayerStatus.tuning)
+                    const Center(child: CircularProgressIndicator(color: _accent)),
+                  if (status == LiveTvMiniPlayerStatus.failed) _buildPreviewFailedCard(),
+                  if (status == LiveTvMiniPlayerStatus.stopped) _buildPreviewStoppedCard(),
+                ],
+              ),
+            );
+          },
         );
       },
     );
@@ -2384,7 +2515,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                               padding: EdgeInsets.only(left: 4 * _wScale, top: 12 * _hScale),
                               child: Text(
                                 DateFormat('h:mm a').format(_gridStart.add(Duration(minutes: _minutesPerSlot * i))),
-                                style: TextStyle(color: _headerText, fontSize: 14 * _hScale),
+                                style: TextStyle(color: _headerText, fontSize: 16 * _hScale),
                               ),
                             ),
                           ),
@@ -2974,7 +3105,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                       channel.displayName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: isFocused ? Colors.black : Colors.white, fontSize: 16 * _hScale),
+                      style: TextStyle(color: isFocused ? Colors.black : Colors.white, fontSize: 18 * _hScale),
                     ),
                   ),
                   if (isFavorite)
@@ -3198,7 +3329,13 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: isFocused ? Colors.black : Colors.white,
-                              fontSize: 15 * _hScale,
+                              fontSize: 20 * _hScale,
+                              // 1.6.42: the line height is pinned, not the
+                              // font's natural one — at 20/15 px the two
+                              // lines must fit the 64 px row's 44 px
+                              // content box in every font (the test font
+                              // runs taller than Roboto and overflowed).
+                              height: 1.15,
                               fontWeight: isCurrent ? FontWeight.w600 : FontWeight.w400,
                             ),
                           ),
@@ -3212,7 +3349,10 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: isFocused ? Colors.black54 : _mutedText,
-                          fontSize: 13 * _hScale,
+                          fontSize: 15 * _hScale,
+                          // 1.6.42: pinned line height, see the title
+                          // above — the two lines must fit the row.
+                          height: 1.15,
                         ),
                       ),
                   ],
@@ -3245,6 +3385,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              _buildGroupsSearchButton(),
               Padding(
                 padding: EdgeInsets.fromLTRB(16 * _wScale, 20 * _hScale, 16 * _wScale, 8 * _hScale),
                 child: Text(
@@ -3254,11 +3395,13 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
               ),
               Expanded(
                 child: ListView.builder(
+                  controller: _groupsScrollController,
                   itemExtent: 64 * _hScale,
                   itemCount: rows.length,
                   itemBuilder: (context, i) {
                     final row = rows[i];
-                    final isFocused = _focusZone == _CableBoxZone.groups && _groupsFocusIndex == i;
+                    final isFocused =
+                        _focusZone == _CableBoxZone.groups && !_groupsSearchFocused && _groupsFocusIndex == i;
                     if (row is _GroupServerHeaderRow) {
                       return _buildGroupHeaderRow(row, isFocused);
                     }
@@ -3274,11 +3417,48 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     );
   }
 
+  /// 1.6.42: "Search channels" at the very top of the groups column,
+  /// above the Groups heading — a fixed button, not a scrolling row,
+  /// styled like the group rows (white pill when focused). D-pad: Up
+  /// from row 0 focuses it, Up from it wraps to the last row, Down
+  /// from it returns to row 0, OK opens the guide search.
+  Widget _buildGroupsSearchButton() {
+    final isFocused = _focusZone == _CableBoxZone.groups && _groupsSearchFocused;
+    return InkWell(
+      onTap: _openSearch,
+      child: Container(
+        height: 64 * _hScale,
+        color: isFocused ? Colors.white : Colors.transparent,
+        padding: EdgeInsets.symmetric(horizontal: 16 * _wScale),
+        child: Row(
+          children: [
+            AppIcon(
+              Symbols.search_rounded,
+              size: 18,
+              color: isFocused ? Colors.black : Colors.white,
+            ),
+            SizedBox(width: 10 * _wScale),
+            Expanded(
+              child: Text(
+                t.liveTv.cableBox.searchChannels,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: isFocused ? Colors.black : Colors.white,
+                  fontSize: 16 * _hScale,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildGroupHeaderRow(_GroupServerHeaderRow row, bool isFocused) {
     return InkWell(
-      onTap: () => setState(() {
-        _expandedServerId = row.expanded ? '' : row.serverId;
-      }),
+      onTap: () => _toggleServerExpanded(row),
       child: Container(
         color: isFocused ? Colors.white : Colors.transparent,
         padding: EdgeInsets.symmetric(horizontal: 16 * _wScale),

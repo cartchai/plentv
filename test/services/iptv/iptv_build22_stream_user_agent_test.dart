@@ -305,7 +305,7 @@ final class _MiniPlayerHarness {
                   channels: channels,
                   debugPlayerFactory: _playerFactory,
                   debugVideoBuilder: (context, player) => const SizedBox(key: Key('mini-player-video-surface')),
-                  debugFullscreenHandler: (channel) async {},
+                  debugFullscreenHandler: (channel, adopted) async {},
                 ),
               ),
             ),

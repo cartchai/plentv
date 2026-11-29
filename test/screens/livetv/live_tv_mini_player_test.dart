@@ -17,6 +17,7 @@ import 'package:plezy/mpv/player/player_state.dart';
 import 'package:plezy/mpv/player/player_streams.dart';
 import 'package:plezy/providers/multi_server_provider.dart';
 import 'package:plezy/screens/livetv/tabs/guide_tab.dart';
+import 'package:plezy/services/decoder_failure_memo.dart';
 import 'package:plezy/services/iptv/iptv_refusal_log.dart';
 import 'package:plezy/services/iptv/xtream_api.dart';
 import 'package:plezy/services/iptv/iptv_catalog_cache.dart';
@@ -116,7 +117,8 @@ final class _FakePlayer implements Player {
       audioDevice: const Stream<mpv_models.AudioDevice>.empty(),
       audioDevices: const Stream<List<mpv_models.AudioDevice>>.empty(),
       bufferRanges: const Stream<List<mpv_models.BufferRange>>.empty(),
-      playbackRestart: const Stream<void>.empty(),
+      playbackRestart: _playbackRestart.stream,
+      voFormatRejected: _voFormatRejected.stream,
       fileLoadFailed: _fileLoadFailed.stream,
       backendSwitched: const Stream<void>.empty(),
     );
@@ -126,6 +128,19 @@ final class _FakePlayer implements Player {
   final _buffering = StreamController<bool>.broadcast();
   final _error = StreamController<mpv_models.PlayerError>.broadcast();
   final _fileLoadFailed = StreamController<void>.broadcast();
+
+  /// 1.6.42: the controller listens to both — a vo-format rejection
+  /// followed by a restart is the dead-tune signature (issue #14).
+  final _playbackRestart = StreamController<void>.broadcast();
+  final _voFormatRejected = StreamController<void>.broadcast();
+
+  /// Feed the controller a vo-format rejection, as the real player
+  /// does when the hardware plane refuses the channel's format.
+  void emitVoFormatRejected() => _voFormatRejected.add(null);
+
+  /// Feed the controller a playback restart, as the real player does
+  /// when mpv switches the video output after a rejection.
+  void emitPlaybackRestart() => _playbackRestart.add(null);
 
   @override
   late final PlayerStreams streams;
@@ -141,6 +156,9 @@ final class _FakePlayer implements Player {
   final List<String> openedUris = [];
   final List<String> setProperties = [];
   final List<double> volumes = [];
+  /// 1.6.42: the `startOnGlVo` value of each open, in order — the
+  /// memo-aware tune passes true for a memo'd channel.
+  final List<bool> openStartOnGlVo = [];
   var openCount = 0;
   var playCount = 0;
   var pauseCount = 0;
@@ -160,6 +178,7 @@ final class _FakePlayer implements Player {
     bool startOnGlVo = false,
   }) async {
     openCount++;
+    openStartOnGlVo.add(startOnGlVo);
     openedUris.add(media.uri);
     if (play) {
       isPlaying = true;
@@ -213,6 +232,8 @@ final class _FakePlayer implements Player {
     await _buffering.close();
     await _error.close();
     await _fileLoadFailed.close();
+    await _playbackRestart.close();
+    await _voFormatRejected.close();
   }
 
   @override
@@ -270,7 +291,7 @@ final class _MiniPlayerHarness {
                   channels: channels,
                   debugPlayerFactory: _playerFactory,
                   debugVideoBuilder: (context, player) => const SizedBox(key: Key('mini-player-video-surface')),
-                  debugFullscreenHandler: (channel) async => fullscreenRequests.add(channel),
+                  debugFullscreenHandler: (channel, adopted) async => fullscreenRequests.add(channel),
                 ),
               ),
             ),
@@ -558,5 +579,68 @@ void main() {
     expect(find.byKey(const Key('live-tv-mini-player')), findsOneWidget);
     expect(harness.players.single.openCount, 1);
     expect(harness.players.single.openedUris.single, contains('timeshift'));
+  });
+
+  testWidgets('1.6.42 a memo\'d channel tunes on the GL vo (issue #14 precondition)', (tester) async {
+    final harness = _MiniPlayerHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.api.completeEmpty('100');
+    harness.api.completeEmpty('101');
+    await harness.settle(tester);
+
+    // Two recorded rejections memo the channel (the threshold) — seed
+    // inside a real-async window, since the memo persists through
+    // SharedPreferences.
+    final key = harness.channels.firstWhere((c) => c.displayName == 'Trex News').key;
+    await tester.runAsync(() async {
+      final memo = await DecoderFailureMemo.getInstance();
+      await memo.recordRejection(key);
+      await memo.recordRejection(key);
+      expect(memo.shouldStartOnGlVo(key), isTrue);
+    });
+    addTearDown(DecoderFailureMemo.debugResetForTesting);
+
+    await harness.tapChannel(tester, 'Trex News');
+    await harness.settle(tester);
+
+    // The preview starts memo'd channels on the GL vo, like
+    // fullscreen does — the hardware plane never sees the format it
+    // rejected.
+    expect(harness.players, hasLength(1));
+    expect(harness.players.single.openStartOnGlVo, [true]);
+  });
+
+  testWidgets('1.6.42 a vo-format rejection + restart fails the tune visibly at the deadline (issue #14)', (tester) async {
+    final harness = _MiniPlayerHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.api.completeEmpty('100');
+    harness.api.completeEmpty('101');
+    await harness.settle(tester);
+
+    await harness.tapChannel(tester, 'Trex News');
+    expect(harness.players, hasLength(1));
+
+    // The hardware plane rejects the format, mpv switches vo and
+    // restarts playback — the restart must NOT count as a rendered
+    // frame, or the tune sits black with audio forever.
+    final player = harness.players.single;
+    player.emitVoFormatRejected();
+    await tester.pump();
+    player.emitPlaybackRestart();
+    await tester.pump();
+
+    // The tune is still live while the 10 s deadline runs.
+    expect(find.text(t.liveTv.failedToStartChannel), findsNothing);
+
+    // Past the deadline the tune fails visibly — a failed card with
+    // a Retry, not a black plane with audio.
+    await tester.pump(const Duration(seconds: 11));
+    expect(find.text(t.liveTv.failedToStartChannel), findsOneWidget);
   });
 }

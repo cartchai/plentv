@@ -141,6 +141,17 @@ class PlaybackOpenOutcome {
     _release();
   }
 
+  /// 1.6.42 same-player handoff: the adopted player already rendered
+  /// its frame before this attempt armed, so the load-start delimitation
+  /// can never complete — settle the first-frame future now so
+  /// first-frame waiters proceed instead of parking on a load that
+  /// started before arming. Idempotent like [abort].
+  void markAlreadyRendered() {
+    if (isSettled) return;
+    _settlePending(true);
+    _release();
+  }
+
   bool get _mpvSignalsActive => _source == _OpenSignalSource.mpv || _backendSwitched.isCompleted;
 
   void _onFileStarted() {

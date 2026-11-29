@@ -761,6 +761,12 @@ abstract class PlayerBase with PlayerStreamControllersMixin implements Player {
         if (memoKey != null) {
           unawaited(DecoderFailureMemo.instanceOrNull?.recordRejection(memoKey));
         }
+        // 1.6.42: surface the rejection itself, so a caller can tell a
+        // vo-switch restart (no frame ever follows it on live) from a
+        // rendered frame — the restart below latches hasRenderedFrame
+        // unconditionally, which the mini-player must not trust after
+        // this event.
+        voFormatRejectedController.add(null);
         // 1.2.22 §63.3: the black-frame window is 3 s from the
         // rejection — re-arm it even if the file-start timer already
         // fired, so a late rejection still names itself.

@@ -34,6 +34,7 @@ mixin PlayerStreamControllersMixin {
   final backendSwitchedController = StreamController<void>.broadcast();
   final trackTransitionController = StreamController<String>.broadcast();
   final decoderFallbackNoteController = StreamController<String>.broadcast();
+  final voFormatRejectedController = StreamController<void>.broadcast();
 
   PlayerStreams createStreams() {
     return PlayerStreams(
@@ -67,6 +68,7 @@ mixin PlayerStreamControllersMixin {
       hdrOutputChanged: hdrOutputChangedController.stream,
       trackTransition: trackTransitionController.stream,
       decoderFallbackNote: decoderFallbackNoteController.stream,
+      voFormatRejected: voFormatRejectedController.stream,
     );
   }
 
@@ -101,5 +103,6 @@ mixin PlayerStreamControllersMixin {
     await hdrOutputChangedController.close();
     await trackTransitionController.close();
     await decoderFallbackNoteController.close();
+    await voFormatRejectedController.close();
   }
 }

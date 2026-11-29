@@ -1,5 +1,7 @@
+import '../../media/live_tv_support.dart';
 import '../../models/livetv_capture_buffer.dart';
 import '../../models/livetv_channel.dart';
+import '../../mpv/player/player.dart';
 
 /// Launch parameters for a live TV session — pure UX data. A
 /// [VideoPlayerScreen] plays live TV iff it was constructed with one of
@@ -68,6 +70,25 @@ class LiveTvSessionArgs {
   /// tunes and when the guide had no title.
   final String? catchUpProgrammeTitle;
 
+  /// 1.6.42 same-player handoff: the guide preview's already-playing
+  /// [Player] and its [LiveTvPlaybackSession], carried into fullscreen
+  /// instead of tearing them down and re-tuning from cold. Null on every
+  /// other launch — the screen then builds its own player and tunes
+  /// normally. The screen hands the player back (via
+  /// [VideoPlayerScreen.onAdoptedPlayerReturned]) on exit instead of
+  /// disposing it, so the preview is playing again on return.
+  final Player? adoptedPlayer;
+
+  /// The session the adopted player is tuned to. Adopted into the
+  /// screen's live state; null unless [adoptedPlayer] is set.
+  final LiveTvPlaybackSession? adoptedSession;
+
+  /// The catch-up epoch the adopted tune is replaying from, when the
+  /// preview was tuned to a past programme. Carried so the screen's
+  /// failure policy treats the adopted tune as catch-up, like a fresh
+  /// catch-up tune. Null on live-edge adopts.
+  final int? adoptedCatchUpStartEpoch;
+
   const LiveTvSessionArgs({
     required this.channel,
     this.channels,
@@ -75,5 +96,8 @@ class LiveTvSessionArgs {
     this.startPosition = LiveTvStartPosition.ask,
     this.catchUpStartEpoch,
     this.catchUpProgrammeTitle,
+    this.adoptedPlayer,
+    this.adoptedSession,
+    this.adoptedCatchUpStartEpoch,
   });
 }

@@ -37,6 +37,49 @@ extension _VideoPlayerPlaybackStartMethods on VideoPlayerScreenState {
         await _setLiveStreamOptions(currentPlayer);
         if (!attempt.isCurrent) return;
 
+        // 1.6.42 handoff: the guide preview's player is already playing
+        // this channel — adopt its session instead of starting a new one
+        // and re-tuning from cold. No new panel session, no new stream
+        // URL, no Watch-from-Start prompt, no display negotiation: the
+        // picture is already up. The frame rendered before this attempt
+        // armed, so the load-start delimitation can never complete —
+        // settle it now, then mark the frame ready explicitly (a tune
+        // paused at handoff renders no position ticks, so no event
+        // would latch it). Falls through to the cold path below when
+        // the launch carried no adopted player.
+        final adoptedPlayer = widget.live!.adoptedPlayer;
+        final adoptedSession = widget.live!.adoptedSession;
+        if (adoptedPlayer != null && adoptedPlayer == currentPlayer && adoptedSession != null) {
+          _live.adoptSession(adoptedSession);
+          _isCurrentTuneCatchUp = widget.live!.adoptedCatchUpStartEpoch != null;
+          // The memo key follows the tune: the mini-player cleared it on
+          // detach, so a decoder fallback during fullscreen still records
+          // against this channel.
+          DecoderFailureMemo.currentChannelKey = widget.live!.channel.key;
+          attempt.outcome.markAlreadyRendered();
+          final settingsService = await SettingsService.getInstance();
+          if (!mounted || !attempt.isCurrent) return;
+          await _markFirstFrameReady(currentPlayer, settingsService);
+          if (!mounted || !attempt.isCurrent) return;
+          await _initVideoFilterAndPip();
+          if (!mounted || !attempt.isCurrent) return;
+          if (mounted) {
+            // Live TV never commits a PlaybackSession, so the
+            // session-derived versions/mediaInfo getters already read
+            // empty here.
+            _setPlayerState(() {
+              _isPlayerInitialized = true;
+            });
+            _trackManager?.mediaInfo = null;
+          }
+          committed = attempt.isCurrent;
+          // The launch committed: the neighbours of the tuned channel can
+          // pre-tune in the background while it plays, so the first zap
+          // is already warm.
+          if (committed) _refreshLivePretune();
+          return;
+        }
+
         // Start the session inside the player for both backends (loading
         // spinner covers Plex's tune / Jellyfin's stream negotiation).
         final channel = widget.live!.channel;

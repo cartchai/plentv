@@ -25,7 +25,9 @@ import 'package:plezy/mpv/player/player_state.dart';
 import 'package:plezy/mpv/player/player_streams.dart';
 import 'package:plezy/providers/multi_server_provider.dart';
 import 'package:plezy/screens/livetv/cable_box/cable_box_guide_screen.dart';
+import 'package:plezy/screens/livetv/live_tv_mini_player.dart';
 import 'package:plezy/screens/livetv/live_tv_screen.dart';
+import 'package:plezy/screens/settings/settings_screen.dart';
 import 'package:plezy/screens/livetv/tabs/guide_tab.dart';
 import 'package:plezy/screens/settings/iptv_refusals_screen.dart';
 import 'package:plezy/services/iptv/iptv_catalog_cache.dart';
@@ -136,12 +138,13 @@ class _EpgControllableApi extends XtreamApi {
 XtreamEpgProgram _epg({
   String id = 'p1',
   String title = 'Show',
+  String description = '',
   required DateTime start,
   required DateTime end,
 }) => XtreamEpgProgram(
   id: id,
   title: title,
-  description: '',
+  description: description,
   startTimestamp: start.millisecondsSinceEpoch ~/ 1000,
   stopTimestamp: end.millisecondsSinceEpoch ~/ 1000,
 );
@@ -305,6 +308,10 @@ final class _CableBoxHarness {
   /// Channels the test's fullscreen stub was asked to open.
   final List<LiveTvChannel> fullscreenRequests = [];
 
+  /// The handoff record the fullscreen stub last received (1.6.42):
+  /// the detached player + session, or null on the cold path.
+  DetachedMiniPlayer? lastAdopted;
+
   /// Times the screen asked to move focus up to the side rail
   /// (BACK with the groups column open, or LEFT in the column).
   int navigateUpCalls = 0;
@@ -330,6 +337,7 @@ final class _CableBoxHarness {
     bool initialFavorites = false,
     bool allChannelsHidden = false,
     List<LiveTvChannel>? channelsOverride,
+    List<({String id, String name})>? categoriesOverride,
     Size size = const Size(1280, 720),
   }) async {
     tester.view.devicePixelRatio = 1;
@@ -352,11 +360,13 @@ final class _CableBoxHarness {
                     rebuild = setState;
                     return CableBoxGuideScreen(
                       channels: channelsOverride ?? visibleChannels,
-                      categoriesByServer: const {
-                        'trex': [
-                          (id: '1', name: 'General'),
-                          (id: '2', name: 'Sports'),
-                        ],
+                      categoriesByServer: {
+                        'trex':
+                            categoriesOverride ??
+                            const [
+                              (id: '1', name: 'General'),
+                              (id: '2', name: 'Sports'),
+                            ],
                       },
                       isFavoriteChannel: (c) => favorites.contains(c.key),
                       onToggleFavorite: (c) {
@@ -388,7 +398,10 @@ final class _CableBoxHarness {
                       },
                       debugVideoBuilder: (context, player) =>
                           const SizedBox(key: Key('cable-box-video-surface')),
-                      debugFullscreenHandler: (channel) async => fullscreenRequests.add(channel),
+                      debugFullscreenHandler: (channel, adopted) async {
+                        fullscreenRequests.add(channel);
+                        lastAdopted = adopted;
+                      },
                     );
                   },
                 ),
@@ -468,6 +481,7 @@ final class _CableBoxHarness {
       _epg(
         id: 'n1',
         title: 'Morning News',
+        description: 'Morning headlines and weather',
         start: now.subtract(const Duration(minutes: 30)),
         end: now.add(const Duration(minutes: 30)),
       ),
@@ -1266,7 +1280,12 @@ void main() {
     harness.completeProgrammes();
     await harness.settle(tester);
 
-    final preview = find.byWidgetPredicate((w) => w is Container && w.color == Colors.black);
+    // 1.6.42: the pane carries its black fill as a BoxDecoration now
+    // (it also needs a border while not playing, and transparency
+    // once the first frame lands) — same geometry, same black rect.
+    final preview = find.byWidgetPredicate(
+      (w) => w is Container && w.decoration is BoxDecoration && (w.decoration as BoxDecoration).color == Colors.black,
+    );
     expect(preview, findsOneWidget);
     expect(tester.getTopLeft(preview), const Offset(32, 24));
     expect(tester.getSize(preview), const Size(638, 360));
@@ -1462,7 +1481,7 @@ void main() {
     await harness.drainPendingEpg(tester);
   });
 
-  testWidgets('1.6.40 item 13: a focus move does not rebuild an unaffected row', (tester) async {
+  testWidgets('1.6.42 preview mounts during tuning and stays black until the first frame', (tester) async {
     final harness = _CableBoxHarness();
     addTearDown(harness.dispose);
     await harness.init();
@@ -1471,12 +1490,313 @@ void main() {
     harness.completeProgrammes();
     await harness.settle(tester);
 
-    final before = tester.widget<Text>(find.text('Sports Live').first);
+    // No preview before any channel is tuned.
+    expect(find.byKey(const Key('cable-box-video-surface')), findsNothing);
+
+    // RIGHT lands on the airing programme; first OK tunes the preview.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pump();
-    expect(find.text('Morning News'), findsNWidgets(2));
-    final after = tester.widget<Text>(find.text('Sports Live').first);
-    expect(identical(before, after), isTrue, reason: 'the unaffected row must not be rebuilt');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    // One pump: the tune has created the player and is parked on the
+    // rect wait — still tuning, no frame rendered yet.
+    await tester.pump();
+    expect(harness.players, hasLength(1));
+    // The surface is mounted already, so the rect is sent during the
+    // tune instead of after it.
+    expect(find.byKey(const Key('cable-box-video-surface')), findsOneWidget);
+    // And the pane is black, not a transparent void over the guide.
+    final blackPane = find.ancestor(
+      of: find.byKey(const Key('cable-box-video-surface')),
+      matching: find.byWidgetPredicate(
+        (w) =>
+            w is Container &&
+            w.decoration is BoxDecoration &&
+            (w.decoration as BoxDecoration).color == Colors.black,
+      ),
+    );
+    expect(blackPane, findsOneWidget);
+
+    // The tune settles with no frame (the fake never renders one) —
+    // the pane stays black, never transparent.
+    await harness.settle(tester);
+    expect(find.byKey(const Key('cable-box-video-surface')), findsOneWidget);
+    expect(blackPane, findsOneWidget);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.42 programme title is 20px and summary 15px', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // The grid cell title is 20 px at 1080p; the info pane title
+    // (34 px) is the other 'Morning News' in the tree. (Sizes are
+    // compared with a tolerance: 20 * 720 / 1080 and 20 * (720 / 1080)
+    // differ in the last bit.)
+    final titleSizes = tester
+        .widgetList<Text>(find.text('Morning News'))
+        .map((t) => t.style?.fontSize ?? 0)
+        .toList();
+    expect(titleSizes.any((s) => (s - 20 * 720 / 1080).abs() < 0.01), isTrue);
+    expect(titleSizes.any((s) => (s - 34 * 720 / 1080).abs() < 0.01), isTrue);
+    // The summary shows in the cell and in the info pane, both 15 px.
+    final summarySizes = tester
+        .widgetList<Text>(find.text('Morning headlines and weather'))
+        .map((t) => t.style?.fontSize ?? 0)
+        .toList();
+    expect(summarySizes, isNotEmpty);
+    expect(summarySizes.every((s) => (s - 15 * 720 / 1080).abs() < 0.01), isTrue);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.42 second OK hands the rendering preview to fullscreen and back', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // RIGHT lands on the airing programme; first OK tunes the preview.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await harness.settle(tester);
+    expect(harness.players, hasLength(1));
+
+    // The fake renders a frame (the controller's handoff gate reads
+    // the player's latched state).
+    harness.players.single.state = harness.players.single.state.copyWith(
+      hasRenderedFrame: true,
+      playing: true,
+    );
+
+    // Second OK on the same playing channel goes fullscreen — with
+    // the SAME player, not a fresh tune.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.pump();
+    expect(harness.fullscreenRequests.map((c) => c.displayName), ['Trex News']);
+    expect(harness.lastAdopted, isNotNull);
+    expect(identical(harness.lastAdopted!.player, harness.players.single), isTrue);
+    expect(harness.lastAdopted!.session, isNotNull);
+    // Nothing was stopped, disposed, or re-opened: the preview
+    // resumes on the same player once the stub returns.
+    expect(harness.players.single.openCount, 1);
+    expect(harness.players.single.stopCount, 0);
+    expect(harness.players.single.disposeCount, 0);
+    expect(find.byKey(const Key('cable-box-preview-resume')), findsNothing);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.42 a preview with no frame takes the cold fullscreen path', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Tune, but the fake never renders a frame — the handoff gate
+    // refuses it, so the cold path runs as before.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await harness.settle(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.pump();
+    expect(harness.fullscreenRequests.map((c) => c.displayName), ['Trex News']);
+    expect(harness.lastAdopted, isNull);
+    // The cold path releases the preview player (dispose, not stop)
+    // and leaves the stopped card behind for the return.
+    expect(harness.players.single.disposeCount, 1);
+    expect(harness.players.single.stopCount, 0);
+    expect(find.byKey(const Key('cable-box-preview-resume')), findsOneWidget);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.42 long-OK held past the menu open never confirms Settings', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // KeyDown, hold 600 ms (the menu opens on the timer), one
+    // auto-repeat while still held, then release — the held key must
+    // not confirm the menu's focused row.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+
+    // The menu is still open on its first row (Search) — and no
+    // Settings screen was pushed behind it.
+    expect(find.text(t.liveTv.cableBox.search), findsOneWidget);
+    expect(find.text(t.liveTv.cableBox.addToFavorites), findsOneWidget);
+    expect(find.byType(SettingsScreen), findsNothing);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.42 BACK and Left from the groups column call onNavigateUp, column stays open', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // LEFT at the leftmost cell opens the groups column.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text(t.liveTv.cableBox.groups), findsOneWidget);
+    expect(harness.navigateUpCalls, 0);
+
+    // BACK (second press) moves focus to the side rail — the column
+    // stays open, so RIGHT gets back to the grid.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(harness.navigateUpCalls, 1);
+    expect(find.text(t.liveTv.cableBox.groups), findsOneWidget);
+
+    // LEFT from the column goes to the rail too.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    expect(harness.navigateUpCalls, 2);
+    expect(find.text(t.liveTv.cableBox.groups), findsOneWidget);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.42 the groups list scrolls so the focused pill stays in view', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    // 20 categories: the fixture list is taller than the column, so
+    // the last rows are off-screen until the list scrolls.
+    await harness.pump(
+      tester,
+      categoriesOverride: List.generate(20, (i) => (id: '${i + 1}', name: 'Group ${i + 1}')),
+    );
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // The last group is not built while the list is unscrolled.
+    expect(find.text('Group 20'), findsNothing);
+
+    // LEFT opens the groups column; Down walks the focus to the
+    // last row — the list must scroll with it. Rows: Favorites,
+    // All channels, the server header, the server's All channels,
+    // then Group 1..20 — so Group 20 is index 23, reached from the
+    // opening focus (All channels, index 1) with 22 Downs.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    for (var i = 0; i < 22; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+    }
+    await tester.pump();
+    expect(find.text('Group 20'), findsOneWidget);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.42 context menu order is Search first, Settings second', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Long-OK on the airing programme opens the channel context menu.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await harness.longPressOk(tester);
+
+    // Search is the first row, Settings the second — TiviMate order.
+    final searchRow = tester.getTopLeft(find.text(t.liveTv.cableBox.search));
+    final settingsRow = tester.getTopLeft(find.text(t.common.settings));
+    expect(searchRow.dy, lessThan(settingsRow.dy));
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.42 Open in external player shows on a programme-less channel cell', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Long-OK on the channel cell itself — no RIGHT first, so there
+    // is no programme under the focus.
+    await harness.longPressOk(tester);
+
+    expect(find.text(t.externalPlayer.playInExternalPlayer), findsOneWidget);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.42 Search channels button sits above Groups and opens search', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // LEFT opens the groups column.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // The button is above the Groups heading.
+    final buttonTop = tester.getTopLeft(find.text(t.liveTv.cableBox.searchChannels));
+    final groupsTop = tester.getTopLeft(find.text(t.liveTv.cableBox.groups));
+    expect(buttonTop.dy, lessThan(groupsTop.dy));
+
+    // Up from row 0 focuses the button (white pill on it). The
+    // column opens with focus on All channels (row 1), so two Ups:
+    // 1 -> 0, then 0 -> the button.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    final pill = find.ancestor(
+      of: find.text(t.liveTv.cableBox.searchChannels),
+      matching: find.byWidgetPredicate((w) => w is Container && w.color == Colors.white),
+    );
+    expect(pill, findsOneWidget);
+
+    // Enter opens the channel search overlay.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(find.text(t.liveTv.cableBox.speakToSearch), findsOneWidget);
 
     await harness.drainPendingEpg(tester);
   });

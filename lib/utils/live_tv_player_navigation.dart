@@ -1,6 +1,8 @@
 import 'dart:async';
 import '../media/ids.dart';
+import '../media/live_tv_support.dart';
 import '../media/media_backend.dart';
+import '../mpv/player/player.dart';
 
 import 'package:flutter/material.dart';
 import '../i18n/strings.g.dart';
@@ -29,6 +31,9 @@ import '../services/playback_launch_observer.dart';
 /// live edge (guide "No information" placeholders on catch-up channels).
 /// [catchUpProgrammeTitle] names that programme for the full player's
 /// missing-recording card (1.2.19 L-47 — the mini-player already carries it).
+/// [adoptedPlayer] + [adoptedSession] carry a preview's already-playing
+/// player into fullscreen (1.6.42 handoff); [onAdoptedPlayerReturned] hands
+/// it back to the caller on exit instead of disposing it.
 Future<void> navigateToLiveTv(
   BuildContext context, {
   required MultiServerProvider multiServer,
@@ -39,6 +44,10 @@ Future<void> navigateToLiveTv(
   LiveTvStartPosition startPosition = LiveTvStartPosition.ask,
   int? catchUpStartEpoch,
   String? catchUpProgrammeTitle,
+  Player? adoptedPlayer,
+  LiveTvPlaybackSession? adoptedSession,
+  int? adoptedCatchUpStartEpoch,
+  void Function(Player player, LiveTvPlaybackSession? session)? onAdoptedPlayerReturned,
 }) async {
   if (!(isLaunchCurrent?.call() ?? true) || !(launchObserver?.isCurrent ?? true)) return;
   final serverInfo = liveTvServerInfoForChannel(multiServer, channel);
@@ -83,9 +92,13 @@ Future<void> navigateToLiveTv(
         startPosition: startPosition,
         catchUpStartEpoch: catchUpStartEpoch,
         catchUpProgrammeTitle: catchUpProgrammeTitle,
+        adoptedPlayer: adoptedPlayer,
+        adoptedSession: adoptedSession,
+        adoptedCatchUpStartEpoch: adoptedCatchUpStartEpoch,
       ),
       launchObserver: launchObserver,
       isLaunchCurrent: isLaunchCurrent,
+      onAdoptedPlayerReturned: onAdoptedPlayerReturned,
     ),
   );
 

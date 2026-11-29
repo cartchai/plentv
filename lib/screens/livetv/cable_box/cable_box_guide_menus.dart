@@ -103,6 +103,13 @@ KeyEventResult cableBoxOverlayKeyEvent(
   VoidCallback onClose,
   KeyEventResult Function(KeyEvent event) onKey,
 ) {
+  // 1.6.42: a long-press's held Select must never reach the menu that
+  // just opened under it. The long-press controller arms this
+  // suppressor when the menu opens; without the fence the held key's
+  // auto-repeats confirm the menu's focused row (Settings) before the
+  // user ever sees the menu. Checked before the overlay's own keys —
+  // the suppressor only matches Select, so BACK and the arrows pass.
+  if (SelectKeyUpSuppressor.consumeIfSuppressed(event)) return KeyEventResult.handled;
   final back = handleBackKeyAction(event, onClose);
   if (back != KeyEventResult.ignored) return back;
   final own = onKey(event);
@@ -184,7 +191,7 @@ class _CableBoxProgramDropdownState extends State<CableBoxProgramDropdown> {
         setState(() => _focusedIndex = (_focusedIndex + 1) % _rowCount);
         return KeyEventResult.handled;
       }
-      if (key.isSelectKey) {
+      if (key.isSelectKey && event is KeyDownEvent) {
         if (widget.dvrApplies && _focusedIndex == 0) {
           unawaited(widget.onRecord());
         } else {
@@ -392,7 +399,7 @@ class _CableBoxProgramDetailState extends State<CableBoxProgramDetail> {
         // reach the grid behind.
         return KeyEventResult.handled;
       }
-      if (key.isSelectKey) {
+      if (key.isSelectKey && event is KeyDownEvent) {
         switch (actions[_focusedIndex.clamp(0, actions.length - 1)]) {
           case _DetailAction.watch:
             widget.onWatch();
@@ -739,19 +746,22 @@ class _CableBoxContextMenuState extends State<CableBoxContextMenu> {
       return entries;
     }
 
+    // 1.6.42 (TiviMate §A9.1 order): Search first, Settings second —
+    // the long-OK menu used to open with focus on row 0 = Settings, so
+    // a held OK key confirmed Settings before the menu was ever seen.
+    // Search and Settings are top-level actions, ahead of the
+    // programme / channel / group sections.
+    entries.add(
+      _MenuRow(
+        label: t.liveTv.cableBox.search,
+        icon: Symbols.search_rounded,
+        onActivate: widget.onSearch,
+      ),
+    );
     entries.add(_MenuRow(label: t.common.settings, icon: Symbols.settings_rounded, onActivate: widget.onOpenSettings));
 
     if (target.program != null) {
       entries.add(_MenuHeader(t.liveTv.cableBox.programSection));
-      if (widget.canOpenExternalPlayer) {
-        entries.add(
-          _MenuRow(
-            label: t.externalPlayer.playInExternalPlayer,
-            icon: Symbols.open_in_new_rounded,
-            onActivate: () => widget.onOpenExternalPlayer(channel),
-          ),
-        );
-      }
       if (widget.dvrApplies) {
         entries.add(
           _MenuRow(
@@ -772,6 +782,19 @@ class _CableBoxContextMenuState extends State<CableBoxContextMenu> {
     }
 
     entries.add(_MenuHeader(t.liveTv.cableBox.channelSection));
+    // 1.6.42 (item-8 gap): the external-player row used to live under
+    // the programme gate above, so a programme-less channel cell showed
+    // no way to open it. It is a channel action, not a programme one —
+    // it belongs here, gated only on the IPTV capability.
+    if (widget.canOpenExternalPlayer) {
+      entries.add(
+        _MenuRow(
+          label: t.externalPlayer.playInExternalPlayer,
+          icon: Symbols.open_in_new_rounded,
+          onActivate: () => widget.onOpenExternalPlayer(channel),
+        ),
+      );
+    }
     if (widget.onToggleFavorite != null) {
       entries.add(
         _MenuRow(
@@ -810,13 +833,6 @@ class _CableBoxContextMenuState extends State<CableBoxContextMenu> {
         label: t.liveTv.cableBox.channelOptions,
         icon: Symbols.settings_rounded,
         onActivate: () => widget.onChannelOptionsPage(true),
-      ),
-    );
-    entries.add(
-      _MenuRow(
-        label: t.liveTv.cableBox.search,
-        icon: Symbols.search_rounded,
-        onActivate: widget.onSearch,
       ),
     );
 
@@ -859,7 +875,7 @@ class _CableBoxContextMenuState extends State<CableBoxContextMenu> {
         setState(() => _focusedIndex = (focused + 1) % rows.length);
         return KeyEventResult.handled;
       }
-      if (key.isSelectKey) {
+      if (key.isSelectKey && event is KeyDownEvent) {
         rows[focused].onActivate();
         return KeyEventResult.handled;
       }
@@ -1012,7 +1028,7 @@ class _CableBoxGuideOptionsState extends State<CableBoxGuideOptions> {
         setState(() => _focusedIndex = (focused + 1) % rows.length);
         return KeyEventResult.handled;
       }
-      if (event.logicalKey.isSelectKey) {
+      if (event.logicalKey.isSelectKey && event is KeyDownEvent) {
         rows[focused].onActivate();
         return KeyEventResult.handled;
       }
@@ -1310,7 +1326,7 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
         }
         return KeyEventResult.handled;
       }
-      if (key.isSelectKey) {
+      if (key.isSelectKey && event is KeyDownEvent) {
         _activateFocused();
         return KeyEventResult.handled;
       }

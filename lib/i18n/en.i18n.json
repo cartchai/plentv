@@ -1695,6 +1695,9 @@
     "changelog2343": [
       "New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you"
     ],
+    "changelog2361": [
+      "New: the beta cable-box guide is more polished — the preview window shows the picture now instead of sitting black with sound only, and going fullscreen from the guide cuts straight to the picture without the black loading screen, coming back to a playing preview. The programme text is bigger, closer to a regular TV guide. The long-press menu no longer jumps to Settings by mistake, and going back or left from the channel groups takes you to the main side menu like it should — the groups list also scrolls to follow you now, and there is a Search channels button at the top of the groups panel. Nothing else changes, and the beta is still off unless you turn it on."
+    ],
     "changelog2360": [
       "New: Search moved to the top of the TV sidebar, above Home — it is the first thing on the rail now, so it is one press up from Home. Home is still the screen the app opens on, and everything else in the sidebar stays exactly where it was."
     ],
@@ -2563,6 +2566,7 @@
       "allChannelsHidden": "All channels are hidden — turn some on in Settings → IPTV → Categories",
       "noFavoriteChannels": "No favourite channels yet — long-press a channel and choose Add to Favorites",
       "search": "Search",
+      "searchChannels": "Search channels",
       "searchHistory": "Search history",
       "speakToSearch": "Speak to search",
       "noHistory": "No history",

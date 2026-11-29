@@ -527,6 +527,13 @@ class VideoPlayerScreen extends StatefulWidget {
   /// state (see [LiveTvSessionArgs]).
   final LiveTvSessionArgs? live;
 
+  /// 1.6.42 same-player handoff: when the launch adopted a preview's
+  /// already-playing player, this is called on exit with that player
+  /// (and its session) so the caller can take it back alive — instead
+  /// of the screen disposing it. Null on every other launch.
+  final void Function(Player player, LiveTvPlaybackSession? session)?
+  onAdoptedPlayerReturned;
+
   bool get isLive => live != null;
 
   const VideoPlayerScreen({
@@ -542,6 +549,7 @@ class VideoPlayerScreen extends StatefulWidget {
     this.selectedQualityPreset,
     this.selectedAudioStreamId,
     this.live,
+    this.onAdoptedPlayerReturned,
     this.watchTogetherCopy,
     this.initialPosition,
     this.strictMediaSelection = false,
@@ -588,6 +596,16 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   Player? player;
+
+  /// 1.6.42 handoff: the guide preview's player this screen borrowed.
+  /// Null on every other launch. Handed back (not disposed) on a normal
+  /// route exit — see [_handBackAdoptedPlayer].
+  Player? _adoptedPlayer;
+
+  /// True once the adopted player was handed back: the shutdown and
+  /// dispose paths then leave it — and the decoder memo key its tune
+  /// owns — alone.
+  bool _adoptedPlayerHandedBack = false;
   VideoVolumeController? _volumeController;
   bool _isPlayerInitialized = false;
   String? _playerInitializationError;
@@ -1990,336 +2008,47 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
       // (its disposal trails the route pop by up to ~2 s) — wait, bounded,
       // for its retirement before this player's first open, or the panel
       // sees two streams on a one-connection line (HTTP 458).
-      await PlaybackCoordinator.instance.waitForVideoRetirements();
-      if (!mounted || generation != _playerInitializationGeneration) return;
-
-      initPhase = 'creating player';
-      final currentPlayer = Player(
-        useExoPlayer: useExoPlayer,
-        hardwareDecoding: enableHardwareDecoding,
-        liveLowLatency: liveLowLatency,
-      );
-      attemptPlayer = currentPlayer;
-      if (!mounted || generation != _playerInitializationGeneration) return;
-      if (Platform.isAndroid) {
-        // 1.2.9: the debug-logging setting was removed — the app's own
-        // logging is always on and goes to the rolling file; the player's
-        // own verbose logging stays off by default.
-        await currentPlayer.setLogLevel('warn');
+      // 1.6.42: skipped for an adopted player — the mini-player
+      // unregistered its session without a retirement (nothing
+      // retired), and the adopted stream is already playing, so there
+      // is no second-stream risk to wait out.
+      if (widget.live?.adoptedPlayer == null) {
+        await PlaybackCoordinator.instance.waitForVideoRetirements();
         if (!mounted || generation != _playerInitializationGeneration) return;
       }
 
-      if (!_isPlayerInitializationCurrent(generation)) return;
-      initPhase = 'configuring player';
-      await currentPlayer.configureSubtitleFonts();
-      await currentPlayer.setProperty('sub-ass', 'yes'); // Enable libass
-      if (Platform.isAndroid && useExoPlayer) {
-        final tunneledPlayback = settingsService.read(SettingsService.tunneledPlayback);
-        await currentPlayer.setProperty('tunneled-playback', tunneledPlayback ? 'yes' : 'no');
-        await currentPlayer.setProperty('exo-buffer-tier', playbackBufferTier.nativeValue);
-      }
-      if (Platform.isAndroid || Platform.isIOS || Platform.isMacOS) {
-        final dvConversionMode = settingsService.read(SettingsService.dvConversionMode);
-        await currentPlayer.setProperty('dv-conversion-mode', dvConversionMode.nativeValue);
-      }
-      // Before the first file, so its opening route is already decided: a
-      // later write would start it on one renderer and move it to the other.
-      if (Platform.isAndroid && !useExoPlayer) {
-        final hdrSdrConversion = settingsService.read(SettingsService.hdrSdrConversion);
-        await currentPlayer.setProperty('hdr-sdr-conversion', hdrSdrConversion.nativeValue);
-      }
-      // Also before the first file: Android mpv picks the decoder per file
-      // before it opens, and tvOS asks the TV for a mode at the first frame.
-      if ((Platform.isAndroid && !useExoPlayer) || PlatformDetector.isAppleTV()) {
-        final disableDolbyVision = settingsService.read(SettingsService.disableDolbyVision);
-        await currentPlayer.setProperty('dolby-vision-output', disableDolbyVision ? 'no' : 'yes');
-      }
-      if (Platform.isIOS || Platform.isMacOS) {
-        await currentPlayer.setProperty('dv-conversion-log', 'no');
-      }
-      // Android demuxer memory is owned natively: MpvPlayerCore caps its
-      // demuxer cache off the device heap class at init (DemuxerBudget), and
-      // ExoPlayer's LoadControlPolicy derives its own target the same way.
-      // requestAudioFocus initializes Android players, so start it only after
-      // init-time ExoPlayer options above have been cached.
-      if (Platform.isAndroid && !widget.isLive) {
-        _audioFocusFuture = currentPlayer.requestAudioFocus();
-        _audioFocusFuture!.ignore();
-      }
-      await currentPlayer.setProperty('msg-level', 'all=error');
-      if (!Platform.isAndroid) {
-        await currentPlayer.setLogLevel('warn');
-      }
-      await currentPlayer.setProperty('hwdec', _getHwdecValue(enableHardwareDecoding));
-
-      // Deinterlacing (#2149, #2710) is mpv-only by design — ExoPlayer has no
-      // filter chain. Both modes act only on content flagged interlaced. Live
-      // TV keeps plain deinterlacing under Film: broadcast mixes telecined
-      // film with sports and news shot at field rate, which inverse telecine
-      // makes stutter. Wrapped: a preference must never abort player
-      // initialization (a core that rejects the value keeps its default).
-      final deinterlaceMode = settingsService.read(SettingsService.deinterlaceMode);
-      if (!(Platform.isAndroid && useExoPlayer) && deinterlaceMode != DeinterlaceMode.off) {
-        final applied = widget.isLive && deinterlaceMode == DeinterlaceMode.film
-            ? DeinterlaceMode.video
-            : deinterlaceMode;
-        try {
-          await currentPlayer.setProperty('deinterlace', applied.mpvValue);
-        } catch (e) {
-          appLogger.w('VideoPlayerScreen: deinterlace not applied', error: e);
-        }
-      }
-
-      // Subtitle styling is a preference, never a reason to fail playback.
-      // mpv 0.40's OPT_COLOR parser accepts only #RRGGBB/#AARRGGBB (or
-      // r/g/b/a floats), so a stored colour that does not parse would make
-      // mpv refuse the write - and, unwrapped, that refusal aborts player
-      // initialization on every open. Values are sanitized first, and
-      // whatever is left is a logged warning with mpv keeping its own
-      // default styling.
-      try {
-        await currentPlayer.setProperty(
-          'sub-font-size',
-          settingsService.read(SettingsService.subtitleFontSize).toString(),
-        );
-        await currentPlayer.setProperty(
-          'sub-color',
-          _sanitizedSubtitleColor(
-            settingsService.read(SettingsService.subtitleTextColor),
-            SettingsService.subtitleTextColor.defaultValue,
-          ),
-        );
-        await currentPlayer.setProperty(
-          'sub-border-size',
-          settingsService.read(SettingsService.subtitleBorderSize).toString(),
-        );
-        await currentPlayer.setProperty(
-          'sub-border-color',
-          _sanitizedSubtitleColor(
-            settingsService.read(SettingsService.subtitleBorderColor),
-            SettingsService.subtitleBorderColor.defaultValue,
-          ),
-        );
-        await currentPlayer.setProperty('sub-bold', settingsService.read(SettingsService.subtitleBold) ? 'yes' : 'no');
-        await currentPlayer.setProperty(
-          'sub-italic',
-          settingsService.read(SettingsService.subtitleItalic) ? 'yes' : 'no',
-        );
-        final bgOpacity = (settingsService.read(SettingsService.subtitleBackgroundOpacity) * 255 / 100).toInt();
-        final bgColor = _sanitizedSubtitleColor(
-          settingsService.read(SettingsService.subtitleBackgroundColor),
-          SettingsService.subtitleBackgroundColor.defaultValue,
-        ).replaceFirst('#', '');
-        await currentPlayer.setProperty(
-          'sub-back-color',
-          '#${bgOpacity.toRadixString(16).padLeft(2, '0').toUpperCase()}$bgColor',
-        );
-        if (settingsService.read(SettingsService.subtitleBackgroundOpacity) > 0) {
-          await currentPlayer.setProperty('sub-border-style', 'background-box');
-        }
-      } catch (e) {
-        appLogger.w('VideoPlayerScreen: subtitle styling not applied', error: e);
-      }
-      // ASS policy and placement are preferences too. `sub-ass-video-aspect-
-      // override` only exists from mpv 0.39 (libmpv 2.4): a runner linked
-      // against a distro libmpv 2.2 (mpv 0.37, Ubuntu 24.04) refuses it with
-      // MPV_ERROR_PROPERTY_NOT_FOUND, and unwrapped that refusal was a failed
-      // initialization whose Retry failed the same way. Each write is
-      // contained on its own so one refusal does not skip the others.
-      for (final (name, value) in [
-        ('sub-ass-override', settingsService.read(SettingsService.subAssOverride).name),
-        ('sub-ass-video-aspect-override', '1'),
-        ('sub-pos', settingsService.read(SettingsService.subtitlePosition).toString()),
-      ]) {
-        try {
-          await currentPlayer.setProperty(name, value);
-        } catch (e) {
-          appLogger.w('VideoPlayerScreen: $name not applied', error: e);
-        }
-      }
-
-      // Placement policy is MPV-only and independent of ASS styling. Keep the
-      // last accepted/default value on refusal; custom mpv.conf still wins below.
-      if (!(Platform.isAndroid && useExoPlayer)) {
-        try {
-          await currentPlayer.setProperty(
-            'sub-use-margins',
-            settingsService.read(SettingsService.subtitleUseMargins) ? 'yes' : 'no',
+      initPhase = 'creating player';
+      // 1.6.42 handoff: the guide preview's player is already playing
+      // this channel — adopt it instead of building a fresh one and
+      // re-tuning from cold. The retirement wait above is skipped for
+      // it, and the property chain below is skipped too; volume still
+      // applies.
+      final adoptedPlayer = widget.live?.adoptedPlayer;
+      final currentPlayer =
+          adoptedPlayer ??
+          Player(
+            useExoPlayer: useExoPlayer,
+            hardwareDecoding: enableHardwareDecoding,
+            liveLowLatency: liveLowLatency,
           );
-        } catch (e) {
-          appLogger.w('VideoPlayerScreen: subtitle margins not applied', error: e);
-        }
-      }
-
-      if (Platform.isIOS) {
-        await currentPlayer.setProperty('audio-exclusive', 'yes');
-      }
-
-      if (Platform.isIOS || Platform.isMacOS) {
-        // Rasterize subtitles at the video's resolution instead of the
-        // display's; the OSD layer upscales them with the video.
-        await currentPlayer.setProperty(
-          'avfoundation-osd-video-res',
-          settingsService.read(SettingsService.subtitleRenderResolution) == SubtitleRenderResolution.video
-              ? 'yes'
-              : 'no',
+      attemptPlayer = currentPlayer;
+      if (adoptedPlayer != null) _adoptedPlayer = adoptedPlayer;
+      if (!mounted || generation != _playerInitializationGeneration) return;
+      // 1.6.42: an adopted player is already configured — the preview
+      // tuned it. Re-applying the chain mid-stream would move the
+      // decoder/vo underneath a playing stream, so only a fresh player
+      // gets it. Volume still applies below, for both paths.
+      if (adoptedPlayer == null) {
+        initPhase = 'configuring player';
+        final configured = await _configurePlayerProperties(
+          currentPlayer,
+          settingsService,
+          playbackBufferTier: playbackBufferTier,
+          enableHardwareDecoding: enableHardwareDecoding,
+          useExoPlayer: useExoPlayer,
+          generation: generation,
         );
-      }
-
-      // Audio passthrough (Windows/Linux, Android TV, and Apple TV, where the
-      // native sample-buffer renderer handles AC3/EAC3, including JOC metadata;
-      // never macOS — see PlatformDetector.supportsAudioPassthrough).
-      if (PlatformDetector.supportsAudioPassthrough()) {
-        await currentPlayer.setAudioPassthrough(settingsService.read(SettingsService.audioPassthrough));
-      }
-
-      // Set before hdr-enabled so the first image description is already built
-      // for the chosen mode. Unlike hdr-enabled below, every failure here is
-      // swallowed: an older libmpv rejects it as an unknown property, with no
-      // code to tell that apart, and a tone-mapping preference is never a reason
-      // to fail playback.
-      if (PlayerNative.usesLinuxVideoPlane) {
-        final toneMapping = settingsService.read(SettingsService.hdrToneMapping);
-        try {
-          await currentPlayer.setProperty('hdr-tone-mapping', toneMapping.name);
-        } catch (e) {
-          appLogger.d('VideoPlayerScreen: HDR tone-mapping mode not applied', error: e);
-          // A refused transaction leaves the plugin on the mode it last accepted,
-          // and nothing has moved it off the compositor default this session -
-          // the only writer is this push, plus the sheet, which persists solely
-          // on success. Storing that back keeps the sheet from offering "Player"
-          // as the current mode while the plane tone-maps in the compositor,
-          // a disagreement no later write would correct on its own.
-          // Contained on its own, for the same reason as the hdr-enabled block
-          // below: the refusal is deliberately tolerated, so a preference store
-          // that then throws must not turn "carry on with compositor tone
-          // mapping" into a failed player initialization.
-          if (toneMapping != HdrToneMapping.compositor) {
-            try {
-              await settingsService.write(SettingsService.hdrToneMapping, HdrToneMapping.compositor);
-            } catch (writeError) {
-              appLogger.w('VideoPlayerScreen: could not reconcile the stored tone-mapping mode', error: writeError);
-            }
-          }
-        }
-      }
-
-      // HDR is controlled via the custom hdr-enabled property. On Linux it means
-      // "allow passthrough": the native side only describes the plane as HDR
-      // when the compositor, the output and the source all agree, so pushing the
-      // preference here is safe even when it cannot be honoured.
-      //
-      // Linux swallows every refusal, because on Linux a refusal is a statement
-      // about the *plane*, not about the media: HDR_UNSUPPORTED means this
-      // session's plane can never carry HDR - an 8-bit EGL config, or a
-      // compositor without the colour-management pieces - and a failed colour
-      // transaction means mpv would not take the output properties. Neither is a
-      // reason not to play the video in SDR, so rethrowing would turn "this
-      // session cannot do HDR" into "this session cannot play video": the
-      // initialization error screen, with a Retry that fails the same way.
-      //
-      // Two earlier reasons given here no longer hold and are recorded as gone
-      // so they are not reinstated: the packages no longer link a distro libmpv
-      // (each ships the pinned build), and the plugin intercepts hdr-enabled
-      // whenever a video surface exists, so the old fall-through to mpv's
-      // target-colorspace-hint - and its mpv 0.40 version floor - is unreachable.
-      //
-      // The tolerance is Linux-only rather than "every platform, for this one
-      // error code". HDR_UNSUPPORTED is produced by the Linux plugin and nothing
-      // else, so tolerating it elsewhere would be an inert branch no test on any
-      // runner can reach, and a silent change to what the other platforms did
-      // before this feature existed.
-      if (Platform.isIOS || Platform.isMacOS || Platform.isWindows || Platform.isLinux) {
-        final enableHDR = settingsService.read(SettingsService.enableHDR);
-        try {
-          await currentPlayer.setProperty('hdr-enabled', enableHDR ? 'yes' : 'no');
-        } catch (e) {
-          if (!PlayerNative.usesLinuxVideoPlane) rethrow;
-          appLogger.d('VideoPlayerScreen: HDR passthrough not applied', error: e);
-          // Same hazard as the tone-mapping block above. A refused transaction
-          // hands hdr_wanted back to whatever it held before this write, and
-          // nothing has moved it this session: the plugin is freshly created and
-          // zero-initialised, so it is off. Storing that back keeps the settings
-          // switch - which renders straight off this preference - from reading
-          // on while the plane is SDR, a disagreement no later write corrects
-          // because every internal re-apply reads the native side instead.
-          // Contained on its own. The refusal above is deliberately tolerated -
-          // this session simply plays SDR - so a preference store that then
-          // throws must not escalate that into the initialization error screen,
-          // which is where an escape from this catch lands. Worst case the
-          // preference stays out of step, which is the situation before this
-          // reconciliation existed.
-          if (enableHDR) {
-            try {
-              await settingsService.write(SettingsService.enableHDR, false);
-            } catch (writeError) {
-              appLogger.w('VideoPlayerScreen: could not reconcile the stored HDR preference', error: writeError);
-            }
-          }
-        }
-      }
-
-      await PlayerSyncOffsets.of(currentPlayer).applyFor(_currentMetadata);
-
-      if (settingsService.read(SettingsService.audioNormalization)) {
-        await currentPlayer.setAudioNormalization(true);
-      }
-
-      // After the passthrough apply: the stereo limit wins on both backends
-      // (mpv clears audio-spdif, ExoPlayer force-decodes encoded audio). The
-      // 5.1 limit only shapes decoded PCM and leaves passthrough alone.
-      final audioChannelLimit = settingsService.read(SettingsService.audioChannelLimit);
-      if (audioChannelLimit != AudioChannelLimit.original) {
-        await currentPlayer.setAudioChannelLimit(
-          audioChannelLimit,
-          centerBoostDb: settingsService.read(SettingsService.downmixCenterBoost),
-          normalize: settingsService.read(SettingsService.audioDownmixNormalize),
-        );
-      }
-
-      if (PlatformDetector.isDesktopOS()) {
-        await currentPlayer.setProperty('screenshot-directory', '~/Pictures');
-      }
-
-      // Before custom mpv.conf, so an `audio-device` line there still wins.
-      if (!(Platform.isAndroid && useExoPlayer)) {
-        await applyPreferredAudioDevice(currentPlayer, settingsService.read(SettingsService.audioOutputDevice));
-      }
-
-      final customMpvConfig = SettingsService.parseMpvConfigText(settingsService.read(SettingsService.mpvConfigText));
-      // Only the Linux video plane owns the four real mpv properties, so only
-      // there are they withheld. Elsewhere nothing caches them and a config line
-      // is the user's single way to reach them - dropping it would take away
-      // something that worked, and point at a control that platform does not
-      // show. The two intercepted names are not mpv properties anywhere, so
-      // those stay withheld everywhere.
-      final ownedHere = PlayerNative.usesLinuxVideoPlane ? _appOwnedMpvProperties : _appInterceptedMpvProperties;
-      for (final entry in customMpvConfig.entries) {
-        // Not silently dropped: the user typed this line, so say which one went
-        // unapplied and where to set it instead, at the same level as the other
-        // skipped or failed startup writes below.
-        if (ownedHere.contains(entry.key)) {
-          if (_appEmbeddedOwnedMpvProperties.contains(entry.key)) {
-            appLogger.w(
-              'Skipped custom MPV property ${entry.key}=${entry.value}: the app owns the video '
-              'output on this platform (embedded rendering is vo=libmpv); a windowed VO such as '
-              'gpu-next cannot be used inside the app, so compute shaders like ArtCNN cannot run '
-              'embedded either',
-            );
-          } else {
-            appLogger.w(
-              'Skipped custom MPV property ${entry.key}=${entry.value}: the app owns it, '
-              'set it in the player HDR settings instead',
-            );
-          }
-          continue;
-        }
-        try {
-          await currentPlayer.setProperty(entry.key, entry.value);
-          appLogger.d('Applied custom MPV property: ${entry.key}=${entry.value}');
-        } catch (e) {
-          appLogger.w('Failed to set MPV property ${entry.key}', error: e);
-        }
+        if (!configured) return;
       }
 
       final maxVolume = settingsService.read(SettingsService.maxVolume);
@@ -2436,6 +2165,342 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// latch, MediaSession pause-suppression window) — see [FrameRateMatcher].
   final FrameRateMatcher _frameRate = FrameRateMatcher();
 
+  /// Applies the fresh-player property chain — subtitle fonts/styling,
+  /// HDR/tone-mapping, audio routing, custom mpv.conf — to [player].
+  /// Skipped for an adopted player (1.6.42 handoff): the preview already
+  /// configured it when it tuned, and re-applying mid-stream would move
+  /// the decoder/vo underneath a playing stream. Returns false when the
+  /// initialization was superseded mid-chain.
+  Future<bool> _configurePlayerProperties(
+    Player player,
+    SettingsService settingsService, {
+    required PlaybackBufferTier playbackBufferTier,
+    required bool enableHardwareDecoding,
+    required bool useExoPlayer,
+    required int generation,
+  }) async {
+    if (Platform.isAndroid) {
+      // 1.2.9: the debug-logging setting was removed — the app's own
+      // logging is always on and goes to the rolling file; the player's
+      // own verbose logging stays off by default.
+      await player.setLogLevel('warn');
+      if (!mounted || generation != _playerInitializationGeneration) return false;
+    }
+
+    if (!_isPlayerInitializationCurrent(generation)) return false;
+    await player.configureSubtitleFonts();
+    await player.setProperty('sub-ass', 'yes'); // Enable libass
+    if (Platform.isAndroid && useExoPlayer) {
+      final tunneledPlayback = settingsService.read(SettingsService.tunneledPlayback);
+      await player.setProperty('tunneled-playback', tunneledPlayback ? 'yes' : 'no');
+      await player.setProperty('exo-buffer-tier', playbackBufferTier.nativeValue);
+    }
+    if (Platform.isAndroid || Platform.isIOS || Platform.isMacOS) {
+      final dvConversionMode = settingsService.read(SettingsService.dvConversionMode);
+      await player.setProperty('dv-conversion-mode', dvConversionMode.nativeValue);
+    }
+    // Before the first file, so its opening route is already decided: a
+    // later write would start it on one renderer and move it to the other.
+    if (Platform.isAndroid && !useExoPlayer) {
+      final hdrSdrConversion = settingsService.read(SettingsService.hdrSdrConversion);
+      await player.setProperty('hdr-sdr-conversion', hdrSdrConversion.nativeValue);
+    }
+    // Also before the first file: Android mpv picks the decoder per file
+    // before it opens, and tvOS asks the TV for a mode at the first frame.
+    if ((Platform.isAndroid && !useExoPlayer) || PlatformDetector.isAppleTV()) {
+      final disableDolbyVision = settingsService.read(SettingsService.disableDolbyVision);
+      await player.setProperty('dolby-vision-output', disableDolbyVision ? 'no' : 'yes');
+    }
+    if (Platform.isIOS || Platform.isMacOS) {
+      await player.setProperty('dv-conversion-log', 'no');
+    }
+    // Android demuxer memory is owned natively: MpvPlayerCore caps its
+    // demuxer cache off the device heap class at init (DemuxerBudget), and
+    // ExoPlayer's LoadControlPolicy derives its own target the same way.
+    // requestAudioFocus initializes Android players, so start it only after
+    // init-time ExoPlayer options above have been cached.
+    if (Platform.isAndroid && !widget.isLive) {
+      _audioFocusFuture = player.requestAudioFocus();
+      _audioFocusFuture!.ignore();
+    }
+    await player.setProperty('msg-level', 'all=error');
+    if (!Platform.isAndroid) {
+      await player.setLogLevel('warn');
+    }
+    await player.setProperty('hwdec', _getHwdecValue(enableHardwareDecoding));
+
+    // Deinterlacing (#2149, #2710) is mpv-only by design — ExoPlayer has no
+    // filter chain. Both modes act only on content flagged interlaced. Live
+    // TV keeps plain deinterlacing under Film: broadcast mixes telecined
+    // film with sports and news shot at field rate, which inverse telecine
+    // makes stutter. Wrapped: a preference must never abort player
+    // initialization (a core that rejects the value keeps its default).
+    final deinterlaceMode = settingsService.read(SettingsService.deinterlaceMode);
+    if (!(Platform.isAndroid && useExoPlayer) && deinterlaceMode != DeinterlaceMode.off) {
+      final applied = widget.isLive && deinterlaceMode == DeinterlaceMode.film
+          ? DeinterlaceMode.video
+          : deinterlaceMode;
+      try {
+        await player.setProperty('deinterlace', applied.mpvValue);
+      } catch (e) {
+        appLogger.w('VideoPlayerScreen: deinterlace not applied', error: e);
+      }
+    }
+
+    // Subtitle styling is a preference, never a reason to fail playback.
+    // mpv 0.40's OPT_COLOR parser accepts only #RRGGBB/#AARRGGBB (or
+    // r/g/b/a floats), so a stored colour that does not parse would make
+    // mpv refuse the write - and, unwrapped, that refusal aborts player
+    // initialization on every open. Values are sanitized first, and
+    // whatever is left is a logged warning with mpv keeping its own
+    // default styling.
+    try {
+      await player.setProperty(
+        'sub-font-size',
+        settingsService.read(SettingsService.subtitleFontSize).toString(),
+      );
+      await player.setProperty(
+        'sub-color',
+        _sanitizedSubtitleColor(
+          settingsService.read(SettingsService.subtitleTextColor),
+          SettingsService.subtitleTextColor.defaultValue,
+        ),
+      );
+      await player.setProperty(
+        'sub-border-size',
+        settingsService.read(SettingsService.subtitleBorderSize).toString(),
+      );
+      await player.setProperty(
+        'sub-border-color',
+        _sanitizedSubtitleColor(
+          settingsService.read(SettingsService.subtitleBorderColor),
+          SettingsService.subtitleBorderColor.defaultValue,
+        ),
+      );
+      await player.setProperty('sub-bold', settingsService.read(SettingsService.subtitleBold) ? 'yes' : 'no');
+      await player.setProperty(
+        'sub-italic',
+        settingsService.read(SettingsService.subtitleItalic) ? 'yes' : 'no',
+      );
+      final bgOpacity = (settingsService.read(SettingsService.subtitleBackgroundOpacity) * 255 / 100).toInt();
+      final bgColor = _sanitizedSubtitleColor(
+        settingsService.read(SettingsService.subtitleBackgroundColor),
+        SettingsService.subtitleBackgroundColor.defaultValue,
+      ).replaceFirst('#', '');
+      await player.setProperty(
+        'sub-back-color',
+        '#${bgOpacity.toRadixString(16).padLeft(2, '0').toUpperCase()}$bgColor',
+      );
+      if (settingsService.read(SettingsService.subtitleBackgroundOpacity) > 0) {
+        await player.setProperty('sub-border-style', 'background-box');
+      }
+    } catch (e) {
+      appLogger.w('VideoPlayerScreen: subtitle styling not applied', error: e);
+    }
+    // ASS policy and placement are preferences too. `sub-ass-video-aspect-
+    // override` only exists from mpv 0.39 (libmpv 2.4): a runner linked
+    // against a distro libmpv 2.2 (mpv 0.37, Ubuntu 24.04) refuses it with
+    // MPV_ERROR_PROPERTY_NOT_FOUND, and unwrapped that refusal was a failed
+    // initialization whose Retry failed the same way. Each write is
+    // contained on its own so one refusal does not skip the others.
+    for (final (name, value) in [
+      ('sub-ass-override', settingsService.read(SettingsService.subAssOverride).name),
+      ('sub-ass-video-aspect-override', '1'),
+      ('sub-pos', settingsService.read(SettingsService.subtitlePosition).toString()),
+    ]) {
+      try {
+        await player.setProperty(name, value);
+      } catch (e) {
+        appLogger.w('VideoPlayerScreen: $name not applied', error: e);
+      }
+    }
+
+    // Placement policy is MPV-only and independent of ASS styling. Keep the
+    // last accepted/default value on refusal; custom mpv.conf still wins below.
+    if (!(Platform.isAndroid && useExoPlayer)) {
+      try {
+        await player.setProperty(
+          'sub-use-margins',
+          settingsService.read(SettingsService.subtitleUseMargins) ? 'yes' : 'no',
+        );
+      } catch (e) {
+        appLogger.w('VideoPlayerScreen: subtitle margins not applied', error: e);
+      }
+    }
+
+    if (Platform.isIOS) {
+      await player.setProperty('audio-exclusive', 'yes');
+    }
+
+    if (Platform.isIOS || Platform.isMacOS) {
+      // Rasterize subtitles at the video's resolution instead of the
+      // display's; the OSD layer upscales them with the video.
+      await player.setProperty(
+        'avfoundation-osd-video-res',
+        settingsService.read(SettingsService.subtitleRenderResolution) == SubtitleRenderResolution.video
+            ? 'yes'
+            : 'no',
+      );
+    }
+
+    // Audio passthrough (Windows/Linux, Android TV, and Apple TV, where the
+    // native sample-buffer renderer handles AC3/EAC3, including JOC metadata;
+    // never macOS — see PlatformDetector.supportsAudioPassthrough).
+    if (PlatformDetector.supportsAudioPassthrough()) {
+      await player.setAudioPassthrough(settingsService.read(SettingsService.audioPassthrough));
+    }
+
+    // Set before hdr-enabled so the first image description is already built
+    // for the chosen mode. Unlike hdr-enabled below, every failure here is
+    // swallowed: an older libmpv rejects it as an unknown property, with no
+    // code to tell that apart, and a tone-mapping preference is never a reason
+    // to fail playback.
+    if (PlayerNative.usesLinuxVideoPlane) {
+      final toneMapping = settingsService.read(SettingsService.hdrToneMapping);
+      try {
+        await player.setProperty('hdr-tone-mapping', toneMapping.name);
+      } catch (e) {
+        appLogger.d('VideoPlayerScreen: HDR tone-mapping mode not applied', error: e);
+        // A refused transaction leaves the plugin on the mode it last accepted,
+        // and nothing has moved it off the compositor default this session -
+        // the only writer is this push, plus the sheet, which persists solely
+        // on success. Storing that back keeps the sheet from offering "Player"
+        // as the current mode while the plane tone-maps in the compositor,
+        // a disagreement no later write would correct on its own.
+        // Contained on its own, for the same reason as the hdr-enabled block
+        // below: the refusal is deliberately tolerated, so a preference store
+        // that then throws must not turn "carry on with compositor tone
+        // mapping" into a failed player initialization.
+        if (toneMapping != HdrToneMapping.compositor) {
+          try {
+            await settingsService.write(SettingsService.hdrToneMapping, HdrToneMapping.compositor);
+          } catch (writeError) {
+            appLogger.w('VideoPlayerScreen: could not reconcile the stored tone-mapping mode', error: writeError);
+          }
+        }
+      }
+    }
+
+    // HDR is controlled via the custom hdr-enabled property. On Linux it means
+    // "allow passthrough": the native side only describes the plane as HDR
+    // when the compositor, the output and the source all agree, so pushing the
+    // preference here is safe even when it cannot be honoured.
+    //
+    // Linux swallows every refusal, because on Linux a refusal is a statement
+    // about the *plane*, not about the media: HDR_UNSUPPORTED means this
+    // session's plane can never carry HDR - an 8-bit EGL config, or a
+    // compositor without the colour-management pieces - and a failed colour
+    // transaction means mpv would not take the output properties. Neither is a
+    // reason not to play the video in SDR, so rethrowing would turn "this
+    // session cannot do HDR" into "this session cannot play video": the
+    // initialization error screen, with a Retry that fails the same way.
+    //
+    // Two earlier reasons given here no longer hold and are recorded as gone
+    // so they are not reinstated: the packages no longer link a distro libmpv
+    // (each ships the pinned build), and the plugin intercepts hdr-enabled
+    // whenever a video surface exists, so the old fall-through to mpv's
+    // target-colorspace-hint - and its mpv 0.40 version floor - is unreachable.
+    //
+    // The tolerance is Linux-only rather than "every platform, for this one
+    // error code". HDR_UNSUPPORTED is produced by the Linux plugin and nothing
+    // else, so tolerating it elsewhere would be an inert branch no test on any
+    // runner can reach, and a silent change to what the other platforms did
+    // before this feature existed.
+    if (Platform.isIOS || Platform.isMacOS || Platform.isWindows || Platform.isLinux) {
+      final enableHDR = settingsService.read(SettingsService.enableHDR);
+      try {
+        await player.setProperty('hdr-enabled', enableHDR ? 'yes' : 'no');
+      } catch (e) {
+        if (!PlayerNative.usesLinuxVideoPlane) rethrow;
+        appLogger.d('VideoPlayerScreen: HDR passthrough not applied', error: e);
+        // Same hazard as the tone-mapping block above. A refused transaction
+        // hands hdr_wanted back to whatever it held before this write, and
+        // nothing has moved it this session: the plugin is freshly created and
+        // zero-initialised, so it is off. Storing that back keeps the settings
+        // switch - which renders straight off this preference - from reading
+        // on while the plane is SDR, a disagreement no later write corrects
+        // because every internal re-apply reads the native side instead.
+        // Contained on its own. The refusal above is deliberately tolerated -
+        // this session simply plays SDR - so a preference store that then
+        // throws must not escalate that into the initialization error screen,
+        // which is where an escape from this catch lands. Worst case the
+        // preference stays out of step, which is the situation before this
+        // reconciliation existed.
+        if (enableHDR) {
+          try {
+            await settingsService.write(SettingsService.enableHDR, false);
+          } catch (writeError) {
+            appLogger.w('VideoPlayerScreen: could not reconcile the stored HDR preference', error: writeError);
+          }
+        }
+      }
+    }
+
+    await PlayerSyncOffsets.of(player).applyFor(_currentMetadata);
+
+    if (settingsService.read(SettingsService.audioNormalization)) {
+      await player.setAudioNormalization(true);
+    }
+
+    // After the passthrough apply: the stereo limit wins on both backends
+    // (mpv clears audio-spdif, ExoPlayer force-decodes encoded audio). The
+    // 5.1 limit only shapes decoded PCM and leaves passthrough alone.
+    final audioChannelLimit = settingsService.read(SettingsService.audioChannelLimit);
+    if (audioChannelLimit != AudioChannelLimit.original) {
+      await player.setAudioChannelLimit(
+        audioChannelLimit,
+        centerBoostDb: settingsService.read(SettingsService.downmixCenterBoost),
+        normalize: settingsService.read(SettingsService.audioDownmixNormalize),
+      );
+    }
+
+    if (PlatformDetector.isDesktopOS()) {
+      await player.setProperty('screenshot-directory', '~/Pictures');
+    }
+
+    // Before custom mpv.conf, so an `audio-device` line there still wins.
+    if (!(Platform.isAndroid && useExoPlayer)) {
+      await applyPreferredAudioDevice(player, settingsService.read(SettingsService.audioOutputDevice));
+    }
+
+    final customMpvConfig = SettingsService.parseMpvConfigText(settingsService.read(SettingsService.mpvConfigText));
+    // Only the Linux video plane owns the four real mpv properties, so only
+    // there are they withheld. Elsewhere nothing caches them and a config line
+    // is the user's single way to reach them - dropping it would take away
+    // something that worked, and point at a control that platform does not
+    // show. The two intercepted names are not mpv properties anywhere, so
+    // those stay withheld everywhere.
+    final ownedHere = PlayerNative.usesLinuxVideoPlane ? _appOwnedMpvProperties : _appInterceptedMpvProperties;
+    for (final entry in customMpvConfig.entries) {
+      // Not silently dropped: the user typed this line, so say which one went
+      // unapplied and where to set it instead, at the same level as the other
+      // skipped or failed startup writes below.
+      if (ownedHere.contains(entry.key)) {
+        if (_appEmbeddedOwnedMpvProperties.contains(entry.key)) {
+          appLogger.w(
+            'Skipped custom MPV property ${entry.key}=${entry.value}: the app owns the video '
+            'output on this platform (embedded rendering is vo=libmpv); a windowed VO such as '
+            'gpu-next cannot be used inside the app, so compute shaders like ArtCNN cannot run '
+            'embedded either',
+          );
+        } else {
+          appLogger.w(
+            'Skipped custom MPV property ${entry.key}=${entry.value}: the app owns it, '
+            'set it in the player HDR settings instead',
+          );
+        }
+        continue;
+      }
+      try {
+        await player.setProperty(entry.key, entry.value);
+        appLogger.d('Applied custom MPV property: ${entry.key}=${entry.value}');
+      } catch (e) {
+        appLogger.w('Failed to set MPV property ${entry.key}', error: e);
+      }
+    }
+    return true;
+  }
+
   Future<void> _pauseAndHidePlayerForRouteExit(Player currentPlayer) async {
     // Dispatch both against the captured owner before yielding. A late pause
     // reply must never dispatch a visibility change against a successor.
@@ -2443,6 +2508,23 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (currentPlayer.state.isActive) currentPlayer.pause(),
       if (defaultTargetPlatform == TargetPlatform.android && PlatformDetector.isTV()) currentPlayer.setVisible(false),
     ]);
+  }
+
+  /// 1.6.42 handoff: give the adopted player back to its caller (the
+  /// guide preview) instead of shutting it down. The screen drops its
+  /// reference first so the shutdown below cannot stop or dispose the
+  /// player; [_shutdownVideo] and [dispose] then skip the stopped-timeline
+  /// send, the activity idle-mark, and the memo-key clear for it. Returns
+  /// true when a player was handed back.
+  bool _handBackAdoptedPlayer() {
+    final adopted = _adoptedPlayer;
+    final callback = widget.onAdoptedPlayerReturned;
+    if (adopted == null || callback == null) return false;
+    _adoptedPlayer = null;
+    _adoptedPlayerHandedBack = true;
+    player = null;
+    callback(adopted, _live.session);
+    return true;
   }
 
   /// Accept one exit, synchronously fence producers, then give best-effort
@@ -2463,6 +2545,11 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     final onHome = _companionRemote.savedOnHome;
     final navigationReady = Completer<void>();
     final deadline = Timer(_routeExitNavigationBudget, navigationReady.complete);
+    // 1.6.42 handoff: a normal exit (BACK) gives the borrowed player
+    // back to the guide preview alive, before the shutdown below can
+    // stop or dispose it. A deliberate stop (automation's
+    // _stopVideoAndExit) does NOT hand back — the stop is the point.
+    if (!stop) _handBackAdoptedPlayer();
     final cleanup = Future<void>.sync(() => _shutdownVideo(pauseForRouteExit: !stop));
     final restore = Future<void>.sync(_restoreSystemUiAndOrientation);
     unawaited(() async {
@@ -2593,7 +2680,9 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     // VOD item — key dies with this screen, so a later rejection can
     // never be attributed to a stale key. Unconditional: the VOD open
     // sets the same key, so gating on isLive would leak it.
-    DecoderFailureMemo.currentChannelKey = null;
+    // 1.6.42: except when the player was handed back — the key now
+    // belongs to the preview's resumed tune.
+    if (!_adoptedPlayerHandedBack) DecoderFailureMemo.currentChannelKey = null;
     PlaybackCoordinator.instance.unregisterVideoSession(
       _shutdownVideo,
       retirement: () async {
@@ -2632,7 +2721,10 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     // Snapshot while reporting readiness and the committed tracker still
     // belong to this route. The coalesced report owns its asynchronous work
     // after disposal, including offline writes and watched-state settlement.
-    _shutdownOperation ??= _sendStoppedProgressOnce();
+    // 1.6.42: not for a handed-back player — its stream never stopped.
+    _shutdownOperation ??= _adoptedPlayerHandedBack
+        ? Future<void>.value()
+        : _sendStoppedProgressOnce();
 
     _isBuffering.dispose();
     _stallWatchdog.disarm();
@@ -2713,7 +2805,10 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     // hint clear at the still-live player and restore immediately. Restore
     // even with nothing applied yet: it makes a match still in flight undo
     // itself when it lands.
-    if (!isReplacingWithVideo && _displayModeService != null) {
+    // 1.6.42: skipped for a handed-back player — the preview keeps
+    // playing it, so the display mode it negotiated (and the HDR hint)
+    // stays put.
+    if (!isReplacingWithVideo && !_adoptedPlayerHandedBack && _displayModeService != null) {
       if (_displayModeService!.hdrStateChanged && player != null) {
         final currentPlayer = player!;
         unawaited(() async {
@@ -3145,7 +3240,9 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     _isExiting.value = true;
     _playbackIntentShouldPlay = false;
     // Build #28: the stream stopped — background panel work may run again.
-    IptvPlaybackActivity.instance.markIdle();
+    // 1.6.42: not when the player was handed back alive — the preview
+    // keeps playing it, so the activity stays "playing".
+    if (!_adoptedPlayerHandedBack) IptvPlaybackActivity.instance.markIdle();
     // While the receipt can still tell this session apart from a replaced
     // one: the generation bump below would read as a replacement.
     _retireLaunchObserver();
@@ -3185,7 +3282,11 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     // The tracker snapshots duration, tracks, identity and position before
     // yielding. Native stop may reset them. This also retains offline writes
     // and the tracker's terminal watched-state settlement.
-    final stoppedReport = _sendStoppedProgressOnce(positionOverride: currentPlayer?.state.position);
+    // 1.6.42: not for a handed-back player — its stream never stopped, so
+    // no stopped timeline goes out for it.
+    final stoppedReport = _adoptedPlayerHandedBack
+        ? Future<void>.value()
+        : _sendStoppedProgressOnce(positionOverride: currentPlayer?.state.position);
     unawaited(() async {
       try {
         await Future.wait<void>([

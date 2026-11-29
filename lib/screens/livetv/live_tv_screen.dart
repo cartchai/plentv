@@ -1444,7 +1444,13 @@ class _LiveTvScreenState extends State<LiveTvScreen>
           onHideChannel: _hideChannel,
           channelCategory: _channelCategory,
           onToggleCategory: _toggleChannelCategory,
-          onNavigateUp: focusTabBar,
+          // 1.6.42: BACK/Left from the groups column must reach the main
+          // rail — focusTabBar() focuses a Live TV tab chip, and the beta
+          // scaffold has no tab bar at all, so the request was a no-op
+          // and the user was stuck. onTabBarBack() focuses the sidebar.
+          // Old-guide wirings below keep focusTabBar: their tab bar
+          // exists.
+          onNavigateUp: onTabBarBack,
           onManualRefresh: manualRefresh,
           isLoading: _isLoading,
           error: _error,

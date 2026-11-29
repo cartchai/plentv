@@ -92,10 +92,11 @@ class GuideTab extends StatefulWidget {
   /// factory, a placeholder video surface, and a fullscreen stub. The
   /// real paths construct a native [Player], render the real video
   /// surface, and open the full player — no native surface is ever
-  /// created in widget tests.
+  /// created in widget tests. The stub's adopted record is always null
+  /// here: the old guide never hands a player off (1.6.42 is beta-only).
   final Player Function()? debugPlayerFactory;
   final Widget Function(BuildContext context, Player player)? debugVideoBuilder;
-  final Future<void> Function(LiveTvChannel channel)? debugFullscreenHandler;
+  final Future<void> Function(LiveTvChannel channel, DetachedMiniPlayer? adopted)? debugFullscreenHandler;
 
   const GuideTab({
     super.key,
@@ -269,7 +270,7 @@ class GuideTabState extends State<GuideTab>
     if (!mounted) return;
     final handler = widget.debugFullscreenHandler;
     if (handler != null) {
-      await handler(channel);
+      await handler(channel, null);
       return;
     }
     await navigateToLiveTv(

@@ -158,6 +158,14 @@ class PlayerStreams {
   /// lives in [PlayerState.decoderFallbackNote].
   final Stream<String> decoderFallbackNote;
 
+  /// 1.6.42: emits when the hardware video plane rejects the file's
+  /// format (`vo-format-rejected`) — the vo-switch restart that follows
+  /// is not a rendered frame, so a caller that gates its first-frame
+  /// proof on this event can tell a dead tune from a playing one. The
+  /// rejection itself is also recorded against
+  /// [DecoderFailureMemo.currentChannelKey] by the player base.
+  final Stream<void> voFormatRejected;
+
   const PlayerStreams({
     required this.playing,
     required this.completed,
@@ -189,5 +197,6 @@ class PlayerStreams {
     required this.backendSwitched,
     this.trackTransition = const Stream<String>.empty(),
     this.decoderFallbackNote = const Stream<String>.empty(),
+    this.voFormatRejected = const Stream<void>.empty(),
   });
 }

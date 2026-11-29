@@ -12,6 +12,7 @@ import '../../mpv/player/player.dart';
 import '../../mpv/player/video_rect_support.dart';
 import '../../mpv/video.dart';
 import '../../providers/multi_server_provider.dart';
+import '../../services/decoder_failure_memo.dart';
 import '../../services/iptv/iptv_playback_activity.dart';
 import '../../services/iptv/iptv_refusal_log.dart';
 import '../../services/pip_service.dart';
@@ -72,6 +73,12 @@ enum LiveTvMiniPlayerFailureKind {
 ///   never signalled a first frame for that tune.
 /// - [none]: nothing has revealed the surface yet for the current tune.
 enum LiveTvMiniPlayerReveal { none, event, latch, watchdog }
+
+/// The detached preview player + session for the fullscreen handoff
+/// (1.6.42): [LiveTvMiniPlayerController.detachForFullscreen] hands the
+/// rendering player to the fullscreen screen alive, which returns it via
+/// [LiveTvMiniPlayerController.readoptPlayer] on exit.
+typedef DetachedMiniPlayer = ({Player player, LiveTvPlaybackSession session});
 
 /// On-device diagnostic for the last mini-player tune (build #15). Held
 /// in memory on the controller class (not per instance) so Settings → IPTV
@@ -229,6 +236,21 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   StreamSubscription<void>? _fileLoadFailedSubscription;
   StreamSubscription<void>? _playbackRestartSubscription;
 
+  /// 1.6.42: the hardware plane rejected the current tune's format
+  /// (`vo-format-rejected`) — the vo-switch restart that follows is not
+  /// a rendered frame. Set by the subscription below, reset per tune in
+  /// [_resetFirstFrame]; while set, a restart neither reveals the
+  /// surface nor cancels the open deadline, and the deadline does not
+  /// trust the shared base's latched `hasRenderedFrame`.
+  StreamSubscription<void>? _voFormatRejectedSubscription;
+  bool _voFormatRejectedForTune = false;
+
+  /// Whether the current tune's format was rejected by the hardware
+  /// plane. The fullscreen handoff gates on this: a preview that only
+  /// has audio (rejected restart, no frame) must fall back to the cold
+  /// path, which consults the memo and starts on the GL vo.
+  bool get hasVoFormatRejectionForTune => _voFormatRejectedForTune;
+
   /// The log stream (build #17): ffmpeg logs the HTTP status
   /// one warn-level line ahead of the error (`http: HTTP error 404 Not
   /// Found`), and mpv collapses every status into the same "file failed
@@ -295,6 +317,11 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
 
   /// Title of the programme a catch-up tune is replaying, if any.
   String? get catchUpProgrammeTitle => _catchUpProgrammeTitle;
+
+  /// The catch-up epoch the current tune is replaying from, if any —
+  /// carried into fullscreen on a handoff so the screen's failure
+  /// policy treats the adopted tune as catch-up, like a fresh one.
+  int? get catchUpStartEpoch => _catchUpStartEpoch;
 
   /// The rect actually sent for the current tune, if any.
   String? get videoRect => _videoRect;
@@ -386,6 +413,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     _firstFrameWatchdog = null;
     _cancelOpenDeadline();
     _restartObserved = false;
+    _voFormatRejectedForTune = false;
     _revealMethod = LiveTvMiniPlayerReveal.none;
     _tuneStartedAt = DateTime.now();
     _videoRectSent = false;
@@ -410,7 +438,14 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       if (_status != LiveTvMiniPlayerStatus.active) return;
       if (_restartObserved) return;
       final player = _player;
-      if (player != null && player.state.hasRenderedFrame) return;
+      // 1.6.42: a vo-switch restart latches hasRenderedFrame in the
+      // shared base without a frame ever rendering — after a format
+      // rejection the latch is not proof, so the deadline must still
+      // fire for a dead tune instead of trusting it. A healthy GL-vo
+      // switch that genuinely renders is the accepted casualty here:
+      // it fails visibly at the deadline and Retry (memo-aware since
+      // this build) starts it on the GL vo directly.
+      if (!_voFormatRejectedForTune && player != null && player.state.hasRenderedFrame) return;
       _fail('no first frame in ${openDeadline.inSeconds}s');
     });
   }
@@ -541,6 +576,11 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     _isBuffering = true;
     // Re-cover the surface for the new tune before any await (build #15).
     _resetFirstFrame();
+    // 1.6.42: attribute any format rejection this tune earns to the
+    // channel (the fullscreen does the same at open), so preview tunes
+    // teach the memo instead of paying the failed plane attempt on
+    // every tune of an affected channel.
+    DecoderFailureMemo.currentChannelKey = channel.key;
     _notify();
 
     final serverInfo = liveTvServerInfoForChannel(multiServer, channel);
@@ -637,11 +677,31 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       // 1.6.22: the client's own backend decides IPTV-ness — m3u/xtream
       // go through the tunnel proxy, Plex/Jellyfin never do. The session
       // only exists when the client did, so a null client reads as direct.
+      // 1.6.42: memo'd channels start on the GL vo directly, exactly
+      // like the fullscreen does — no plane attempt, no broken rebuild,
+      // picture in the preview. Consulted synchronously off the cached
+      // instance when one exists (the fullscreen open initializes it);
+      // before then there is no memo to consult, and the tune must never
+      // stall on a disk read — the hardware plane is today's behaviour
+      // anyway. The lookup is kicked off in the background so a later
+      // tune sees it.
+      final memo = DecoderFailureMemo.instanceOrNull;
+      // 1.6.42: best-effort warm-up only — the sync read above is the
+      // load-bearing path. Prefs may not be initialised in every
+      // harness (the controller unit test never sets the mock up), so
+      // a warm-up failure must never surface as an uncaught error.
+      if (memo == null) {
+        unawaited(
+          DecoderFailureMemo.getInstance().then((_) {}).catchError((_) {}),
+        );
+      }
+      final startOnGlVo = memo?.shouldStartOnGlVo(channel.key) ?? false;
       await player.open(
         Media(url, headers: session.streamHeaders),
         play: true,
         isLive: true,
         isIptv: client?.backend == MediaBackend.m3u || client?.backend == MediaBackend.xtream,
+        startOnGlVo: startOnGlVo,
       );
     } catch (e) {
       if (generation != _generation) return;
@@ -746,6 +806,81 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     _notify();
   }
 
+  /// Whether the preview is rendering video and can be handed to the
+  /// fullscreen screen as-is (1.6.42): status active, a player and a
+  /// session exist, a frame actually rendered, and no format rejection
+  /// is outstanding for the tune. Anything else falls back to today's
+  /// cold fullscreen — a preview with audio but no picture must never
+  /// be carried over, or fullscreen would show black too.
+  bool get canHandOff {
+    final player = _player;
+    return _status == LiveTvMiniPlayerStatus.active &&
+        player != null &&
+        _session != null &&
+        player.state.hasRenderedFrame &&
+        !_voFormatRejectedForTune;
+  }
+
+  /// Detach the rendering player + session for the fullscreen handoff
+  /// (1.6.42): the player keeps playing — no stop, no session discard,
+  /// no player dispose. Returns null unless [canHandOff]. The caller
+  /// hands the record to the fullscreen screen, which returns it via
+  /// [readoptPlayer] on exit. The slot stays as a stopped card for the
+  /// same channel while the player is away.
+  DetachedMiniPlayer? detachForFullscreen() {
+    final player = _player;
+    final session = _session;
+    if (!canHandOff || player == null || session == null) return null;
+    _generation++;
+    _cancelPlayerSubscriptions();
+    // No timer may fire against the detached state: the watchdog's
+    // status guard would no-op it anyway, but a stray timer is a stray
+    // timer — and the background grace must not stop a player the
+    // fullscreen screen now owns.
+    _firstFrameWatchdog?.cancel();
+    _firstFrameWatchdog = null;
+    _cancelOpenDeadline();
+    _cancelBackgroundStopTimer();
+    // No retirement: nothing is retiring — the stream moves, it does
+    // not die. The panel slot stays held by the same stream (contrast
+    // [stopForFullscreen], which releases it), so the fullscreen open
+    // pays no retirement wait and the panel never sees two streams.
+    PlaybackCoordinator.instance.unregisterVideoSession(_coordinatorShutdown);
+    DecoderFailureMemo.currentChannelKey = null;
+    _player = null;
+    _session = null;
+    _status = LiveTvMiniPlayerStatus.stopped;
+    _isPlaying = false;
+    _isBuffering = false;
+    _notify();
+    return (player: player, session: session);
+  }
+
+  /// Take the player + session back from the fullscreen screen on its
+  /// exit (1.6.42): re-wire the subscriptions, mark the slot active
+  /// again, and resume the preview where it left off — no re-tune, no
+  /// new panel session. If this controller is already disposed (the
+  /// guide went away while fullscreen was open), the player is disposed
+  /// here instead of leaking.
+  void readoptPlayer(Player player, LiveTvPlaybackSession session) {
+    if (_disposed) {
+      unawaited(player.dispose());
+      return;
+    }
+    _generation++;
+    _player = player;
+    _session = session;
+    _status = LiveTvMiniPlayerStatus.active;
+    _isPlaying = player.state.playing;
+    _isBuffering = player.state.buffering;
+    // The tune is the same one that left: the frame already rendered.
+    hasFirstFrame.value = player.state.hasRenderedFrame;
+    final channel = _channel;
+    if (channel != null) DecoderFailureMemo.currentChannelKey = channel.key;
+    _wirePlayerSubscriptions(player);
+    _notify();
+  }
+
   /// Stop for the app-background grace (1.6.25 F2): same shape as
   /// [stopForFullscreen] — the player is released but the slot stays as
   /// a stopped card for the same channel, so one tap resumes it when
@@ -770,6 +905,15 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     if (existing != null) return existing;
     final player = _playerFactory();
     _player = player;
+    _wirePlayerSubscriptions(player);
+    return player;
+  }
+
+  /// Wire the controller's stream subscriptions for [player] and
+  /// register the coordinator shutdown (1.6.42: shared by
+  /// [_ensurePlayer] and [readoptPlayer] — the fullscreen hand-back
+  /// re-wires the same subscriptions onto the same player).
+  void _wirePlayerSubscriptions(Player player) {
     PlaybackCoordinator.instance.registerVideoSession(shutdown: _coordinatorShutdown);
     _playingSubscription = player.streams.playing.listen((playing) {
       if (_isPlaying == playing) return;
@@ -805,12 +949,47 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     // open() — so a restart fired during the open is caught. The build #13
     // Video-widget subscription mounted after open() returned and missed it.
     _playbackRestartSubscription = player.streams.playbackRestart.listen((_) {
+      // 1.6.42: the restart after a vo-format-rejected is mpv's vo
+      // switch, not a rendered frame — the rebuild cannot complete on
+      // live (force-seekable=no), so no frame ever follows it. Do not
+      // reveal, do not cancel the open deadline: a dead tune must fail
+      // visibly at the deadline instead of sitting black with audio.
+      if (_voFormatRejectedForTune) return;
       _restartObserved = true;
       // A real first frame: the open-stall deadline is satisfied (Q-4).
       _cancelOpenDeadline();
       _reveal(LiveTvMiniPlayerReveal.event);
     });
-    return player;
+    // 1.6.42: the plane's format rejection, ahead of the restart it
+    // causes — the restart handler above consults this flag.
+    _voFormatRejectedSubscription = player.streams.voFormatRejected.listen((_) {
+      _voFormatRejectedForTune = true;
+    });
+  }
+
+  /// Cancel the controller's stream subscriptions without touching the
+  /// player itself (1.6.42: shared by [_disposePlayer], which then
+  /// disposes the player, and [detachForFullscreen], which hands it
+  /// away alive). Fire-and-forget: a broadcast subscription's cancel()
+  /// future only resolves on the event queue, which never drains inside
+  /// a widget test's fake async zone — awaiting it stalls teardown
+  /// there (and buys nothing: event delivery stops at the cancel()
+  /// call itself, so no listener can fire after this point).
+  void _cancelPlayerSubscriptions() {
+    unawaited(_playingSubscription?.cancel());
+    unawaited(_bufferingSubscription?.cancel());
+    unawaited(_errorSubscription?.cancel());
+    unawaited(_fileLoadFailedSubscription?.cancel());
+    unawaited(_playbackRestartSubscription?.cancel());
+    unawaited(_voFormatRejectedSubscription?.cancel());
+    unawaited(_logSubscription?.cancel());
+    _playingSubscription = null;
+    _bufferingSubscription = null;
+    _errorSubscription = null;
+    _fileLoadFailedSubscription = null;
+    _playbackRestartSubscription = null;
+    _voFormatRejectedSubscription = null;
+    _logSubscription = null;
   }
 
   /// Latch the panel's HTTP answer for the current tune from the
@@ -930,29 +1109,17 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     final player = _player;
     _player = null;
     if (player == null) return;
-    // Fire-and-forget: a broadcast subscription's cancel() future only
-    // resolves on the event queue, which never drains inside a widget
-    // test's fake async zone — awaiting it stalls teardown there (and
-    // buys nothing: event delivery stops at the cancel() call itself, so
-    // no listener can fire after this point).
-    unawaited(_playingSubscription?.cancel());
-    unawaited(_bufferingSubscription?.cancel());
-    unawaited(_errorSubscription?.cancel());
-    unawaited(_fileLoadFailedSubscription?.cancel());
-    unawaited(_playbackRestartSubscription?.cancel());
-    unawaited(_logSubscription?.cancel());
-    _playingSubscription = null;
-    _bufferingSubscription = null;
-    _errorSubscription = null;
-    _fileLoadFailedSubscription = null;
-    _playbackRestartSubscription = null;
-    _logSubscription = null;
+    _cancelPlayerSubscriptions();
     _firstFrameWatchdog?.cancel();
     _firstFrameWatchdog = null;
     _cancelOpenDeadline();
     _cancelBackgroundStopTimer();
     _backgrounded = false;
     _wasPlayingBeforeBackground = false;
+    // 1.6.42: the player is gone, so a later rejection can never belong
+    // to this tune — release the memo key with it (the fullscreen sets
+    // its own key at open; see live_tv.dart).
+    DecoderFailureMemo.currentChannelKey = null;
     PlaybackCoordinator.instance.unregisterVideoSession(_coordinatorShutdown);
     try {
       await player.dispose();
