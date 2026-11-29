@@ -249,7 +249,8 @@ void main() {
     // Collapsed destinations are icon-only; labels appear only expanded.
     expect(find.text('Home'), findsNothing);
 
-    final homeItem = find.byType(NavigationRailItem).first;
+    // Home is no longer the first item (Search is); find it by its icon.
+    final homeItem = find.widgetWithIcon(NavigationRailItem, Symbols.home_rounded);
     final pillFinder = find.descendant(of: homeItem, matching: find.byType(Container)).first;
     expect(
       tester.getSize(pillFinder),
@@ -325,7 +326,9 @@ void main() {
   testWidgets('expanded rail keeps selected background outside sidebar keyboard focus', (tester) async {
     await _pumpBasicRail(tester, alwaysExpanded: true);
 
-    final selectedItem = find.byType(NavigationRailItem).first;
+    // Home is no longer the first item (Search is); find the selected
+    // item by its icon.
+    final selectedItem = find.widgetWithIcon(NavigationRailItem, Symbols.home_rounded);
     expect(_railItemDecoration(tester, selectedItem)?.color, testMonoTokens.text.withValues(alpha: 0.1));
   });
 
@@ -337,7 +340,9 @@ void main() {
     await tester.pumpAndSettle();
     await _press(tester, LogicalKeyboardKey.arrowDown);
 
-    final selectedItem = find.byType(NavigationRailItem).first;
+    // Home is no longer the first item (Search is); find the selected
+    // item by its icon, so this still checks Home's background.
+    final selectedItem = find.widgetWithIcon(NavigationRailItem, Symbols.home_rounded);
     expect(_railItemDecoration(tester, selectedItem)?.color, isNull);
   });
 
@@ -539,12 +544,13 @@ void main() {
     sideNavKey.currentState!.focusActiveItem();
     await tester.pumpAndSettle();
 
-    // Home -> Libraries -> Search. The Movies row is skipped while collapsed.
+    // Home -> Libraries -> Downloads. The Movies row is skipped while
+    // collapsed; Search sits above Home now.
     await _press(tester, LogicalKeyboardKey.arrowDown);
     await _press(tester, LogicalKeyboardKey.arrowDown);
     await _press(tester, LogicalKeyboardKey.enter);
 
-    expect(selectedTab, NavigationTabId.search);
+    expect(selectedTab, NavigationTabId.downloads);
   });
 
   testWidgets('collapsed rail with expanded Libraries skips focus-excluded library rows', (tester) async {
@@ -602,13 +608,14 @@ void main() {
     sideNavKey.currentState!.focusActiveItem();
     await tester.pumpAndSettle();
 
-    // Home -> Libraries -> Search. The Movies row stays out of D-pad order
-    // while the rail is collapsed, so DOWN lands on the next real row.
+    // Home -> Libraries -> Downloads. The Movies row stays out of D-pad order
+    // while the rail is collapsed, so DOWN lands on the next real row;
+    // Search sits above Home now.
     await _press(tester, LogicalKeyboardKey.arrowDown);
     await _press(tester, LogicalKeyboardKey.arrowDown);
     await _press(tester, LogicalKeyboardKey.enter);
 
-    expect(selectedTab, NavigationTabId.search);
+    expect(selectedTab, NavigationTabId.downloads);
   });
 
   testWidgets('hover expands the rail as an overlay and collapses on exit', (tester) async {
@@ -824,8 +831,8 @@ void main() {
     sideNavKey.currentState!.focusActiveItem();
     await tester.pumpAndSettle();
 
-    // Home -> Libraries -> Search -> Settings. Downloads is hidden on Apple TV.
-    await _press(tester, LogicalKeyboardKey.arrowDown);
+    // Home -> Libraries -> Settings. Downloads is hidden on Apple TV, and
+    // Search sits above Home now.
     await _press(tester, LogicalKeyboardKey.arrowDown);
     await _press(tester, LogicalKeyboardKey.arrowDown);
     await _press(tester, LogicalKeyboardKey.enter);
@@ -954,5 +961,63 @@ void main() {
     expect(focusNode.hasFocus, isTrue);
     expect(_railItemDecoration(tester, item)?.color, isNotNull);
     expect(parentBuilds, 1);
+  });
+
+  group('1.6.41 Search-first rail', () {
+    testWidgets('rail order is Search, Home, Libraries, Explore, Downloads, Settings', (tester) async {
+      await _pumpBasicRail(
+        tester,
+        selectedTab: NavigationTabId.discover,
+        isSidebarFocused: true,
+        alwaysExpanded: true,
+        catalogSources: _FakeCatalogSourcesProvider(),
+      );
+
+      double centerY(String label) {
+        return tester.getCenter(find.widgetWithText(NavigationRailItem, label)).dy;
+      }
+
+      // Search sits above Home; everything else keeps its place.
+      expect(centerY('Search'), lessThan(centerY('Home')));
+      expect(centerY('Home'), lessThan(centerY('Libraries')));
+      expect(centerY('Libraries'), lessThan(centerY('Explore')));
+      expect(centerY('Explore'), lessThan(centerY('Downloads')));
+      expect(centerY('Downloads'), lessThan(centerY('Settings')));
+    });
+
+    testWidgets('Home is still the selected item with Search first', (tester) async {
+      await _pumpBasicRail(
+        tester,
+        selectedTab: NavigationTabId.discover,
+        isSidebarFocused: true,
+        alwaysExpanded: true,
+      );
+
+      final home = tester.widget<NavigationRailItem>(find.widgetWithText(NavigationRailItem, 'Home'));
+      final search = tester.widget<NavigationRailItem>(find.widgetWithText(NavigationRailItem, 'Search'));
+      expect(home.isSelected, isTrue);
+      expect(search.isSelected, isFalse);
+    });
+
+    testWidgets('D-pad up from Home reaches Search and down returns to Home', (tester) async {
+      final sideNavKey = GlobalKey<SideNavigationRailState>();
+      await _pumpBasicRail(
+        tester,
+        sideNavKey: sideNavKey,
+        selectedTab: NavigationTabId.discover,
+        isSidebarFocused: true,
+        alwaysExpanded: true,
+      );
+
+      sideNavKey.currentState!.focusActiveItem();
+      await tester.pumpAndSettle();
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'nav_home');
+
+      await _press(tester, LogicalKeyboardKey.arrowUp);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'nav_search');
+
+      await _press(tester, LogicalKeyboardKey.arrowDown);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'nav_home');
+    });
   });
 }

@@ -1695,6 +1695,9 @@
     "changelog2343": [
       "New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you"
     ],
+    "changelog2360": [
+      "New: Search moved to the top of the TV sidebar, above Home — it is the first thing on the rail now, so it is one press up from Home. Home is still the screen the app opens on, and everything else in the sidebar stays exactly where it was."
+    ],
     "changelog2359": [
       "New: the beta cable-box guide is now much closer to a regular TV guide — the channel groups slide in smoothly instead of popping, the programme details are bigger with a progress dash showing how much is left, rows are tighter with bigger channel logos, and the preview sits where it should. A channel that fails to play now says why (like a 403 from the panel) and lets you watch it fullscreen anyway instead of retrying forever, and a channel with no guide data shows 'No information' blocks instead of blank space. The Menu key now opens guide options (Manage groups), holding Left moves back through programmes, the F key favourites a channel, and the long-press menu has Assign EPG at the top plus Open in external player and Settings. Nothing else changes, and the beta is still off unless you turn it on."
     ],

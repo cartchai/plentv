@@ -1061,6 +1061,10 @@ void main() {
       // plain words.
       expect(strings.about.changelog2359, hasLength(1));
       expect(strings.about.changelog2359.first, contains('slide in smoothly'));
+      // 1.6.41: the Search-first rail's entry exists and reads in
+      // plain words.
+      expect(strings.about.changelog2360, hasLength(1));
+      expect(strings.about.changelog2360.first, contains('Search moved to the top'));
       // 1.6.39: the ANR-evidence update's entry exists and reads in
       // plain words.
       expect(strings.about.changelog2358, hasLength(1));
