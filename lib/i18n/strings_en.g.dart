@@ -4303,6 +4303,9 @@ class Translations$about$en {
 	List<String> get changelog2343 => [
 		'New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you',
 	];
+	List<String> get changelog2359 => [
+		'New: the beta cable-box guide is now much closer to a regular TV guide — the channel groups slide in smoothly instead of popping, the programme details are bigger with a progress dash showing how much is left, rows are tighter with bigger channel logos, and the preview sits where it should. A channel that fails to play now says why (like a 403 from the panel) and lets you watch it fullscreen anyway instead of retrying forever, and a channel with no guide data shows \'No information\' blocks instead of blank space. The Menu key now opens guide options (Manage groups), holding Left moves back through programmes, the F key favourites a channel, and the long-press menu has Assign EPG at the top plus Open in external player and Settings. Nothing else changes, and the beta is still off unless you turn it on.',
+	];
 	List<String> get changelog2358 => [
 		'New: when the TV freezes and the app is killed for not answering the remote, the next debug log now says what the app was doing when it froze — the log carries the frozen step\'s own record (which thread was stuck and which one was holding the lock it waited on), what the app was last doing, and the one-line note the app left for itself. The log is also laid out so its summary survives even when the log is long. Nothing about the freeze itself changes in this update — this only collects the evidence, so the next freeze can be fixed for real.',
 	];
@@ -10113,11 +10116,26 @@ class Translations$liveTv$cableBox$en {
 	/// en: 'Recordings'
 	String get recordings => 'Recordings';
 
-	/// en: '${minutes} min left'
-	String minutesRemaining({required Object minutes}) => '${minutes} min left';
+	/// en: '${minutes} min'
+	String minutesRemaining({required Object minutes}) => '${minutes} min';
 
-	/// en: 'Long OK: open menu / Left: show groups / Long Left: jump to now'
-	String get firstRunHint => 'Long OK: open menu / Left: show groups / Long Left: jump to now';
+	/// en: 'Long OK: open menu / Left: show groups / Hold Left: go back / Long Left at the edge: jump to now / F: favourite'
+	String get firstRunHint => 'Long OK: open menu / Left: show groups / Hold Left: go back / Long Left at the edge: jump to now / F: favourite';
+
+	/// en: 'No information'
+	String get noInformation => 'No information';
+
+	/// en: 'Watch fullscreen'
+	String get watchFullscreen => 'Watch fullscreen';
+
+	/// en: 'HTTP ${status}'
+	String failedHttpStatus({required Object status}) => 'HTTP ${status}';
+
+	/// en: 'Guide options'
+	String get guideOptions => 'Guide options';
+
+	/// en: 'Manage groups'
+	String get manageGroups => 'Manage groups';
 
 	/// en: 'Panel refused access'
 	String get panelRefused => 'Panel refused access';
@@ -12363,6 +12381,7 @@ extension on Translations {
 			'about.changelog2329.3' => 'New: movie pages now show Rotten Tomatoes, IMDb, TMDB, Metacritic and Letterboxd scores, like Plex does',
 			'about.changelog2329.4' => 'Fixed: the Discover banner and Continue Watching cards now show the show\'s art instead of a black panel',
 			'about.changelog2343.0' => 'New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you',
+			'about.changelog2359.0' => 'New: the beta cable-box guide is now much closer to a regular TV guide — the channel groups slide in smoothly instead of popping, the programme details are bigger with a progress dash showing how much is left, rows are tighter with bigger channel logos, and the preview sits where it should. A channel that fails to play now says why (like a 403 from the panel) and lets you watch it fullscreen anyway instead of retrying forever, and a channel with no guide data shows \'No information\' blocks instead of blank space. The Menu key now opens guide options (Manage groups), holding Left moves back through programmes, the F key favourites a channel, and the long-press menu has Assign EPG at the top plus Open in external player and Settings. Nothing else changes, and the beta is still off unless you turn it on.',
 			'about.changelog2358.0' => 'New: when the TV freezes and the app is killed for not answering the remote, the next debug log now says what the app was doing when it froze — the log carries the frozen step\'s own record (which thread was stuck and which one was holding the lock it waited on), what the app was last doing, and the one-line note the app left for itself. The log is also laid out so its summary survives even when the log is long. Nothing about the freeze itself changes in this update — this only collects the evidence, so the next freeze can be fixed for real.',
 			'about.changelog2356.0' => 'New: the \'Cable box guide (beta)\' switch moved — it now lives in Settings → Live TV, alongside the live TV source switches and the Default tab choice, instead of under Settings → Advanced. Nothing else changes: the beta guide itself works exactly as before, and the switch is still off unless you turn it on.',
 			'about.changelog2355.0' => 'New: a beta cable-box style guide for Live TV, in Settings → Advanced — turn on \'Cable box guide (beta)\' and the Live TV tab looks like a regular TV guide, with the channel groups sliding in from the left, a small preview window in the corner, and the programme details next to it. The usual guide is still there when the beta is off, and nothing else changes.',
@@ -12868,9 +12887,9 @@ extension on Translations {
 			'explore.stats.dropRate' => ({required Object percent}) => '${percent} dropped it',
 			'explore.stats.comments' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(n, one: '${n} comment', other: '${n} comments', ), 
 			'explore.stats.votes' => ({required Object n}) => '${n} votes',
-			'explore.stats.watching' => ({required Object n}) => '${n} watching it',
 			_ => null,
 		} ?? switch (path) {
+			'explore.stats.watching' => ({required Object n}) => '${n} watching it',
 			'explore.stats.completed' => ({required Object n}) => '${n} completed',
 			'explore.stats.onHold' => ({required Object n}) => '${n} on hold',
 			'explore.stats.dropped' => ({required Object n}) => '${n} dropped',
@@ -13000,8 +13019,13 @@ extension on Translations {
 			'liveTv.cableBox.assignEpg' => 'Assign EPG',
 			'liveTv.cableBox.manageVisibility' => 'Manage visibility',
 			'liveTv.cableBox.recordings' => 'Recordings',
-			'liveTv.cableBox.minutesRemaining' => ({required Object minutes}) => '${minutes} min left',
-			'liveTv.cableBox.firstRunHint' => 'Long OK: open menu / Left: show groups / Long Left: jump to now',
+			'liveTv.cableBox.minutesRemaining' => ({required Object minutes}) => '${minutes} min',
+			'liveTv.cableBox.firstRunHint' => 'Long OK: open menu / Left: show groups / Hold Left: go back / Long Left at the edge: jump to now / F: favourite',
+			'liveTv.cableBox.noInformation' => 'No information',
+			'liveTv.cableBox.watchFullscreen' => 'Watch fullscreen',
+			'liveTv.cableBox.failedHttpStatus' => ({required Object status}) => 'HTTP ${status}',
+			'liveTv.cableBox.guideOptions' => 'Guide options',
+			'liveTv.cableBox.manageGroups' => 'Manage groups',
 			'liveTv.cableBox.panelRefused' => 'Panel refused access',
 			'liveTv.cableBox.noMatches' => ({required Object query}) => 'No matches for "${query}"',
 			'liveTv.cableBox.groupOptions' => 'Group options',
@@ -13377,14 +13401,14 @@ extension on Translations {
 			'downloads.invalidEpisodeCount' => 'Enter a valid episode count.',
 			'downloads.keepSynced' => 'Keep synced',
 			'downloads.downloadOnce' => 'Download once',
+			_ => null,
+		} ?? switch (path) {
 			'downloads.keepNUnwatched' => ({required Object count}) => 'Keep ${count} unwatched',
 			'downloads.editSyncRule' => 'Edit sync rule',
 			'downloads.removeSyncRule' => 'Remove sync rule',
 			'downloads.removeSyncRuleConfirm' => ({required Object title}) => 'Stop syncing "${title}"? Downloaded episodes will be kept.',
 			'downloads.removeListSyncRuleConfirm' => ({required Object title}) => 'Stop syncing "${title}"?',
 			'downloads.deleteSyncRuleDownloads' => 'Also delete associated downloads',
-			_ => null,
-		} ?? switch (path) {
 			'downloads.deleteSyncRuleDownloadsDescription' => 'Downloads used by another sync rule or profile will be kept.',
 			'downloads.syncRuleCreated' => ({required Object count}) => 'Sync rule created — keeping ${count} unwatched episodes',
 			'downloads.syncRuleUpdated' => 'Sync rule updated',
@@ -13891,14 +13915,14 @@ extension on Translations {
 			'deepLinks.copy' => 'Copy',
 			'deepLinks.copied' => 'Link copied',
 			'iptv.title' => 'IPTV',
+			_ => null,
+		} ?? switch (path) {
 			'iptv.favorites.title' => 'IPTV favourites',
 			'iptv.favorites.liveTv' => 'Live TV',
 			'iptv.favorites.movies' => 'Movies',
 			'iptv.favorites.tvSeries' => 'TV / Series',
 			'iptv.favorites.empty' => 'Nothing favourited yet',
 			'iptv.favorites.emptyHint' => 'Tap the heart on a channel, movie or show to keep it here.',
-			_ => null,
-		} ?? switch (path) {
 			'iptv.favorites.channelUnavailable' => 'That channel is no longer available',
 			'iptv.settingsDescription' => 'Playlists, channel groups, guide and catch-up',
 			'iptv.intro' => 'IPTV live TV lives in the Live TV tab. Movies and series live in the Library. Xtream guide data comes from the provider; for M3U, set the EPG URL when you add the playlist.',

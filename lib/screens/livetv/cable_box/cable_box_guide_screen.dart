@@ -44,6 +44,7 @@ import '../../../mpv/video.dart';
 import '../../../providers/multi_server_provider.dart';
 import '../../../services/iptv/iptv_epg_sources.dart';
 import '../../../services/iptv/iptv_playback_activity.dart';
+import '../../../services/external_player_service.dart';
 import '../../../services/lowend/epg_cadence_log.dart';
 import '../../../services/main_thread_watchdog.dart';
 import '../../../services/settings_service.dart';
@@ -55,6 +56,7 @@ import '../../../widgets/optimized_media_image.dart';
 import '../../settings/iptv_categories_screen.dart';
 import '../../settings/iptv_epg_assign_screen.dart';
 import '../../settings/iptv_refusals_screen.dart';
+import '../../settings/settings_screen.dart';
 import '../epg_channel_detail_sheet.dart';
 import '../live_tv_mini_player.dart';
 import '../live_tv_server_iteration.dart';
@@ -157,12 +159,36 @@ final class _GroupServerHeaderRow extends _GroupRow {
 
 enum _CableBoxZone { groups, grid }
 
+/// Memoization keys for the focus-move rebuild scope (1.6.40 item 13).
+/// Records have value equality, and the programmes list itself is
+/// compared by identity — a fetch completion hands the row a new list
+/// object, which is exactly what must invalidate its cached build.
+/// Focus enters only as it affects THIS row (`focusOnRow` /
+/// `focusedCell`), so a move on another row leaves this row's key —
+/// and its built widget — untouched.
+typedef _CableBoxProgramRowKey = ({
+  List<LiveTvProgram> programs,
+  int programsLength,
+  bool focusOnRow,
+  int focusedCell,
+  bool refused,
+  bool failed,
+  double rowHeight,
+  int visibleStart,
+  int visibleEnd,
+  String pastFingerprint,
+  String scopeKey,
+});
+
+typedef _CableBoxChannelCellKey = (String scopeKey, bool isFocused, bool isFavorite, double rowHeight);
+
 /// What overlay sits above the guide (at most one): the future-programme
 /// dropdown, the programme detail view, the long-OK context menu, or the
 /// search screen. BACK closes the topmost one first.
-enum _CableBoxOverlay { none, dropdown, detail, contextMenu, search }
+enum _CableBoxOverlay { none, dropdown, detail, contextMenu, guideOptions, search }
 
-class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSetStateMixin, WidgetsBindingObserver {
+class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
+    with MountedSetStateMixin, WidgetsBindingObserver, SingleTickerProviderStateMixin {
   // TiviMate 5.x measured palette / geometry (spec §2.2, §4.1): the
   // reference is 1920×1080; everything scales linearly from there.
   static const _background = Color(0xFF131619);
@@ -176,8 +202,8 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
   /// Programme cells: 320 px per 30 min at 1920 wide.
   static const _slotWidthAt1920 = 320.0;
 
-  /// Channel rows: 78 px pitch at 1080 high.
-  static const _rowHeightAt1080 = 78.0;
+  /// Channel rows: 64 px pitch at 1080 high.
+  static const _rowHeightAt1080 = 64.0;
 
   /// Channel column: number + logo tile + name.
   static const _channelColumnWidthAt1920 = 360.0;
@@ -185,8 +211,8 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
   /// Groups column width at 1920 wide.
   static const _groupsWidthAt1920 = 480.0;
 
-  /// Preview window: 640×360 at 1920×1080 (~⅓ screen wide).
-  static const _previewWidthAt1920 = 640.0;
+  /// Preview window: 638×360 at 1920×1080 (~⅓ screen wide).
+  static const _previewWidthAt1920 = 638.0;
   static const _previewHeightAt1080 = 360.0;
 
   static const _minutesPerSlot = 30;
@@ -223,6 +249,17 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
   final Set<String> _iptvEpgRefused = {};
   final Set<String> _iptvEpgLoadedEmpty = {};
   final Set<String> _iptvEpgLoadedEmptyRetried = {};
+
+  /// Synthesized "No information" hour blocks per settled-empty row,
+  /// keyed by scopeKey + window start. Cached so the list identity is
+  /// stable across builds — `_moveRow`'s `indexOf` breaks on a fresh
+  /// list per call. Cleared with the rest of the EPG state on a window
+  /// change (see `_resetIptvEpgState`).
+  final Map<String, List<LiveTvProgram>> _noInfoPlaceholderCache = {};
+
+  /// Channels whose EPG provenance has been logged for the current
+  /// window, so the diagnostic fires once per channel per window.
+  final Set<String> _epgProvenanceLogged = {};
   Object? _iptvEpgLastError;
   DateTime? _staleGuideUpdatedAt;
   DateTime? _staleGuideStampCheckedAt;
@@ -247,6 +284,36 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
   /// live-window drift check. The now-line and clock listen to this
   /// notifier directly — the tick never rebuilds the whole guide.
   final ValueNotifier<int> _nowTickNotifier = ValueNotifier<int>(0);
+
+  /// Bumped on pure focus moves (row/cell/zone changes that touch no
+  /// data) instead of a `setState` — the rows and the info pane listen
+  /// to this, so a focus move repaints only the affected rows, not the
+  /// whole grid. The focused fields are mutated directly before the
+  /// bump; the listeners read them when the bump lands.
+  final ValueNotifier<int> _focusVersionNotifier = ValueNotifier<int>(0);
+
+  /// Bumped when row DATA changes (EPG fetch completion, server-wide
+  /// programme load, hide/un-hide, window shift, record-dot changes,
+  /// parent-driven updates). Rows listen to this alongside the focus
+  /// notifier, so data changes still refresh them without a full
+  /// `setState` rebuild of every subtree.
+  final ValueNotifier<int> _dataVersionNotifier = ValueNotifier<int>(0);
+
+  /// The one listenable the rows and the info pane subscribe to: focus
+  /// moves, data changes, and the 30 s tick (past-dimming and the
+  /// info pane's remaining-minutes still need the tick).
+  late final Listenable _rowRebuildListenable = Listenable.merge([
+    _focusVersionNotifier,
+    _dataVersionNotifier,
+    _nowTickNotifier,
+  ]);
+
+  /// Per-row memoized builds, keyed by row index. The key captures
+  /// everything the row's subtree depends on; when it matches, the
+  /// identical widget instance is returned and the framework leaves
+  /// the subtree untouched.
+  final Map<int, (_CableBoxProgramRowKey, Widget)> _programRowMemo = {};
+  final Map<int, (_CableBoxChannelCellKey, Widget)> _channelCellMemo = {};
   Timer? _nowTickTimer;
   DateTime? _hiddenSince;
   bool _nowWasInWindow = true;
@@ -263,6 +330,14 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
 
   // Groups column.
   bool _groupsOpen = false;
+
+  /// Slide-in for the groups column: 225 ms ease-out, measured from
+  /// TiviMate video (~200–250 ms). The same animation shifts the whole
+  /// guide right as the column slides in. Closing is instant — the
+  /// column leaves the tree in the same frame and the controller jumps
+  /// back to 0, so there is no slide-out.
+  late final AnimationController _groupsSlideController;
+  late final Animation<double> _groupsSlide;
   CableBoxGroup _selectedGroup = const CableBoxAllChannelsGroup();
   String? _expandedServerId;
   int _groupsFocusIndex = 0;
@@ -279,6 +354,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
   /// the cursor left.
   Timer? _longLeftTimer;
   bool _longLeftFired = false;
+  bool _longLeftArmed = false;
 
   /// Memoized filtered channel list (1.2.17 lesson): filtering 55k rows
   /// on every focus-move rebuild would pay a full scan per frame. The
@@ -320,7 +396,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
   double get _previewWidth => _previewWidthAt1920 * _wScale;
   double get _previewHeight => _previewHeightAt1080 * _hScale;
   double get _headerHeight => 48 * _hScale;
-  double get _topBandHeight => _previewHeight + 32 * _hScale;
+  double get _topBandHeight => _previewHeight + 48 * _hScale;
 
   /// Pixels per second of guide time at the current width.
   double get _pxPerSecond => _slotWidth / (_minutesPerSlot * 60);
@@ -334,11 +410,11 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
   @override
   void initState() {
     super.initState();
+    _groupsSlideController = AnimationController(vsync: this, duration: const Duration(milliseconds: 225));
+    _groupsSlide = CurvedAnimation(parent: _groupsSlideController, curve: Curves.easeOut);
     _miniPlayer = LiveTvMiniPlayerController(playerFactory: widget.debugPlayerFactory);
     _miniPlayer.addListener(_onMiniPlayerChanged);
-    _selectedGroup = widget.initialFavorites
-        ? const CableBoxFavoritesGroup()
-        : const CableBoxAllChannelsGroup();
+    _selectedGroup = widget.initialFavorites ? const CableBoxFavoritesGroup() : const CableBoxAllChannelsGroup();
     _initTimeRange();
     _loadPrograms();
     _gridHorizontalController.addListener(_syncGridToHeader);
@@ -376,6 +452,10 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
       _focusedRow = filtered.length - 1;
       _resolveFocusedProgram();
     }
+    // The parent rebuilt (new channels, new favourite state, ...):
+    // the rows listen to the notifiers, not to the parent's build, so
+    // hand them the change. The memo keys decide what really rebuilds.
+    _dataVersionNotifier.value++;
   }
 
   @override
@@ -392,6 +472,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     _iptvEpgVersionListeners.clear();
     _selectLongPressController.dispose();
     _longLeftTimer?.cancel();
+    _groupsSlideController.dispose();
     _guideFocusNode.dispose();
     _gridVerticalController.dispose();
     _gridHorizontalController.removeListener(_syncGridToHeader);
@@ -400,6 +481,8 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     _gridHorizontalController.dispose();
     _headerHorizontalController.dispose();
     _nowTickNotifier.dispose();
+    _focusVersionNotifier.dispose();
+    _dataVersionNotifier.dispose();
     super.dispose();
   }
 
@@ -436,6 +519,8 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
       _gridEnd = _gridStart.add(const Duration(hours: _gridHours));
       _nowWasInWindow = _nowInWindow(DateTime.now());
     });
+    // The window moved: every block's position changed.
+    _dataVersionNotifier.value++;
     _loadPrograms();
   }
 
@@ -446,6 +531,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
       _focusedCell = -1;
       _focusedProgram = null;
     }
+    // Window AND focus changed (the focus reset above has no setState).
+    _dataVersionNotifier.value++;
+    _focusVersionNotifier.value++;
     _scrollToNow();
   }
 
@@ -534,6 +622,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
           }
         }
       });
+      // Server-wide programmes landed: the rows listen to the data
+      // notifier, not to this setState.
+      _dataVersionNotifier.value++;
       _scrollToNow(loadGeneration: loadGeneration);
     } catch (e, stackTrace) {
       if (!_isCurrentProgramLoad(loadGeneration)) return;
@@ -566,10 +657,56 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
   }
 
   /// The programmes for a channel in the current window. REAL programmes
-  /// only — the beta shows BLANK cells where there is no EPG (spec §6.5),
-  /// never "No information" blocks.
+  /// when there are any; for a settled-empty row, titled one-hour "No
+  /// information" blocks (TiviMate shows the same) instead of a blank
+  /// row. Failed/refused rows keep their notice and get no placeholders,
+  /// and a row still loading stays blank.
   List<LiveTvProgram> _getProgramsForChannel(LiveTvChannel channel) {
-    return _programsByChannelScope[liveTvChannelScopeKey(channel)] ?? const <LiveTvProgram>[];
+    final programs = _programsByChannelScope[liveTvChannelScopeKey(channel)] ?? const <LiveTvProgram>[];
+    if (programs.isNotEmpty) return programs;
+    final scopeKey = liveTvChannelScopeKey(channel);
+    if (_iptvEpgFailed.contains(scopeKey) || _iptvEpgRefused.contains(scopeKey)) {
+      return programs;
+    }
+    final settledEmpty = _iptvSupportFor(channel) != null
+        ? _iptvEpgLoadedEmpty.contains(scopeKey)
+        : (_hasLoadedOnce && !widget.isLoading);
+    if (!settledEmpty) return programs;
+    return _noInfoPlaceholders(channel, scopeKey);
+  }
+
+  /// One-hour "No information" blocks across the whole window, aligned
+  /// to clock hours like the old guide's hour placeholders. The blocks
+  /// are real programme entries (same tap target, same detail sheet)
+  /// with no invented title beyond the slot; the first/last partial
+  /// hours are clipped to the window edge.
+  List<LiveTvProgram> _noInfoPlaceholders(LiveTvChannel channel, String scopeKey) {
+    final cacheKey = '$scopeKey@$_gridStartEpoch';
+    final cached = _noInfoPlaceholderCache[cacheKey];
+    if (cached != null) return cached;
+    final blocks = <LiveTvProgram>[];
+    var hourStart = DateTime(_gridStart.year, _gridStart.month, _gridStart.day, _gridStart.hour);
+    var cursor = _gridStartEpoch;
+    while (cursor < _gridEndEpoch) {
+      final nextHour = hourStart.add(const Duration(hours: 1)).millisecondsSinceEpoch ~/ 1000;
+      final blockEnd = nextHour < _gridEndEpoch ? nextHour : _gridEndEpoch;
+      blocks.add(
+        LiveTvProgram(
+          key: 'no-info:${channel.key}:$cursor',
+          title: t.liveTv.cableBox.noInformation,
+          beginsAt: cursor,
+          endsAt: blockEnd,
+          channelIdentifier: channel.key,
+          serverId: channel.serverId,
+          serverName: channel.serverName,
+          isPlaceholder: true,
+        ),
+      );
+      cursor = blockEnd;
+      hourStart = hourStart.add(const Duration(hours: 1));
+    }
+    _noInfoPlaceholderCache[cacheKey] = blocks;
+    return blocks;
   }
 
   /// The IPTV live-TV support for [channel]'s server, or null when the
@@ -595,6 +732,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
       final channelKey = support.lastEpgBumpChannelKey;
       if (channelKey == null) {
         setState(() {});
+        // A global EPG bump (e.g. after Assign EPG): rows re-read
+        // their data through the notifier.
+        _dataVersionNotifier.value++;
         return;
       }
       _healIptvEpgRow(support, channelKey);
@@ -671,6 +811,29 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
               ];
             });
             if (rearmSweep) _scheduleEpgSweep();
+            // A row's programmes landed (or its settled-empty state):
+            // the rows listen to the data notifier, not to this setState.
+            _dataVersionNotifier.value++;
+            // Provenance diagnostic (1.6.40): name what the fetch
+            // actually returned for this channel, so a "No information"
+            // row can be traced to its source in the submitted debug
+            // log. Once per channel per window, at the same info level
+            // as the feed-blocked lines. The programme keys name the
+            // source (epg: = short-EPG, feed keys carry their prefix).
+            final provenanceKey = '$scopeKey@${requestStart.millisecondsSinceEpoch}';
+            if (!superseded && _epgProvenanceLogged.add(provenanceKey)) {
+              if (programs.isEmpty) {
+                appLogger.i(
+                  'CableBox EPG ${channel.key}: no programmes in window '
+                  '${requestStart.toIso8601String()}–${requestEnd.toIso8601String()} '
+                  '(short-EPG and feed both empty)',
+                );
+              } else {
+                final keys = programs.map((p) => p.key ?? '?').join(', ');
+                final titles = programs.map((p) => p.displayTitle).join(' | ');
+                appLogger.i('CableBox EPG ${channel.key}: ${programs.length} programmes keys=[$keys] titles=[$titles]');
+              }
+            }
             unawaited(_refreshStaleGuideStamp());
           })
           .catchError((Object e) async {
@@ -686,6 +849,8 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
               _iptvEpgLoadedEmpty.remove(scopeKey);
               _iptvEpgLastError = e;
             });
+            // The row's failed/refused flags changed: show its notice.
+            _dataVersionNotifier.value++;
             unawaited(_refreshStaleGuideStamp());
           }),
     );
@@ -697,6 +862,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     final scopeKey = liveTvChannelScopeKey(channel);
     if (await _isAnyIptvSupportIn403Cooldown()) {
       if (mounted) setState(() => _iptvEpgRefused.add(scopeKey));
+      _dataVersionNotifier.value++;
       return;
     }
     _iptvEpgRefused.remove(scopeKey);
@@ -705,6 +871,8 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     _iptvEpgLoadedEmpty.remove(scopeKey);
     _ensureIptvEpg(channel, force: true);
     if (mounted) setState(() {});
+    // The notice is gone and a fresh fetch is in flight.
+    _dataVersionNotifier.value++;
   }
 
   void _resetIptvEpgState() {
@@ -713,6 +881,8 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     _iptvEpgRefused.clear();
     _iptvEpgLoadedEmpty.clear();
     _iptvEpgLoadedEmptyRetried.clear();
+    _noInfoPlaceholderCache.clear();
+    _epgProvenanceLogged.clear();
     _iptvEpgLastError = null;
     _staleGuideUpdatedAt = null;
     _staleGuideStampCheckedAt = null;
@@ -930,6 +1100,8 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
       setState(() {
         _recordingOverrides = {..._recordingOverrides, for (final key in keys) key: isScheduled};
       });
+      // The record dot on the affected blocks changed.
+      _dataVersionNotifier.value++;
     }
     unawaited(_refreshScheduledRecordingKeys());
   }
@@ -952,6 +1124,8 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     );
     if (!_isCurrentProgramLoad(loadGeneration)) return;
     setState(() => _scheduledRecordingKeys = keys);
+    // The record dots re-read these keys.
+    _dataVersionNotifier.value++;
   }
 
   Set<String> _recordingKeysForProgram(LiveTvProgram program, {String? fallbackServerId}) {
@@ -1077,18 +1251,36 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     return 0;
   }
 
+  /// The one way to open or close the groups column. Opening slides
+  /// the column in over 225 ms ease-out while the guide shifts right;
+  /// closing drops the column in the same frame (the controller jumps
+  /// to 0, no reverse animation).
+  void _setGroupsOpen(bool open) {
+    if (open == _groupsOpen) return;
+    _groupsOpen = open;
+    if (open) {
+      _groupsSlideController.forward();
+    } else {
+      _groupsSlideController.value = 0;
+    }
+    setState(() {});
+  }
+
   /// Selecting a group filters the guide in memory — no re-fetch, no
   /// re-materialization — and lands focus on the first row.
   void _selectGroup(CableBoxGroup group) {
     setState(() {
       _selectedGroup = group;
-      _groupsOpen = false;
       _focusZone = _CableBoxZone.grid;
       _focusedRow = 0;
       _focusedCell = -1;
       _focusedProgram = null;
       _epgSweepPassesDone = 0;
     });
+    // New channels AND a focus reset: both row inputs changed.
+    _dataVersionNotifier.value++;
+    _focusVersionNotifier.value++;
+    _setGroupsOpen(false);
     _scheduleEpgSweep();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -1103,6 +1295,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     if (_hasFocus == hasFocus) return;
     if (!hasFocus) _resetSelectLongPressState();
     _hasFocus = hasFocus;
+    // The row highlight reads _hasFocus: a focus gain/loss must reach
+    // the rows even though no data changed.
+    _focusVersionNotifier.value++;
     setStateIfMounted(() {});
   }
 
@@ -1201,10 +1396,11 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
       if (event is KeyUpEvent) {
         if (!_groupsOpen) {
           setState(() {
-            _groupsOpen = true;
             _focusZone = _CableBoxZone.groups;
             _groupsFocusIndex = _groupRowIndexForGroup(_selectedGroup);
           });
+          _focusVersionNotifier.value++;
+          _setGroupsOpen(true);
         } else {
           widget.onNavigateUp?.call();
         }
@@ -1216,30 +1412,42 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     final selectResult = _handleFocusedSelectKey(event);
     if (selectResult != KeyEventResult.ignored) return selectResult;
 
-    // Context-menu key opens the context menu for the focused target.
+    // Context-menu key opens Guide options (TiviMate's guide menu),
+    // not the channel context menu — that stays on long-OK.
     if (key.isContextMenuKey && event.isActionable) {
-      _openContextMenuForFocused();
+      _openGuideOptions();
       return KeyEventResult.handled;
     }
 
-    // Long-Left (hold Left > 500 ms) jumps to now. Tracked before the
-    // actionable gate: the KeyUp that ends the hold must cancel the
-    // timer, and a fired hold swallows the KeyUp so it cannot also
-    // move the cursor left. Repeats while held are swallowed too —
-    // holding Left means "jump to now", not "repeat left".
+    // Holding Left repeats left like Right repeats right; a long hold
+    // at the leftmost cell — and only there — jumps to now after
+    // 500 ms. Tracked before the actionable gate: the KeyUp that ends
+    // the hold must cancel the timer, and a fired hold swallows the
+    // KeyUp so it cannot also move the cursor left. Repeats during a
+    // jump-to-now hold are swallowed; repeats anywhere else fall
+    // through and move left cell by cell. Repeats with the groups
+    // column open are swallowed too, so a hold cannot fire the
+    // rail navigation over and over.
     if (key.isLeftKey) {
       if (event is KeyDownEvent) {
         _longLeftTimer?.cancel();
         _longLeftFired = false;
-        _longLeftTimer = Timer(const Duration(milliseconds: 500), () {
-          if (!mounted) return;
-          _longLeftFired = true;
-          _jumpToNow();
-        });
+        _longLeftArmed = false;
+        if (_focusZone == _CableBoxZone.grid && _focusedCell < 0) {
+          _longLeftArmed = true;
+          _longLeftTimer = Timer(const Duration(milliseconds: 500), () {
+            if (!mounted) return;
+            _longLeftFired = true;
+            _jumpToNow();
+          });
+        }
       } else if (event is KeyRepeatEvent) {
-        return KeyEventResult.handled;
+        if (_longLeftArmed || _focusZone == _CableBoxZone.groups) {
+          return KeyEventResult.handled;
+        }
       } else if (event is KeyUpEvent) {
         _longLeftTimer?.cancel();
+        _longLeftArmed = false;
         if (_longLeftFired) {
           _longLeftFired = false;
           return KeyEventResult.handled;
@@ -1282,9 +1490,10 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     if (key.isRightKey) {
       // RIGHT returns to the grid, keeping the current selection.
       setState(() {
-        _groupsOpen = false;
         _focusZone = _CableBoxZone.grid;
       });
+      _focusVersionNotifier.value++;
+      _setGroupsOpen(false);
       _guideFocusNode.requestFocus();
       return KeyEventResult.handled;
     }
@@ -1320,11 +1529,10 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
         final program = _findCurrentProgram(_focusedRow);
         if (program != null) {
           final programs = _getProgramsForChannel(filtered[_focusedRow]);
-          setState(() {
-            _focusedCell = programs.indexOf(program);
-            _focusedProgram = program;
-          });
+          _focusedCell = programs.indexOf(program);
+          _focusedProgram = program;
           _ensureProgramVisible();
+          _focusVersionNotifier.value++;
         }
       } else {
         _moveToAdjacentProgram(forward: true);
@@ -1334,18 +1542,18 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     if (key.isLeftKey) {
       if (_focusedCell >= 0) {
         if (!_moveToAdjacentProgram(forward: false)) {
-          setState(() {
-            _focusedCell = -1;
-            _focusedProgram = null;
-          });
+          _focusedCell = -1;
+          _focusedProgram = null;
+          _focusVersionNotifier.value++;
         }
       } else {
         // LEFT at the leftmost cell opens the groups column.
         setState(() {
-          _groupsOpen = true;
           _focusZone = _CableBoxZone.groups;
           _groupsFocusIndex = _groupRowIndexForGroup(_selectedGroup);
         });
+        _focusVersionNotifier.value++;
+        _setGroupsOpen(true);
       }
       return KeyEventResult.handled;
     }
@@ -1393,29 +1601,32 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
 
   /// Move the focused row by [delta] rows, wrapping at both ends.
   /// A focused programme keeps its time anchor on the new row; a row
-  /// with nothing at that time lands on its channel cell.
+  /// with nothing at that time lands on its channel cell. A pure focus
+  /// move: the fields are mutated directly and the focus notifier is
+  /// bumped (after the scroll jumps, so the rows read the fresh
+  /// offset) instead of a `setState` — only the two affected rows
+  /// rebuild (1.6.40 item 13).
   void _moveRow(int delta) {
     final filtered = _filteredChannels;
     if (filtered.isEmpty) return;
     var row = (_focusedRow + delta) % filtered.length;
     if (row < 0) row += filtered.length;
     final anchor = _focusedProgram;
-    setState(() {
-      _focusedRow = row;
-      if (_focusedCell >= 0) {
-        final next = anchor == null ? _findCurrentProgram(row) : _programNearTime(row, _programAnchorEpoch(anchor));
-        if (next != null) {
-          final programs = _getProgramsForChannel(filtered[row]);
-          _focusedCell = programs.indexOf(next);
-          _focusedProgram = next;
-        } else {
-          _focusedCell = -1;
-          _focusedProgram = null;
-        }
+    _focusedRow = row;
+    if (_focusedCell >= 0) {
+      final next = anchor == null ? _findCurrentProgram(row) : _programNearTime(row, _programAnchorEpoch(anchor));
+      if (next != null) {
+        final programs = _getProgramsForChannel(filtered[row]);
+        _focusedCell = programs.indexOf(next);
+        _focusedProgram = next;
+      } else {
+        _focusedCell = -1;
+        _focusedProgram = null;
       }
-    });
+    }
     _ensureRowVisible(row);
     if (_focusedCell >= 0) _ensureProgramVisible();
+    _focusVersionNotifier.value++;
   }
 
   /// Move one programme left/right in the focused row. Returns false
@@ -1435,22 +1646,20 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
           if (_focusedRow >= _filteredChannels.length) return;
           final after = _getProgramsForChannel(_filteredChannels[_focusedRow]);
           if (after.isNotEmpty) {
-            setState(() {
-              _focusedCell = 0;
-              _focusedProgram = after.first;
-            });
+            _focusedCell = 0;
+            _focusedProgram = after.first;
             _ensureProgramVisible();
+            _focusVersionNotifier.value++;
           }
         });
         return true;
       }
       return false;
     }
-    setState(() {
-      _focusedCell = next;
-      _focusedProgram = programs[next];
-    });
+    _focusedCell = next;
+    _focusedProgram = programs[next];
     _ensureProgramVisible();
+    _focusVersionNotifier.value++;
     return true;
   }
 
@@ -1517,11 +1726,18 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
   /// fullscreen directly.
   void _tuneOrFullscreen(LiveTvChannel channel) {
     final playing = _miniPlayer.channel;
-    if (playing != null &&
-        liveTvChannelScopeKey(playing) == liveTvChannelScopeKey(channel) &&
-        _miniPlayer.status == LiveTvMiniPlayerStatus.active) {
-      unawaited(_openFullscreen());
-      return;
+    if (playing != null && liveTvChannelScopeKey(playing) == liveTvChannelScopeKey(channel)) {
+      if (_miniPlayer.status == LiveTvMiniPlayerStatus.active) {
+        unawaited(_openFullscreen());
+        return;
+      }
+      if (_miniPlayer.status == LiveTvMiniPlayerStatus.failed) {
+        // A failed preview must not trap the user: OK on it goes
+        // fullscreen anyway — the full player attempts the tune with
+        // its own path instead of retrying the dead preview stream.
+        unawaited(_openFullscreen());
+        return;
+      }
     }
     unawaited(_tunePreview(channel));
   }
@@ -1594,6 +1810,10 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     });
   }
 
+  void _openGuideOptions() {
+    setState(() => _overlay = _CableBoxOverlay.guideOptions);
+  }
+
   void _openSearch() {
     setState(() => _overlay = _CableBoxOverlay.search);
   }
@@ -1618,6 +1838,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
       _focusedProgram = null;
       _focusZone = _CableBoxZone.grid;
     });
+    _focusVersionNotifier.value++;
     _guideFocusNode.requestFocus();
     _tuneOrFullscreen(channel);
   }
@@ -1629,6 +1850,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
       _focusedProgram = null;
       _focusZone = _CableBoxZone.grid;
     });
+    _focusVersionNotifier.value++;
     _openContextMenuForFocused();
   }
 
@@ -1639,6 +1861,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
       _focusedProgram = program;
       _focusZone = _CableBoxZone.grid;
     });
+    _focusVersionNotifier.value++;
     _guideFocusNode.requestFocus();
     _activateFocused();
   }
@@ -1650,6 +1873,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
       _focusedProgram = program;
       _focusZone = _CableBoxZone.grid;
     });
+    _focusVersionNotifier.value++;
     _openContextMenuForFocused();
   }
 
@@ -1670,13 +1894,22 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
       // preview rect itself is transparent while a channel plays.
       child: Stack(
         children: [
-          Column(
-            children: [
-              _buildTopBand(),
-              _buildHeaderRow(),
-              _buildStatusStrip(),
-              Expanded(child: _buildGridArea(filtered)),
-            ],
+          // The whole guide shifts right as the groups column slides
+          // in (TiviMate behaviour — the column never covers a static
+          // grid). Transform only, no layout.
+          AnimatedBuilder(
+            animation: _groupsSlide,
+            builder: (context, child) {
+              return Transform.translate(offset: Offset(_groupsWidth * _groupsSlide.value, 0), child: child);
+            },
+            child: Column(
+              children: [
+                _buildTopBand(),
+                _buildHeaderRow(),
+                _buildStatusStrip(),
+                Expanded(child: _buildGridArea(filtered)),
+              ],
+            ),
           ),
           if (_groupsOpen) _buildGroupsColumn(),
           // Tap-outside barrier for the dropdown / detail / context
@@ -1785,6 +2018,31 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
                     _closeOverlay();
                     _openRecordingsFullScreen();
                   },
+                  onOpenExternalPlayer: (channel) {
+                    _closeOverlay();
+                    _openExternalPlayerForMenu(channel);
+                  },
+                  canOpenExternalPlayer: _iptvSupportFor(_menuTarget!.channel) != null,
+                  onOpenSettings: () {
+                    _closeOverlay();
+                    _openSettingsForMenu();
+                  },
+                  onClose: _closeOverlay,
+                ),
+              ),
+            ),
+          if (_overlay == _CableBoxOverlay.guideOptions)
+            Positioned(
+              right: 16,
+              top: 16,
+              bottom: 16,
+              child: SizedBox(
+                width: 512 * _wScale,
+                child: CableBoxGuideOptions(
+                  onManageGroups: () {
+                    _closeOverlay();
+                    _manageVisibilityForMenu();
+                  },
                   onClose: _closeOverlay,
                 ),
               ),
@@ -1816,7 +2074,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     return SizedBox(
       height: _topBandHeight,
       child: Padding(
-        padding: EdgeInsets.all(16 * _wScale),
+        padding: EdgeInsets.symmetric(horizontal: 32 * _wScale, vertical: 24 * _hScale),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1834,7 +2092,6 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
       listenable: _miniPlayer,
       builder: (context, _) {
         final status = _miniPlayer.status;
-        final channel = _miniPlayer.channel;
         final player = _miniPlayer.player;
         // Black until tuned; transparent while playing so the native
         // video plane shows through (see the build comment above).
@@ -1852,18 +2109,6 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
                 const Center(child: CircularProgressIndicator(color: _accent)),
               if (status == LiveTvMiniPlayerStatus.failed) _buildPreviewFailedCard(),
               if (status == LiveTvMiniPlayerStatus.stopped) _buildPreviewStoppedCard(),
-              if (isPlaying && channel != null)
-                Positioned(
-                  left: 12,
-                  right: 12,
-                  bottom: 8,
-                  child: Text(
-                    channel.displayName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: Colors.white, fontSize: 15 * _hScale, fontWeight: FontWeight.w600),
-                  ),
-                ),
             ],
           ),
         );
@@ -1875,6 +2120,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     final channel = _miniPlayer.channel;
     final isMissingRecording = _miniPlayer.failureKind == LiveTvMiniPlayerFailureKind.missingRecording;
     final isLineBusy = _miniPlayer.failureKind == LiveTvMiniPlayerFailureKind.lineBusy;
+    final httpStatus = _miniPlayer.lastHttpStatus;
     final message = isMissingRecording
         ? (channel == null
               ? t.liveTv.failedToStartChannel
@@ -1895,13 +2141,25 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(message, style: const TextStyle(color: Colors.white, fontSize: 15)),
+          if (httpStatus != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              t.liveTv.cableBox.failedHttpStatus(status: httpStatus),
+              style: const TextStyle(color: Color(0xFF9AA0A6), fontSize: 14),
+            ),
+          ],
           const SizedBox(height: 12),
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
               if (isMissingRecording)
                 _PreviewPaneButton(label: t.iptv.miniPlayerWatchLive, onPressed: _watchPreviewLive),
-              if (isMissingRecording) const SizedBox(width: 8),
               _PreviewPaneButton(label: t.common.retry, onPressed: _resumePreview),
+              _PreviewPaneButton(
+                label: t.liveTv.cableBox.watchFullscreen,
+                onPressed: () => unawaited(_openFullscreen()),
+              ),
             ],
           ),
         ],
@@ -1925,7 +2183,17 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     );
   }
 
+  /// The info pane follows focus through the notifiers (1.6.40 item
+  /// 13): it reads `_focusedProgram`, which the focus moves mutate
+  /// directly before bumping the focus notifier.
   Widget _buildInfoPane() {
+    return ListenableBuilder(
+      listenable: _rowRebuildListenable,
+      builder: (context, _) => _buildInfoPaneContent(),
+    );
+  }
+
+  Widget _buildInfoPaneContent() {
     final target = _focusedTarget();
     final channel = target?.channel;
     final program = target?.program ?? (channel != null ? _findCurrentProgram(_focusedRow) : null);
@@ -1933,61 +2201,70 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     return Container(
       color: _background,
       padding: EdgeInsets.symmetric(horizontal: 16 * _wScale, vertical: 8 * _hScale),
-      child: Column(
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (program != null) ...[
-            Text(
-              program.displayTitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: Colors.white, fontSize: 22 * _hScale, fontWeight: FontWeight.w600),
-            ),
-            SizedBox(height: 4 * _hScale),
-            Row(
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  _formatTimeRange(program),
-                  style: TextStyle(color: _headerText, fontSize: 15 * _hScale),
-                ),
-                if (program.isCurrentlyAiring) ...[
-                  SizedBox(width: 8 * _wScale),
-                  _livePill(),
-                  SizedBox(width: 8 * _wScale),
+                if (program != null) ...[
                   Text(
-                    t.liveTv.cableBox.minutesRemaining(minutes: _minutesRemaining(program)),
-                    style: TextStyle(color: Colors.white, fontSize: 15 * _hScale),
+                    program.displayTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: Colors.white, fontSize: 34 * _hScale, fontWeight: FontWeight.w600),
+                  ),
+                  SizedBox(height: 4 * _hScale),
+                  Row(
+                    children: [
+                      Text(
+                        _formatTimeRange(program),
+                        style: TextStyle(color: _headerText, fontSize: 15 * _hScale),
+                      ),
+                      if (program.isCurrentlyAiring) ...[
+                        SizedBox(width: 8 * _wScale),
+                        _dashProgressPill(program),
+                        SizedBox(width: 8 * _wScale),
+                        Text(
+                          t.liveTv.cableBox.minutesRemaining(minutes: _minutesRemaining(program)),
+                          style: TextStyle(color: Colors.white, fontSize: 15 * _hScale),
+                        ),
+                      ],
+                    ],
+                  ),
+                  SizedBox(height: 6 * _hScale),
+                  Text(
+                    program.summary ?? '',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: const Color(0xFFD7DADD), fontSize: 15 * _hScale),
+                  ),
+                ] else if (channel != null) ...[
+                  Text(
+                    channel.displayName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: Colors.white, fontSize: 34 * _hScale, fontWeight: FontWeight.w600),
+                  ),
+                  SizedBox(height: 6 * _hScale),
+                  Text(
+                    t.liveTv.noInformationAvailable,
+                    style: TextStyle(color: _mutedText, fontSize: 15 * _hScale),
+                  ),
+                ] else ...[
+                  Text(
+                    t.liveTv.noChannels,
+                    style: TextStyle(color: _mutedText, fontSize: 15 * _hScale),
                   ),
                 ],
               ],
             ),
-            SizedBox(height: 6 * _hScale),
-            Text(
-              program.summary ?? '',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: const Color(0xFFD7DADD), fontSize: 15 * _hScale),
-            ),
-          ] else if (channel != null) ...[
-            Text(
-              channel.displayName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: Colors.white, fontSize: 22 * _hScale, fontWeight: FontWeight.w600),
-            ),
-            SizedBox(height: 6 * _hScale),
-            Text(
-              t.liveTv.noInformationAvailable,
-              style: TextStyle(color: _mutedText, fontSize: 15 * _hScale),
-            ),
-          ] else ...[
-            Text(
-              t.liveTv.noChannels,
-              style: TextStyle(color: _mutedText, fontSize: 15 * _hScale),
-            ),
-          ],
-          const Spacer(),
-          Row(
+          ),
+          SizedBox(width: 12 * _wScale),
+          // Star top-right, with the group label directly below it.
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               InkWell(
                 onTap: channel == null ? null : () => widget.onToggleFavorite?.call(channel),
@@ -2001,12 +2278,14 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
                   ),
                 ),
               ),
-              SizedBox(width: 8 * _wScale),
-              Expanded(
+              SizedBox(height: 2 * _hScale),
+              SizedBox(
+                width: 200 * _wScale,
                 child: Text(
                   _selectedGroupLabel,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
                   style: TextStyle(color: _mutedText, fontSize: 14 * _hScale),
                 ),
               ),
@@ -2032,13 +2311,31 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     return math.max(0, ((endsAt - now) / 60).ceil());
   }
 
-  Widget _livePill() {
+  /// TiviMate-style progress dash: a short track whose blue fill is the
+  /// elapsed fraction of the airing programme. The remaining minutes
+  /// sit next to it in the time row.
+  Widget _dashProgressPill(LiveTvProgram program) {
+    final start = program.startTime;
+    final end = program.endTime;
+    var fraction = 0.0;
+    if (start != null && end != null) {
+      final total = end.difference(start).inMilliseconds;
+      final elapsed = DateTime.now().difference(start).inMilliseconds;
+      fraction = total > 0 ? (elapsed / total).clamp(0.0, 1.0) : 0.0;
+    }
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(color: _accent, borderRadius: BorderRadius.circular(10)),
-      child: Text(
-        t.liveTv.live,
-        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700),
+      key: const Key('cable-box-dash-pill'),
+      width: 56 * _wScale,
+      height: 6 * _hScale,
+      decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.25), borderRadius: BorderRadius.circular(3)),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: FractionallySizedBox(
+          widthFactor: fraction,
+          child: Container(
+            decoration: BoxDecoration(color: _accent, borderRadius: BorderRadius.circular(3)),
+          ),
+        ),
       ),
     );
   }
@@ -2308,13 +2605,36 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     if (support == null) return;
     await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (_) => IptvEpgAssignScreen(
-          support: support,
-          channelKey: channel.key,
-          channelName: channel.title ?? channel.key,
-        ),
+        builder: (_) =>
+            IptvEpgAssignScreen(support: support, channelKey: channel.key, channelName: channel.title ?? channel.key),
       ),
     );
+  }
+
+  /// Open the channel in an external player. IPTV only: the URL is a
+  /// static direct-play URL. Plex/Jellyfin sessions must stay alive
+  /// for their transcode URLs, and the external player has no
+  /// session-keeping path — so those channels never get the row.
+  /// Note: the raw panel URL bypasses the tunnel proxy, so on a WiFi
+  /// that blocks the panel it will refuse the same way the preview
+  /// does; the row is still the user's choice (e.g. on mobile data).
+  Future<void> _openExternalPlayerForMenu(LiveTvChannel channel) async {
+    final support = _iptvSupportFor(channel);
+    if (support == null) return;
+    final session = await support.startPlayback(channel.key);
+    if (session == null) return;
+    try {
+      final url = await session.streamUrlAt();
+      if (url == null || url.isEmpty) return;
+      if (!mounted) return;
+      await ExternalPlayerService.launch(context: context, videoUrl: url);
+    } finally {
+      await session.discard();
+    }
+  }
+
+  Future<void> _openSettingsForMenu() async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
   }
 
   Future<void> _manageVisibilityForMenu() async {
@@ -2376,6 +2696,8 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
         _focusedCell = -1;
         _focusedProgram = null;
       });
+      _dataVersionNotifier.value++;
+      _focusVersionNotifier.value++;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         final after = _filteredChannels.indexWhere(
@@ -2387,6 +2709,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
             _focusedCell = -1;
             _focusedProgram = null;
           });
+          _focusVersionNotifier.value++;
           _ensureRowVisible(after);
         }
       });
@@ -2397,6 +2720,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
       _focusedCell = -1;
       _focusedProgram = null;
     });
+    _focusVersionNotifier.value++;
     _ensureRowVisible(index);
   }
 
@@ -2411,6 +2735,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
         _focusedCell = index;
         _focusedProgram = programs[index];
       });
+      _focusVersionNotifier.value++;
       _ensureProgramVisible();
     });
   }
@@ -2590,10 +2915,30 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     );
   }
 
+  /// A channel cell, listening to the focus/data/tick notifiers instead
+  /// of rebuilding on every `setState` (1.6.40 item 13) — same memo
+  /// rule as the programme rows.
   Widget _buildChannelCell(LiveTvChannel channel, int row) {
-    final isFocusedRow = _focusZone == _CableBoxZone.grid && _hasFocus && _focusedRow == row;
-    final isFocused = isFocusedRow && _focusedCell == -1;
+    return ListenableBuilder(
+      listenable: _rowRebuildListenable,
+      builder: (context, _) => _channelCellMemoized(channel, row),
+    );
+  }
+
+  Widget _channelCellMemoized(LiveTvChannel channel, int row) {
+    final scopeKey = liveTvChannelScopeKey(channel);
+    final isFocused =
+        _focusZone == _CableBoxZone.grid && _hasFocus && _focusedRow == row && _focusedCell == -1;
     final isFavorite = widget.isFavoriteChannel?.call(channel) ?? false;
+    final key = (scopeKey, isFocused, isFavorite, _rowHeight);
+    final cached = _channelCellMemo[row];
+    if (cached != null && cached.$1 == key) return cached.$2;
+    final built = _buildChannelCellContent(channel, row, isFocused, isFavorite);
+    _channelCellMemo[row] = (key, built);
+    return built;
+  }
+
+  Widget _buildChannelCellContent(LiveTvChannel channel, int row, bool isFocused, bool isFavorite) {
     final client = _clientForChannel(channel);
     return SizedBox(
       height: _rowHeight,
@@ -2643,11 +2988,11 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     );
   }
 
-  /// Logo tile, 56×48 at the reference size. Falls back to the channel's
+  /// Logo tile, 84×56 at the reference size. Falls back to the channel's
   /// initials when there is no logo.
   Widget _buildLogoTile(LiveTvChannel channel, MediaServerClient? client, bool isFocused) {
-    final width = 56 * _wScale;
-    final height = 48 * _hScale;
+    final width = 84 * _wScale;
+    final height = 56 * _hScale;
     final child = channel.thumb != null && client != null
         ? OptimizedMediaImage.thumb(
             client: client,
@@ -2687,7 +3032,19 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     return letters.substring(0, math.min(2, letters.length)).toUpperCase();
   }
 
+  /// A programme row, listening to the focus/data/tick notifiers instead
+  /// of rebuilding on every `setState` (1.6.40 item 13). The builder
+  /// re-runs on a bump, but the memo key decides whether the subtree
+  /// really rebuilds — a focus move repaints only the rows whose key
+  /// changed.
   Widget _buildProgramRow(LiveTvChannel channel, int row) {
+    return ListenableBuilder(
+      listenable: _rowRebuildListenable,
+      builder: (context, _) => _programRowMemoized(channel, row),
+    );
+  }
+
+  Widget _programRowMemoized(LiveTvChannel channel, int row) {
     // Lazy per-visible-row EPG fetch (same rule as the usual guide).
     _ensureIptvEpg(channel);
     final programs = _getProgramsForChannel(channel);
@@ -2700,6 +3057,48 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
     final viewportWidth = MediaQuery.sizeOf(context).width - _channelColumnWidth;
     final visibleStart = _gridStartEpoch + ((hOffset - _slotWidth) / _pxPerSecond).floor();
     final visibleEnd = _gridStartEpoch + ((hOffset + viewportWidth + _slotWidth) / _pxPerSecond).ceil();
+    final focusOnRow = _focusZone == _CableBoxZone.grid && _hasFocus && _focusedRow == row;
+    final focusedCell = focusOnRow ? _focusedCell : -1;
+    // Past/current fingerprint: the 30 s tick must still re-dim blocks
+    // whose programmes end — and only those rows rebuild.
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final fingerprint = StringBuffer();
+    for (final program in programs) {
+      final pEnd = program.endsAt ?? _gridEndEpoch;
+      final pStart = program.beginsAt ?? _gridStartEpoch;
+      if (pEnd > visibleStart && pStart < visibleEnd) {
+        fingerprint.write(pEnd <= now ? 'p' : (program.isCurrentlyAiring ? 'c' : 'f'));
+      }
+    }
+    final key = (
+      programs: programs,
+      programsLength: programs.length,
+      focusOnRow: focusOnRow,
+      focusedCell: focusedCell,
+      refused: isRefused,
+      failed: isFailed,
+      rowHeight: _rowHeight,
+      visibleStart: visibleStart,
+      visibleEnd: visibleEnd,
+      pastFingerprint: fingerprint.toString(),
+      scopeKey: scopeKey,
+    );
+    final cached = _programRowMemo[row];
+    if (cached != null && cached.$1 == key) return cached.$2;
+    final built = _buildProgramRowContent(channel, row, programs, isRefused, isFailed, visibleStart, visibleEnd);
+    _programRowMemo[row] = (key, built);
+    return built;
+  }
+
+  Widget _buildProgramRowContent(
+    LiveTvChannel channel,
+    int row,
+    List<LiveTvProgram> programs,
+    bool isRefused,
+    bool isFailed,
+    int visibleStart,
+    int visibleEnd,
+  ) {
     return SizedBox(
       height: _rowHeight,
       child: Stack(
@@ -2709,15 +3108,19 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
                 (programs[i].beginsAt ?? _gridStartEpoch) < visibleEnd)
               _buildProgramBlock(channel, programs[i], row, i),
           if (isRefused)
-            _buildRowNotice(t.liveTv.cableBox.panelRefused)
+            _buildRowNotice(t.liveTv.cableBox.panelRefused, onAssignEpg: () => _assignEpgForMenu(channel))
           else if (isFailed && programs.isEmpty)
-            _buildRowNotice(t.liveTv.guideLoadFailed, onTap: () => _retryIptvEpg(channel)),
+            _buildRowNotice(
+              t.liveTv.guideLoadFailed,
+              onTap: () => _retryIptvEpg(channel),
+              onAssignEpg: () => _assignEpgForMenu(channel),
+            ),
         ],
       ),
     );
   }
 
-  Widget _buildRowNotice(String text, {VoidCallback? onTap}) {
+  Widget _buildRowNotice(String text, {VoidCallback? onTap, VoidCallback? onAssignEpg}) {
     final label = Align(
       alignment: Alignment.centerLeft,
       child: Padding(
@@ -2730,8 +3133,24 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
         ),
       ),
     );
-    if (onTap == null) return label;
-    return GestureDetector(onTap: onTap, child: label);
+    final tappable = onTap == null ? label : GestureDetector(onTap: onTap, child: label);
+    if (onAssignEpg == null) return tappable;
+    return Row(
+      children: [
+        Expanded(child: tappable),
+        GestureDetector(
+          onTap: onAssignEpg,
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12 * _wScale),
+            child: Text(
+              t.liveTv.cableBox.assignEpg,
+              maxLines: 1,
+              style: TextStyle(color: _accent, fontSize: 14 * _hScale, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _buildProgramBlock(LiveTvChannel channel, LiveTvProgram program, int row, int cell) {
@@ -2813,37 +3232,43 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen> with MountedSe
       top: 0,
       bottom: 0,
       width: _groupsWidth,
-      child: Container(
-        decoration: BoxDecoration(
-          color: _background,
-          border: Border(right: BorderSide(color: _panel, width: 1)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: EdgeInsets.fromLTRB(16 * _wScale, 20 * _hScale, 16 * _wScale, 8 * _hScale),
-              child: Text(
-                t.liveTv.cableBox.groups,
-                style: TextStyle(color: Colors.white, fontSize: 20 * _hScale, fontWeight: FontWeight.w700),
+      child: AnimatedBuilder(
+        animation: _groupsSlide,
+        builder: (context, child) {
+          return Transform.translate(offset: Offset(-_groupsWidth * (1 - _groupsSlide.value), 0), child: child);
+        },
+        child: Container(
+          decoration: BoxDecoration(
+            color: _background,
+            border: Border(right: BorderSide(color: _panel, width: 1)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: EdgeInsets.fromLTRB(16 * _wScale, 20 * _hScale, 16 * _wScale, 8 * _hScale),
+                child: Text(
+                  t.liveTv.cableBox.groups,
+                  style: TextStyle(color: Colors.white, fontSize: 20 * _hScale, fontWeight: FontWeight.w700),
+                ),
               ),
-            ),
-            Expanded(
-              child: ListView.builder(
-                itemExtent: 64 * _hScale,
-                itemCount: rows.length,
-                itemBuilder: (context, i) {
-                  final row = rows[i];
-                  final isFocused = _focusZone == _CableBoxZone.groups && _groupsFocusIndex == i;
-                  if (row is _GroupServerHeaderRow) {
-                    return _buildGroupHeaderRow(row, isFocused);
-                  }
-                  final item = row as _GroupItemRow;
-                  return _buildGroupItemRow(item, isFocused, item.group == _selectedGroup);
-                },
+              Expanded(
+                child: ListView.builder(
+                  itemExtent: 64 * _hScale,
+                  itemCount: rows.length,
+                  itemBuilder: (context, i) {
+                    final row = rows[i];
+                    final isFocused = _focusZone == _CableBoxZone.groups && _groupsFocusIndex == i;
+                    if (row is _GroupServerHeaderRow) {
+                      return _buildGroupHeaderRow(row, isFocused);
+                    }
+                    final item = row as _GroupItemRow;
+                    return _buildGroupItemRow(item, isFocused, item.group == _selectedGroup);
+                  },
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

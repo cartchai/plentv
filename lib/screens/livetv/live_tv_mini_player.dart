@@ -287,6 +287,12 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   /// What kind of failure ended the current tune.
   LiveTvMiniPlayerFailureKind get failureKind => _failureKind;
 
+  /// The panel's HTTP answer for the current tune, when the player's
+  /// log named one (build #17 latch). Exposed so the guide's failed
+  /// card can name the failure kind (403 vs 458 vs 404) instead of a
+  /// generic line. Null when the log named none.
+  int? get lastHttpStatus => _lastHttpStatus;
+
   /// Title of the programme a catch-up tune is replaying, if any.
   String? get catchUpProgrammeTitle => _catchUpProgrammeTitle;
 

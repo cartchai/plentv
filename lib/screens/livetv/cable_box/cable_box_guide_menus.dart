@@ -9,8 +9,8 @@
 //
 // Colours / geometry (TiviMate 5.x, measured — spec §2.2, §4.1): bg
 // #131619, panel #232629, cells #1B1E21, accent #2196F3, header
-// #90CAF9, focus = white pill. Section headers blue 28 px, menu rows
-// 80 px pitch, context sheet 512 px wide.
+// #90CAF9, focus = white pill. Section headers blue 20 px, menu rows
+// 56 px pitch, context sheet 512 px wide.
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -571,8 +571,8 @@ class _DetailButton extends StatelessWidget {
 /// page inside the same sheet (Assign EPG, EPG details, Hide/Show
 /// category); BACK on that page returns to the main page. Manage
 /// Favorites and Reorder channels are phase 2 — deliberately absent.
-/// There is no "Open in external player" row: PlenTV has no
-/// external-player path for live TV.
+/// The programme section also offers "Open in external player"
+/// (IPTV only), and Settings sits at the very top.
 class CableBoxContextMenu extends StatefulWidget {
   const CableBoxContextMenu({
     super.key,
@@ -595,6 +595,9 @@ class CableBoxContextMenu extends StatefulWidget {
     required this.onAssignEpg,
     required this.onManageVisibility,
     required this.onOpenRecordings,
+    required this.onOpenExternalPlayer,
+    required this.canOpenExternalPlayer,
+    required this.onOpenSettings,
     required this.onClose,
   });
 
@@ -617,6 +620,15 @@ class CableBoxContextMenu extends StatefulWidget {
   final void Function(LiveTvChannel channel) onAssignEpg;
   final VoidCallback onManageVisibility;
   final VoidCallback onOpenRecordings;
+
+  /// Open the focused programme's channel in an external player.
+  /// IPTV only — the row is hidden for Plex/Jellyfin, whose transcode
+  /// URLs need a live session the external player cannot keep.
+  final void Function(LiveTvChannel channel) onOpenExternalPlayer;
+  final bool canOpenExternalPlayer;
+
+  /// Open the app settings.
+  final VoidCallback onOpenSettings;
   final VoidCallback onClose;
 
   @override
@@ -727,8 +739,19 @@ class _CableBoxContextMenuState extends State<CableBoxContextMenu> {
       return entries;
     }
 
+    entries.add(_MenuRow(label: t.common.settings, icon: Symbols.settings_rounded, onActivate: widget.onOpenSettings));
+
     if (target.program != null) {
       entries.add(_MenuHeader(t.liveTv.cableBox.programSection));
+      if (widget.canOpenExternalPlayer) {
+        entries.add(
+          _MenuRow(
+            label: t.externalPlayer.playInExternalPlayer,
+            icon: Symbols.open_in_new_rounded,
+            onActivate: () => widget.onOpenExternalPlayer(channel),
+          ),
+        );
+      }
       if (widget.dvrApplies) {
         entries.add(
           _MenuRow(
@@ -770,6 +793,15 @@ class _CableBoxContextMenuState extends State<CableBoxContextMenu> {
             widget.onHideChannel!(channel);
             widget.onClose();
           },
+        ),
+      );
+    }
+    if (widget.canAssignEpg) {
+      entries.add(
+        _MenuRow(
+          label: t.liveTv.cableBox.assignEpg,
+          icon: Symbols.link_rounded,
+          onActivate: () => widget.onAssignEpg(channel),
         ),
       );
     }
@@ -856,23 +888,19 @@ class _CableBoxContextMenuState extends State<CableBoxContextMenu> {
               for (final entry in entries)
                 switch (entry) {
                   _MenuHeader(label: final label) => Container(
-                    height: 48 * hScale,
+                    height: 36 * hScale,
                     alignment: Alignment.centerLeft,
                     padding: EdgeInsets.symmetric(horizontal: 20 * _wScale(context)),
                     child: Text(
                       label,
-                      style: TextStyle(
-                        color: _accent,
-                        fontSize: 28 * hScale,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      style: TextStyle(color: _accent, fontSize: 20 * hScale, fontWeight: FontWeight.w600),
                     ),
                   ),
                   _MenuRow() => Builder(
                     builder: (context) {
                       rowIndex++;
                       final isFocused = rowIndex == focused;
-                      return _MenuRowWidget(entry: entry, focused: isFocused, height: 80 * hScale);
+                      return _MenuRowWidget(entry: entry, focused: isFocused, height: 56 * hScale);
                     },
                   ),
                 },
@@ -921,6 +949,114 @@ class _MenuRowWidget extends StatelessWidget {
                   ),
                 ),
               ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// --- Guide options ---------------------------------------------------------
+/// Guide-level options opened by the Menu key (TiviMate's guide menu):
+/// Manage groups opens the per-connection categories screen (show/hide
+/// groups). The channel context menu stays on long-OK. Same Focus/BACK
+/// pattern and row sizing as the context menu.
+class CableBoxGuideOptions extends StatefulWidget {
+  const CableBoxGuideOptions({super.key, required this.onManageGroups, required this.onClose});
+
+  final VoidCallback onManageGroups;
+  final VoidCallback onClose;
+
+  @override
+  State<CableBoxGuideOptions> createState() => _CableBoxGuideOptionsState();
+}
+
+class _CableBoxGuideOptionsState extends State<CableBoxGuideOptions> {
+  int _focusedIndex = 0;
+
+  // Explicit focus (see the context menu state): `autofocus: true` is
+  // discarded while the guide node holds focus.
+  final _focusNode = FocusNode(debugLabel: 'cable_box_guide_options');
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focusNode.requestFocus();
+    });
+  }
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  List<_MenuEntry> _entries() => [
+    _MenuHeader(t.liveTv.cableBox.guideOptions),
+    _MenuRow(label: t.liveTv.cableBox.manageGroups, icon: Symbols.groups_rounded, onActivate: widget.onManageGroups),
+  ];
+
+  KeyEventResult _handleKeyEvent(FocusNode _, KeyEvent event) {
+    return cableBoxOverlayKeyEvent(event, widget.onClose, (event) {
+      if (!event.isActionable) return KeyEventResult.ignored;
+      final rows = _entries().whereType<_MenuRow>().toList(growable: false);
+      if (rows.isEmpty) return KeyEventResult.ignored;
+      final focused = _focusedIndex.clamp(0, rows.length - 1);
+      if (event.logicalKey.isUpKey) {
+        setState(() => _focusedIndex = (focused - 1 + rows.length) % rows.length);
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey.isDownKey) {
+        setState(() => _focusedIndex = (focused + 1) % rows.length);
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey.isSelectKey) {
+        rows[focused].onActivate();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hScale = _hScale(context);
+    final entries = _entries();
+    final rows = entries.whereType<_MenuRow>().toList(growable: false);
+    final focused = rows.isEmpty ? 0 : _focusedIndex.clamp(0, rows.length - 1);
+    var rowIndex = -1;
+    return Focus(
+      focusNode: _focusNode,
+      onKeyEvent: _handleKeyEvent,
+      child: Material(
+        color: _panel,
+        borderRadius: BorderRadius.circular(12),
+        child: SingleChildScrollView(
+          padding: EdgeInsets.symmetric(vertical: 8 * hScale),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final entry in entries)
+                switch (entry) {
+                  _MenuHeader(label: final label) => Container(
+                    height: 36 * hScale,
+                    alignment: Alignment.centerLeft,
+                    padding: EdgeInsets.symmetric(horizontal: 20 * _wScale(context)),
+                    child: Text(
+                      label,
+                      style: TextStyle(color: _accent, fontSize: 20 * hScale, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  _MenuRow() => Builder(
+                    builder: (context) {
+                      rowIndex++;
+                      final isFocused = rowIndex == focused;
+                      return _MenuRowWidget(entry: entry, focused: isFocused, height: 56 * hScale);
+                    },
+                  ),
+                },
             ],
           ),
         ),

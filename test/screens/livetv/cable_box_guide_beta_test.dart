@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:material_symbols_icons/material_symbols_icons.dart';
 import 'package:plezy/connection/connection.dart';
 import 'package:plezy/exceptions/media_server_exceptions.dart';
 import 'package:plezy/focus/input_mode_tracker.dart';
@@ -33,6 +34,7 @@ import 'package:plezy/services/iptv/xtream_api.dart';
 import 'package:plezy/services/multi_server_manager.dart';
 import 'package:plezy/services/settings_service.dart';
 import 'package:plezy/theme/mono_theme.dart';
+import 'package:plezy/utils/app_logger.dart';
 import 'package:provider/provider.dart';
 
 import '../../test_helpers/multi_server_fixtures.dart';
@@ -162,7 +164,7 @@ final class _FakePlayer implements Player {
       rate: const Stream<double>.empty(),
       tracks: const Stream<mpv_models.Tracks>.empty(),
       track: const Stream<mpv_models.TrackSelection>.empty(),
-      log: const Stream<mpv_models.PlayerLog>.empty(),
+      log: _log.stream,
       error: _error.stream,
       audioDevice: const Stream<mpv_models.AudioDevice>.empty(),
       audioDevices: const Stream<List<mpv_models.AudioDevice>>.empty(),
@@ -175,8 +177,22 @@ final class _FakePlayer implements Player {
 
   final _playing = StreamController<bool>.broadcast();
   final _buffering = StreamController<bool>.broadcast();
+  final _log = StreamController<mpv_models.PlayerLog>.broadcast();
   final _error = StreamController<mpv_models.PlayerError>.broadcast();
   final _fileLoadFailed = StreamController<void>.broadcast();
+
+  /// Open/stop events in order — the release gate (1.6.40 item 4b)
+  /// proves the old stream stops before the next one opens.
+  final List<String> events = [];
+
+  /// Feed the mini-player a log line, e.g. `http: HTTP error 403`
+  /// (the status the failed card latches).
+  void emitLog(String text, {String prefix = 'http', mpv_models.PlayerLogLevel level = mpv_models.PlayerLogLevel.info}) =>
+      _log.add(mpv_models.PlayerLog(level: level, prefix: prefix, text: text));
+
+  /// Feed the mini-player an error (the failed card appears only
+  /// once the player reports the failure).
+  void emitError(String message, {String? cause}) => _error.add(mpv_models.PlayerError(message, cause: cause));
 
   @override
   late final PlayerStreams streams;
@@ -209,6 +225,7 @@ final class _FakePlayer implements Player {
     bool startOnGlVo = false,
   }) async {
     openCount++;
+    events.add('open');
     openedUris.add(media.uri);
     if (play) {
       isPlaying = true;
@@ -242,6 +259,7 @@ final class _FakePlayer implements Player {
   @override
   Future<void> stop() async {
     stopCount++;
+    events.add('stop');
     isPlaying = false;
     _playing.add(false);
   }
@@ -258,6 +276,7 @@ final class _FakePlayer implements Player {
   Future<void> close() async {
     await _playing.close();
     await _buffering.close();
+    await _log.close();
     await _error.close();
     await _fileLoadFailed.close();
   }
@@ -311,9 +330,10 @@ final class _CableBoxHarness {
     bool initialFavorites = false,
     bool allChannelsHidden = false,
     List<LiveTvChannel>? channelsOverride,
+    Size size = const Size(1280, 720),
   }) async {
     tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.physicalSize = size;
     addTearDown(() {
       tester.view.resetDevicePixelRatio();
       tester.view.resetPhysicalSize();
@@ -402,8 +422,8 @@ final class _CableBoxHarness {
   /// Bounded settle (same shape as the guide harness): pumpAndSettle
   /// never returns here — the idle sweep's async pass keeps a frame
   /// scheduled past its budget.
-  Future<void> settle(WidgetTester tester) async {
-    for (var i = 0; i < 6; i++) {
+  Future<void> settle(WidgetTester tester, {int iterations = 6}) async {
+    for (var i = 0; i < iterations; i++) {
       await tester.runAsync(() async {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       });
@@ -502,6 +522,7 @@ void main() {
 
   setUp(() async {
     resetSharedPreferencesForTest();
+    MemoryLogOutput.clearLogs();
     IptvRefusalLog.debugResetInstance();
     LocaleSettings.setLocaleSync(AppLocale.en);
     await SettingsService.getInstance();
@@ -587,7 +608,13 @@ void main() {
     // times while the column is open: the top-band group label, the
     // global row, and the per-server row under the server header.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    // The slide's ticker starts on the next frame: pump once with no
+    // time advance first, or the 300 ms pump starts it at the end of
+    // the jump and the column is still off-screen when tapped.
     await tester.pump();
+    // The column slides in over 225 ms — let it land before tapping
+    // a row, or the tap lands where the row was mid-slide.
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.text(t.liveTv.cableBox.groups), findsOneWidget);
     expect(find.text(t.liveTv.cableBox.favorites), findsOneWidget);
     expect(find.text(t.liveTv.cableBox.allChannels), findsNWidgets(3));
@@ -611,6 +638,8 @@ void main() {
     // top-band label, the third the per-server row).
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.pump();
+    // The column slides in over 225 ms — let it land before tapping.
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text(t.liveTv.cableBox.allChannels).at(1));
     await tester.pump();
     expect(find.text('Trex News'), findsWidgets);
@@ -713,7 +742,12 @@ void main() {
     await tester.pump();
     expect(find.text(t.liveTv.cableBox.removeFromFavorites), findsNothing);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    // The slide's ticker starts on the next frame: pump once with no
+    // time advance first, or the 300 ms pump starts it at the end of
+    // the jump and the column is still off-screen when tapped.
     await tester.pump();
+    // The column slides in over 225 ms — let it land before tapping.
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text(t.liveTv.cableBox.favorites));
     await tester.pump();
     expect(find.text('Trex News'), findsWidgets);
@@ -800,7 +834,12 @@ void main() {
 
     // Pick Sports via the column first.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    // The slide's ticker starts on the next frame: pump once with no
+    // time advance first, or the 300 ms pump starts it at the end of
+    // the jump and the column is still off-screen when tapped.
     await tester.pump();
+    // The column slides in over 225 ms — let it land before tapping.
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('Sports'));
     await tester.pump();
     expect(find.text('Trex News'), findsNothing);
@@ -1058,7 +1097,12 @@ void main() {
     // whole category.
     final epgCallsBefore = harness.api.epgCalls;
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    // The slide's ticker starts on the next frame: pump once with no
+    // time advance first, or the 300 ms pump starts it at the end of
+    // the jump and the column is still off-screen when tapped.
     await tester.pump();
+    // The column slides in over 225 ms — let it land before tapping.
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('Sports'));
     await tester.pump();
     expect(find.text('Channel 100'), findsNothing);
@@ -1066,6 +1110,375 @@ void main() {
     expect(harness.api.epgCalls - epgCallsBefore, lessThanOrEqualTo(16));
 
     await harness.drainPendingEpg(tester, iterations: 30);
+  });
+
+  // --- 1.6.40 beta polish (§B7) ---
+
+  testWidgets('1.6.40 item 1: groups column slides in with the grid shifting right; close is instant', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Column closed: the grid sits at the left edge.
+    final before = tester.getTopLeft(find.text('Trex News').first).dx;
+
+    // LEFT opens the column: at ~100 ms the grid is mid-slide —
+    // strictly between closed and the full 320 px shift. (The bare
+    // pump first lets the slide's ticker start at the current time;
+    // a timed pump straight after the key event would start it at
+    // the end of the jump, with 0 elapsed.)
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    final mid = tester.getTopLeft(find.text('Trex News').first).dx;
+    expect(mid, greaterThan(before));
+    expect(mid, lessThan(before + 320));
+
+    // Settled by ~250 ms: the full 320 px shift.
+    await tester.pump(const Duration(milliseconds: 150));
+    final after = tester.getTopLeft(find.text('Trex News').first).dx;
+    expect(after, closeTo(before + 320, 2));
+
+    // Close is instant: one pump and the column is out of the tree.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(find.text(t.liveTv.cableBox.groups), findsNothing);
+    expect(tester.getTopLeft(find.text('Trex News').first).dx, closeTo(before, 2));
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.40 item 2: info pane has a 34px title, dash-progress pill, and the star above the group label', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester, size: const Size(1920, 1080));
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // The info pane title (first 'Morning News' in the tree: the
+    // top band builds before the grid) is 34 px semibold.
+    final title = tester.widget<Text>(find.text('Morning News').first);
+    expect(title.style?.fontSize, 34);
+    expect(title.style?.fontWeight, FontWeight.w600);
+    // The dash-progress pill rides next to the remaining minutes.
+    expect(find.byKey(const Key('cable-box-dash-pill')), findsOneWidget);
+    // The star sits above the group label, top-right of the pane.
+    expect(find.text('All channels'), findsOneWidget);
+    final star = tester.getTopLeft(find.byIcon(Symbols.star_outline_rounded));
+    final label = tester.getTopLeft(find.text('All channels'));
+    expect(star.dy, lessThan(label.dy));
+
+    // After tuning, the channel name appears exactly once — the
+    // preview no longer carries its own label over the video.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await harness.settle(tester);
+    expect(find.text('Trex News'), findsOneWidget);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.40 item 3: rows are 64px with 84x56 logo tiles', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester, size: const Size(1920, 1080));
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Row pitch: adjacent channel cells sit 64 px apart.
+    final y0 = tester.getTopLeft(find.text('Trex News')).dy;
+    final y1 = tester.getTopLeft(find.text('Trex Sports')).dy;
+    expect(y1 - y0, closeTo(64, 1));
+    // Logo tile: 84x56 with a 6 px radius (initials fallback — no
+    // thumbs in the harness).
+    final tile = find.ancestor(of: find.text('TR'), matching: find.byType(Container));
+    expect(tester.getSize(tile.first), const Size(84, 56));
+    final decoration = tester.widget<Container>(tile.first).decoration as BoxDecoration?;
+    expect(decoration?.borderRadius, BorderRadius.circular(6));
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.40 item 4: failed preview offers fullscreen instead of trapping the user', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Tune the focused channel, then force a 403 on the player.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await harness.settle(tester);
+    final player = harness.players.single;
+    player.emitLog('HTTP error 403');
+    player.emitError('Failed to open stream', cause: 'HTTP 403');
+    await harness.settle(tester);
+
+    // The failure card names the status and offers a way forward.
+    expect(find.text(t.liveTv.cableBox.failedHttpStatus(status: 403)), findsOneWidget);
+    expect(find.text(t.common.retry), findsOneWidget);
+    expect(find.text(t.liveTv.cableBox.watchFullscreen), findsOneWidget);
+
+    // OK on the failed preview reaches fullscreen within 2 presses.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await harness.settle(tester);
+    expect(harness.fullscreenRequests, isNotEmpty);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.40 item 4b: tuning a second channel stops the first player before opening the next', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await harness.settle(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await harness.settle(tester);
+
+    expect(harness.players.single.events, ['open', 'stop', 'open']);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.40 item 5: preview sits at (32,24) and is 638x360 at 1920x1080', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester, size: const Size(1920, 1080));
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    final preview = find.byWidgetPredicate((w) => w is Container && w.color == Colors.black);
+    expect(preview, findsOneWidget);
+    expect(tester.getTopLeft(preview), const Offset(32, 24));
+    expect(tester.getSize(preview), const Size(638, 360));
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.40 item 6: no-EPG channels show titled one-hour No information blocks', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.api.completeEmpty('100');
+    harness.api.completeEmpty('101');
+    // The feed path needs real time (isolate parse + persisted-EPG
+    // write) before the diagnostic fires and the blocks render.
+    await harness.settle(tester, iterations: 12);
+
+    // The diagnostic names the provenance for the empty rows.
+    expect(
+      MemoryLogOutput.getLogs().any((e) => e.message.contains('CableBox EPG')),
+      isTrue,
+      reason: 'the EPG provenance diagnostic must be logged',
+    );
+    // Titled blocks, with the exact TiviMate string — never the
+    // old "No information available" wording.
+    expect(find.text('No information'), findsWidgets);
+    expect(find.text('No information available'), findsNothing);
+    // The second block of the first row is always a full clock hour:
+    // 426.67 px per hour at 720p minus the 2.67 px cell gap.
+    // (The first block may be a partial hour clipped to the window
+    // edge, and the info pane title is match 0.)
+    final block = find.ancestor(
+      of: find.text('No information').at(2),
+      matching: find.byType(Container),
+    );
+    expect(tester.getSize(block.first).width, closeTo(424, 5));
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.40 item 7a: Assign EPG is a top-level row of the context menu', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    await harness.longPressOk(tester);
+    expect(find.text(t.liveTv.cableBox.assignEpg), findsOneWidget);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.40 item 7b: a failed row notice offers Assign EPG', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+
+    // Both short-EPG calls fail with a 500; the feed fails too, so
+    // both fetches throw — the rows are failed, not refused.
+    final failed = MediaServerHttpException(
+      type: MediaServerHttpErrorType.unknown,
+      message: 'Xtream server error',
+      statusCode: 500,
+    );
+    harness.api.failXmltvError = failed;
+    harness.api.completeError('100', failed);
+    harness.api.completeError('101', failed);
+    await harness.settle(tester);
+
+    expect(find.text(t.liveTv.guideLoadFailed), findsWidgets);
+    expect(find.text(t.liveTv.cableBox.assignEpg), findsWidgets);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.40 item 8: context menu has Open in external player and Settings, with 56px rows', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Focus the airing programme, then long-OK for its menu.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await harness.longPressOk(tester);
+
+    expect(find.text(t.externalPlayer.playInExternalPlayer), findsOneWidget);
+    expect(find.text(t.common.settings), findsOneWidget);
+    // A menu row is 56 px at 1080p — 37.33 px at 720p.
+    final row = find.ancestor(
+      of: find.text(t.externalPlayer.playInExternalPlayer),
+      matching: find.byType(Container),
+    );
+    expect(tester.getSize(row.first).height, closeTo(56 * 720 / 1080, 1));
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.40 item 9: holding Left repeats left like Right; no jump-to-now mid-timeline', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Focus the future programme (cell 1).
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(find.text('Midday News'), findsNWidgets(2));
+
+    // Part A — repeats step left: the down steps to the airing
+    // programme, one repeat (inside 500 ms, before any hold timer
+    // could fire) steps to the channel cell, and the KeyUp ends the
+    // hold. The next RIGHT lands back on the airing programme.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(find.text('Morning News'), findsNWidgets(2));
+
+    // Part B — no jump-to-now mid-timeline: back on the future
+    // programme, hold Left for ~2 s with no repeats. The down steps
+    // to the airing programme and nothing jumps: no window shift, no
+    // new EPG calls, and focus stays on the airing programme — so
+    // the next RIGHT lands on the future programme.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(find.text('Midday News'), findsNWidgets(2));
+    final epgCallsBefore = harness.api.epgCalls;
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 900));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    expect(harness.api.epgCalls, epgCallsBefore);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(find.text('Midday News'), findsNWidgets(2));
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.40 item 10: Menu key opens Guide options, not the channel context menu', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pump();
+
+    expect(find.text(t.liveTv.cableBox.guideOptions), findsOneWidget);
+    expect(find.text(t.liveTv.cableBox.manageGroups), findsOneWidget);
+    // No channel context-menu rows in this panel.
+    expect(find.text(t.liveTv.cableBox.addToFavorites), findsNothing);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.40 item 12: first-run hint documents the F key for favourite', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    expect(find.textContaining('F: favourite'), findsOneWidget);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.40 item 13: a focus move does not rebuild an unaffected row', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    final before = tester.widget<Text>(find.text('Sports Live').first);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(find.text('Morning News'), findsNWidgets(2));
+    final after = tester.widget<Text>(find.text('Sports Live').first);
+    expect(identical(before, after), isTrue, reason: 'the unaffected row must not be rebuilt');
+
+    await harness.drainPendingEpg(tester);
   });
 }
 
