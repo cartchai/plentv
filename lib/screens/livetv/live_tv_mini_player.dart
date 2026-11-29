@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../i18n/strings.g.dart';
 import '../../media/ids.dart';
+import '../../media/iptv_live_tv.dart';
 import '../../media/live_tv_support.dart';
 import '../../media/media_backend.dart';
 import '../../models/livetv_channel.dart';
@@ -219,6 +220,25 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   String? _catchUpProgrammeTitle;
   Player? _player;
   LiveTvPlaybackSession? _session;
+
+  /// The session handed to the fullscreen screen by [detachForFullscreen]
+  /// (1.6.42 fix): [readoptPlayer] only resumes a session that is this
+  /// exact object, or an IPTV session for the same channel (a same-channel
+  /// recovery retune in fullscreen adopts a fresh session object). Any
+  /// other session — e.g. a zap to another channel while fullscreen —
+  /// belongs to a channel this slot is not showing, so the player is
+  /// disposed and the slot stays a stopped card instead of showing the
+  /// wrong channel's video under this channel's name.
+  LiveTvPlaybackSession? _detachedSession;
+
+  /// The session handed to the fullscreen screen by [detachForFullscreen]
+  /// (1.6.42 fix): [readoptPlayer] only resumes a session that is this
+  /// exact object, or an IPTV session for the same channel (a same-channel
+  /// recovery retune in fullscreen adopts a fresh session object). Any
+  /// other session — e.g. a zap to another channel while fullscreen —
+  /// belongs to a channel this slot is not showing, so the player is
+  /// disposed and the slot stays a stopped card instead of showing the
+  /// wrong channel's video under this channel's name.
 
   /// Wait-for-release barrier for retunes (build #28): on a
   /// one-connection line the old stream's socket must die before the new
@@ -567,6 +587,10 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     final generation = ++_generation;
     final previousSession = _session;
     _session = null;
+    // A new tune invalidates any outstanding detached record: the
+    // fullscreen screen can no longer hand back a session for the
+    // channel this slot was showing.
+    _detachedSession = null;
     if (previousSession != null) unawaited(previousSession.discard());
     _channel = channel;
     _catchUpStartEpoch = catchUpStartEpoch;
@@ -831,6 +855,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     final player = _player;
     final session = _session;
     if (!canHandOff || player == null || session == null) return null;
+    _detachedSession = session;
     _generation++;
     _cancelPlayerSubscriptions();
     // No timer may fire against the detached state: the watchdog's
@@ -864,6 +889,23 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   /// here instead of leaking.
   void readoptPlayer(Player player, LiveTvPlaybackSession session) {
     if (_disposed) {
+      unawaited(player.dispose());
+      return;
+    }
+    // 1.6.42 fix: the fullscreen screen may hand back a player tuned to
+    // another channel (CH+/CH− zap while fullscreen adopts a new session
+    // for the new channel). Resuming it would show the wrong channel's
+    // video under this slot's channel name — refuse it: drop the player
+    // and stay a stopped card, the pre-handoff behaviour. Accept only
+    // the exact session that left, or an IPTV session for this slot's
+    // channel (a same-channel recovery retune adopts a fresh session
+    // object for the same channel).
+    final detached = _detachedSession;
+    _detachedSession = null;
+    final sameSession = detached != null && identical(session, detached);
+    final sameChannel =
+        session is IptvLiveTvPlaybackSession && session.channelKey == _channel?.key;
+    if (!sameSession && !sameChannel) {
       unawaited(player.dispose());
       return;
     }
@@ -1101,6 +1143,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   Future<void> _releasePlayerAndSession() async {
     final session = _session;
     _session = null;
+    _detachedSession = null;
     if (session != null) unawaited(session.discard());
     await _disposePlayer();
   }

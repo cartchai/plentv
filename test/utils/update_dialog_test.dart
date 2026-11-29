@@ -162,7 +162,12 @@ void main() {
     });
     await tester.pumpAndSettle();
 
-    expect(find.text(t.update.downloadSizeMismatch), findsOneWidget);
+    // 1.6.42 (D7): the failed phase names the byte counts instead of
+    // the generic line — the truncation is visible, not just "try again".
+    expect(
+      find.text('Downloaded 1000 B of 999 B — the file didn\'t finish completely. Try again.'),
+      findsOneWidget,
+    );
     expect(find.text(t.update.download), findsOneWidget);
     debugDefaultTargetPlatformOverride = null;
   });

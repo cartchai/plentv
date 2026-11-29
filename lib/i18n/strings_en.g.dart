@@ -441,6 +441,15 @@ class Translations$update$en {
 	/// en: 'Install'
 	String get install => 'Install';
 
+	/// en: 'Installing…'
+	String get installing => 'Installing…';
+
+	/// en: 'Closing cancels the download — progress is kept.'
+	String get downloadCloseHint => 'Closing cancels the download — progress is kept.';
+
+	/// en: 'Couldn't open the release page on this device.'
+	String get releasePageUnavailable => 'Couldn\'t open the release page on this device.';
+
 	/// en: 'PlenTV downloads the APK itself. When it finishes, tap Install — it installs over the current PlenTV.'
 	String get inAppDownloadHint => 'PlenTV downloads the APK itself. When it finishes, tap Install — it installs over the current PlenTV.';
 
@@ -450,11 +459,8 @@ class Translations$update$en {
 	/// en: 'The download failed. Check your connection and try again.'
 	String get downloadFailed => 'The download failed. Check your connection and try again.';
 
-	/// en: 'The download didn't finish completely. Try again.'
-	String get downloadSizeMismatch => 'The download didn\'t finish completely. Try again.';
-
-	/// en: 'Download cancelled.'
-	String get downloadCancelled => 'Download cancelled.';
+	/// en: 'Download cancelled — progress kept. Tap Download to resume.'
+	String get downloadCancelled => 'Download cancelled — progress kept. Tap Download to resume.';
 
 	/// en: 'This device couldn't open the installer. Open the release page to download the APK instead.'
 	String get installUnavailable => 'This device couldn\'t open the installer. Open the release page to download the APK instead.';
@@ -10980,11 +10986,13 @@ extension on Translations {
 			'update.downloadProgress' => ({required Object downloaded, required Object total}) => '${downloaded} of ${total}',
 			'update.downloadComplete' => 'Download complete',
 			'update.install' => 'Install',
+			'update.installing' => 'Installing…',
+			'update.downloadCloseHint' => 'Closing cancels the download — progress is kept.',
+			'update.releasePageUnavailable' => 'Couldn\'t open the release page on this device.',
 			'update.inAppDownloadHint' => 'PlenTV downloads the APK itself. When it finishes, tap Install — it installs over the current PlenTV.',
 			'update.installUpdateHint' => 'Installs over the current PlenTV. You may be asked to allow “Install unknown apps” for PlenTV first.',
 			'update.downloadFailed' => 'The download failed. Check your connection and try again.',
-			'update.downloadSizeMismatch' => 'The download didn\'t finish completely. Try again.',
-			'update.downloadCancelled' => 'Download cancelled.',
+			'update.downloadCancelled' => 'Download cancelled — progress kept. Tap Download to resume.',
 			'update.installUnavailable' => 'This device couldn\'t open the installer. Open the release page to download the APK instead.',
 			'update.noApkAttached' => 'This release has no APK attached yet — open the release page for details.',
 			'update.noApkForDevice' => 'This update has no build for this device — open the release page to get the right one.',
@@ -11352,10 +11360,10 @@ extension on Translations {
 			'settings.hdrSdrConversionPlayer' => 'Player',
 			'settings.hdrSdrConversionPlayerDescription' => 'The player converts it. Consistent colors, but 4K may stutter on low-end TV boxes',
 			'settings.deinterlace' => 'Deinterlacing',
-			'settings.deinterlaceDescription' => 'Remove combing artifacts from interlaced video (mpv player only)',
-			'settings.deinterlaceOff' => 'Off',
 			_ => null,
 		} ?? switch (path) {
+			'settings.deinterlaceDescription' => 'Remove combing artifacts from interlaced video (mpv player only)',
+			'settings.deinterlaceOff' => 'Off',
 			'settings.deinterlaceOffDescription' => 'Show interlaced video as it is decoded',
 			'settings.deinterlaceVideo' => 'Video',
 			'settings.deinterlaceVideoDescription' => 'Turn each field into a full frame. For video shot for TV, like sports, news, and concerts',
@@ -11866,10 +11874,10 @@ extension on Translations {
 			'messages.autoRemovedWatchedDownloads' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(n, one: 'Auto-removed ${n} watched download', other: 'Auto-removed ${n} watched downloads', ), 
 			'messages.removedFromContinueWatching' => 'Removed from Continue Watching',
 			'messages.errorLoading' => ({required Object error}) => 'Error: ${error}',
-			'messages.searchPartialResults' => 'Some media servers could not be searched. Showing available results.',
-			'messages.streamInterrupted' => 'The stream was interrupted. Press play or seek to retry.',
 			_ => null,
 		} ?? switch (path) {
+			'messages.searchPartialResults' => 'Some media servers could not be searched. Showing available results.',
+			'messages.streamInterrupted' => 'The stream was interrupted. Press play or seek to retry.',
 			'messages.liveStreamInterrupted' => 'The live stream was interrupted. Press play to retry.',
 			'messages.fileInfoNotAvailable' => 'File information not available',
 			'messages.playbackAuthenticationRequired' => 'Sign in to the media server again to play this item.',
@@ -12380,10 +12388,10 @@ extension on Translations {
 			'about.changelog2328.2' => 'New: Quest headsets are now detected, so the controller thumbstick scrolls the right way',
 			'about.changelog2328.3' => 'New: bug reports and debug logs now go to our own GitHub issues',
 			'about.changelog2328.4' => 'New: downloads now save to your Downloads folder, so you can find them in the Files app',
-			'about.changelog2328.5' => 'Removed: the app no longer points at the old services or funding page',
-			'about.changelog2328.6' => 'Cleanup: the unused crash-reporting code is gone',
 			_ => null,
 		} ?? switch (path) {
+			'about.changelog2328.5' => 'Removed: the app no longer points at the old services or funding page',
+			'about.changelog2328.6' => 'Cleanup: the unused crash-reporting code is gone',
 			'about.changelog2329.0' => 'Fixed: TV show pages now show the details your TV service already sends — poster art, genres, cast, director, year and episode length — instead of a bare title and a star score',
 			'about.changelog2329.1' => 'Fixed: episode rows now show their own still image, and fall back to the show\'s poster when a still is missing, instead of a black placeholder',
 			'about.changelog2329.2' => 'Fixed: movie pages now show an Overview with plot, cast, director, genres, year and runtime',
@@ -12894,10 +12902,10 @@ extension on Translations {
 			'explore.stats.viewersYear' => ({required Object n}) => '${n} watched this year',
 			'explore.stats.viewersAllTime' => ({required Object n}) => '${n} viewers',
 			'explore.stats.planning' => ({required Object n}) => '${n} planning to watch',
-			'explore.stats.favorited' => ({required Object n}) => '${n} favorites',
-			'explore.stats.dropRate' => ({required Object percent}) => '${percent} dropped it',
 			_ => null,
 		} ?? switch (path) {
+			'explore.stats.favorited' => ({required Object n}) => '${n} favorites',
+			'explore.stats.dropRate' => ({required Object percent}) => '${percent} dropped it',
 			'explore.stats.comments' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(n, one: '${n} comment', other: '${n} comments', ), 
 			'explore.stats.votes' => ({required Object n}) => '${n} votes',
 			'explore.stats.watching' => ({required Object n}) => '${n} watching it',
@@ -13408,10 +13416,10 @@ extension on Translations {
 			'downloads.unwatchedOnly' => 'Unwatched only',
 			'downloads.nextNUnwatched' => ({required Object count}) => 'Next ${count} unwatched',
 			'downloads.customAmount' => 'Custom amount...',
-			'downloads.includeSpecials' => 'Include Specials',
-			'downloads.howManyEpisodes' => 'How many episodes?',
 			_ => null,
 		} ?? switch (path) {
+			'downloads.includeSpecials' => 'Include Specials',
+			'downloads.howManyEpisodes' => 'How many episodes?',
 			'downloads.invalidEpisodeCount' => 'Enter a valid episode count.',
 			'downloads.keepSynced' => 'Keep synced',
 			'downloads.downloadOnce' => 'Download once',
@@ -13922,10 +13930,10 @@ extension on Translations {
 			'deepLinks.showHint' => 'Opening this link plays the next episode. Add &mode=shuffle to play the show on shuffle.',
 			'deepLinks.movieHint' => 'Opening this link plays the movie.',
 			'deepLinks.episodeHint' => 'Opening this link plays this episode.',
-			'deepLinks.profileHint' => 'Opening this link switches to this profile.',
-			'deepLinks.openAsProfile' => ({required Object name}) => 'Open as ${name}',
 			_ => null,
 		} ?? switch (path) {
+			'deepLinks.profileHint' => 'Opening this link switches to this profile.',
+			'deepLinks.openAsProfile' => ({required Object name}) => 'Open as ${name}',
 			'deepLinks.copy' => 'Copy',
 			'deepLinks.copied' => 'Link copied',
 			'iptv.title' => 'IPTV',

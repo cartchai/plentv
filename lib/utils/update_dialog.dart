@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -41,6 +42,23 @@ Future<void> showUpdateAvailableDialog(
   );
 }
 
+/// Whether a download progress update should rebuild the dialog (D10
+/// throttle): a 146 MB download fires `onProgress` per chunk
+/// (~2,300–18,000 `setState` calls rebuilding the whole dialog, notes
+/// included). Report at most every 200 ms, or when another 256 KB has
+/// arrived — the bar still moves smoothly, the UI thread doesn't churn.
+@visibleForTesting
+bool shouldReportDownloadProgress({
+  required DateTime? lastReportAt,
+  required int lastReportedBytes,
+  required int receivedBytes,
+  required DateTime now,
+}) {
+  if (lastReportAt == null) return true;
+  if (now.difference(lastReportAt) >= const Duration(milliseconds: 200)) return true;
+  return receivedBytes - lastReportedBytes >= 256 * 1024;
+}
+
 enum _DownloadPhase { info, downloading, downloaded, failed }
 
 class _UpdateAvailableDialog extends StatefulWidget {
@@ -69,6 +87,12 @@ class _UpdateAvailableDialogState extends State<_UpdateAvailableDialog> {
   String? _errorMessage;
   String? _installError;
   bool _installing = false;
+  // The release page could not be opened on this device (no browser):
+  // the dialog stays open and says so instead of vanishing (D5).
+  bool _releaseLaunchFailed = false;
+  // Progress-report throttle state (D10).
+  DateTime? _lastProgressReportAt;
+  int _lastProgressReportedBytes = 0;
 
   String get _latestVersion => widget.updateInfo['latestVersion'] as String;
   String get _releaseUrl => widget.updateInfo['releaseUrl'] as String;
@@ -80,6 +104,11 @@ class _UpdateAvailableDialogState extends State<_UpdateAvailableDialog> {
   /// (1.2.21: the single-asset release carries no per-ABI token).
   String? get _apkAssetAbi => widget.updateInfo['apkAssetAbi'] as String?;
 
+  /// The offered asset's file name (1.6.42, D16): the version line names
+  /// the build flavour from it, so a Quest APK reads differently from
+  /// the phone APK.
+  String? get _apkAssetName => widget.updateInfo['apkAssetName'] as String?;
+
   /// True when the release ships split APKs and none of them fits this
   /// device (1.2.21) — no download is offered at all, and the dialog
   /// says so plainly instead of the generic "no APK attached" line.
@@ -89,13 +118,20 @@ class _UpdateAvailableDialogState extends State<_UpdateAvailableDialog> {
   /// offered version, the device ABI the APK was matched on, and its
   /// size — so the user can see what the update will download before
   /// tapping. ABI and size are left out when absent (a fat asset has
-  /// no ABI token). Nothing renders when there is no download to
-  /// offer — "Download: Version …" with no APK behind it would be a lie.
+  /// no ABI token). 1.6.42 (D16): the build flavour is named too — a
+  /// Quest APK and the phone APK differ only by `quest` in the filename,
+  /// and this line is the only visible check the right file was picked.
+  /// Nothing renders when there is no download to offer — "Download:
+  /// Version …" with no APK behind it would be a lie.
   String? get _versionLine {
     if (_apkAssetUrl == null) return null;
     final parts = <String>['${t.update.download}: Version $_latestVersion'];
     final abi = _apkAssetAbi;
     if (abi != null && abi.isNotEmpty) parts.add(abi);
+    final assetName = _apkAssetName;
+    if (assetName != null && assetName.toLowerCase().contains('-quest-')) {
+      parts.add('Quest');
+    }
     final size = _expectedSize;
     if (size != null) parts.add(formatDownloadBytes(size));
     return parts.join(' · ');
@@ -106,8 +142,10 @@ class _UpdateAvailableDialogState extends State<_UpdateAvailableDialog> {
 
   @override
   void dispose() {
-    // Dismissing mid-download cancels it (the partial file is deleted by
-    // the downloader).
+    // Dismissing mid-download cancels it. The partial file is KEPT by
+    // the downloader (plus a sidecar recording which asset it belongs
+    // to), so the next attempt resumes where this one stopped — the old
+    // comment said the downloader deletes it, which was never true.
     _controller?.cancel();
     super.dispose();
   }
@@ -134,6 +172,18 @@ class _UpdateAvailableDialogState extends State<_UpdateAvailableDialog> {
         controller: controller,
         onProgress: (received, total) {
           if (!mounted) return;
+          // Throttled (D10): most chunks only update the stored counts —
+          // the dialog rebuilds at most every 200 ms / 256 KB.
+          if (!shouldReportDownloadProgress(
+            lastReportAt: _lastProgressReportAt,
+            lastReportedBytes: _lastProgressReportedBytes,
+            receivedBytes: received,
+            now: DateTime.now(),
+          )) {
+            return;
+          }
+          _lastProgressReportAt = DateTime.now();
+          _lastProgressReportedBytes = received;
           setState(() {
             _received = received;
             _total = total;
@@ -153,11 +203,15 @@ class _UpdateAvailableDialogState extends State<_UpdateAvailableDialog> {
         _errorMessage = t.update.downloadCancelled;
         _controller = null;
       });
-    } on ApkDownloadSizeMismatch {
+    } on ApkDownloadSizeMismatch catch (e) {
       if (!mounted) return;
       setState(() {
         _phase = _DownloadPhase.failed;
-        _errorMessage = t.update.downloadSizeMismatch;
+        // The numbers are dynamic, so there is no i18n string for them
+        // (same pattern as the no-space message below): a truncated
+        // download names how much actually arrived.
+        _errorMessage =
+            'Downloaded ${formatDownloadBytes(e.actual)} of ${formatDownloadBytes(e.expected)} — the file didn\'t finish completely. Try again.';
         _controller = null;
       });
     } on ApkDownloadNoSpace catch (e) {
@@ -172,11 +226,14 @@ class _UpdateAvailableDialogState extends State<_UpdateAvailableDialog> {
             'Not enough free space — free ${formatDownloadBytes(e.neededBytes - e.freeBytes)} first to download this update (${formatDownloadBytes(e.freeBytes)} free).';
         _controller = null;
       });
-    } on ApkDownloadFailed {
+    } on ApkDownloadFailed catch (e) {
       if (!mounted) return;
       setState(() {
         _phase = _DownloadPhase.failed;
-        _errorMessage = t.update.downloadFailed;
+        // The reason the code already has (e.g. "Download returned HTTP
+        // 500") beats the generic line: a dead release reads differently
+        // from a dead connection.
+        _errorMessage = '${e.message}. Check your connection and try again.';
         _controller = null;
       });
     }
@@ -212,19 +269,31 @@ class _UpdateAvailableDialogState extends State<_UpdateAvailableDialog> {
 
   Future<void> _openReleasePage() async {
     final url = Uri.parse(_releaseUrl);
-    if (await canLaunchUrl(url)) {
-      await launchUrl(url, mode: LaunchMode.externalApplication);
+    if (!await canLaunchUrl(url)) {
+      // No browser on this device (Android TV): stay open and say so.
+      // Popping here would kill a download in flight and strand the
+      // user with nothing open and no message.
+      if (!mounted) return;
+      setState(() => _releaseLaunchFailed = true);
+      return;
     }
-    if (mounted) Navigator.pop(context);
+    await launchUrl(url, mode: LaunchMode.externalApplication);
+    // The browser is external: while a download runs, the dialog stays
+    // open behind it so the download survives. Otherwise the release
+    // page replaces the dialog.
+    if (mounted && _phase != _DownloadPhase.downloading) Navigator.pop(context);
   }
 
   Future<void> _openApkInBrowser() async {
     final apkAssetUrl = _apkAssetUrl;
     if (apkAssetUrl == null) return;
     final url = Uri.parse(apkAssetUrl);
-    if (await canLaunchUrl(url)) {
-      await launchUrl(url, mode: LaunchMode.externalApplication);
+    if (!await canLaunchUrl(url)) {
+      if (!mounted) return;
+      setState(() => _releaseLaunchFailed = true);
+      return;
     }
+    await launchUrl(url, mode: LaunchMode.externalApplication);
     if (mounted) Navigator.pop(context);
   }
 
@@ -232,82 +301,118 @@ class _UpdateAvailableDialogState extends State<_UpdateAvailableDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: Text(widget.title),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              t.update.versionAvailable(version: _latestVersion),
-              style: Theme.of(context).textTheme.titleMedium,
+      // 1.6.42 (D1): only the header + release notes scroll. The phase
+      // block (bar + bytes / downloaded hint / failed message) and the
+      // version line sit BELOW the scroll view, pinned above the actions
+      // — on the 1080p TV they used to render below the fold in every
+      // phase, with no remote-driven way to scroll to them.
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    t.update.versionAvailable(version: _latestVersion),
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    t.update.currentVersion(version: widget.updateInfo['currentVersion']),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  if (_releaseNotes.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      t.update.releaseNotes,
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 4),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 200),
+                      child: SingleChildScrollView(
+                        // 1.6.42 (D2): the notes are Markdown (the release
+                        // bodies are written that way) — render them as
+                        // such instead of printing `**` / `#` / `-`
+                        // literally through a plain Text.
+                        child: MarkdownBody(
+                          data: _releaseNotes,
+                          styleSheet: MarkdownStyleSheet(
+                            p: Theme.of(context).textTheme.bodySmall,
+                            h1: Theme.of(context).textTheme.titleMedium,
+                            h2: Theme.of(context).textTheme.titleSmall,
+                            h3: Theme.of(context).textTheme.titleSmall,
+                            listBullet: Theme.of(context).textTheme.bodySmall,
+                            strong: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          if (_phase == _DownloadPhase.downloading) ...[
+            Text(t.update.downloading, style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 8),
+            LinearProgressIndicator(
+              value: _total > 0 ? _received / _total : null,
+              // 1.6.42 (D3): the M3 default track colour is the dialog
+              // background in this theme, so the unfilled track was
+              // invisible — the slider's trick (text at 12% alpha) plus
+              // a thicker bar.
+              backgroundColor: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.12),
+              minHeight: 8,
             ),
             const SizedBox(height: 8),
             Text(
-              t.update.currentVersion(version: widget.updateInfo['currentVersion']),
+              t.update.downloadProgress(
+                downloaded: formatDownloadBytes(_received),
+                total: _total > 0 ? formatDownloadBytes(_total) : '…',
+              ),
               style: Theme.of(context).textTheme.bodySmall,
             ),
-            if (_releaseNotes.isNotEmpty) ...[
-              const SizedBox(height: 16),
-              Text(
-                t.update.releaseNotes,
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
-              const SizedBox(height: 4),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 200),
-                child: SingleChildScrollView(
-                  child: Text(
-                    _releaseNotes,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ),
-              ),
+            const SizedBox(height: 8),
+            Text(t.update.downloadCloseHint, style: Theme.of(context).textTheme.bodySmall),
+          ] else if (_phase == _DownloadPhase.downloaded) ...[
+            Text(t.update.downloadComplete, style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 4),
+            Text(t.update.installUpdateHint, style: Theme.of(context).textTheme.bodySmall),
+            if (_installError != null) ...[
+              const SizedBox(height: 8),
+              Text(_installError!, style: Theme.of(context).textTheme.bodySmall),
             ],
+          ] else if (_phase == _DownloadPhase.failed) ...[
+            Text(_errorMessage ?? t.update.downloadFailed, style: Theme.of(context).textTheme.bodySmall),
+          ] else
+            Text(
+              _apkAssetUrl != null
+                  ? (_inAppDownload ? t.update.inAppDownloadHint : t.update.installApkHint)
+                  // 1.2.21: a split-only release with no build for this
+                  // device is a different dead end from a release with
+                  // no APK at all — the user can still open the release
+                  // page and pick the right build by hand.
+                  : (_apkAssetNoMatch ? t.update.noApkForDevice : t.update.noApkAttached),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          // 1.2.21: the version line sits directly above the action
+          // buttons in every phase, so the user sees what the update
+          // will download before tapping Download.
+          if (_versionLine != null) ...[
             const SizedBox(height: 16),
-            if (_phase == _DownloadPhase.downloading) ...[
-              Text(t.update.downloading, style: Theme.of(context).textTheme.bodySmall),
-              const SizedBox(height: 8),
-              LinearProgressIndicator(
-                value: _total > 0 ? _received / _total : null,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                t.update.downloadProgress(
-                  downloaded: formatDownloadBytes(_received),
-                  total: _total > 0 ? formatDownloadBytes(_total) : '…',
-                ),
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ] else if (_phase == _DownloadPhase.downloaded) ...[
-              Text(t.update.downloadComplete, style: Theme.of(context).textTheme.bodySmall),
-              const SizedBox(height: 4),
-              Text(t.update.installUpdateHint, style: Theme.of(context).textTheme.bodySmall),
-              if (_installError != null) ...[
-                const SizedBox(height: 8),
-                Text(_installError!, style: Theme.of(context).textTheme.bodySmall),
-              ],
-            ] else if (_phase == _DownloadPhase.failed) ...[
-              Text(_errorMessage ?? t.update.downloadFailed, style: Theme.of(context).textTheme.bodySmall),
-            ] else
-              Text(
-                _apkAssetUrl != null
-                    ? (_inAppDownload ? t.update.inAppDownloadHint : t.update.installApkHint)
-                    // 1.2.21: a split-only release with no build for this
-                    // device is a different dead end from a release with
-                    // no APK at all — the user can still open the release
-                    // page and pick the right build by hand.
-                    : (_apkAssetNoMatch ? t.update.noApkForDevice : t.update.noApkAttached),
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            // 1.2.21: the version line sits directly above the action
-            // buttons in every phase, so the user sees what the update
-            // will download before tapping Download.
-            if (_versionLine != null) ...[
-              const SizedBox(height: 16),
-              Text(_versionLine!, style: Theme.of(context).textTheme.bodySmall),
-            ],
+            Text(_versionLine!, style: Theme.of(context).textTheme.bodySmall),
           ],
-        ),
+          if (_releaseLaunchFailed) ...[
+            const SizedBox(height: 8),
+            Text(t.update.releasePageUnavailable, style: Theme.of(context).textTheme.bodySmall),
+          ],
+        ],
       ),
       actions: [
         DialogActionButton(onPressed: () => Navigator.pop(context), label: widget.dismissLabel),
@@ -324,11 +429,15 @@ class _UpdateAvailableDialogState extends State<_UpdateAvailableDialog> {
           DialogActionButton(
             onPressed: () => _controller?.cancel(),
             label: t.common.cancel,
+            // D-pad / TV: Cancel takes focus when the download starts —
+            // the Download button it replaces had focus, and without
+            // this the focus highlight vanishes into the modal scope.
+            autofocus: true,
           )
         else if (_phase == _DownloadPhase.downloaded)
           DialogActionButton(
             onPressed: _installing ? null : _install,
-            label: t.update.install,
+            label: _installing ? t.update.installing : t.update.install,
             isPrimary: true,
             // D-pad / TV: the Install button takes focus when it appears.
             autofocus: true,

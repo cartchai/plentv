@@ -3,6 +3,7 @@ import 'dart:ffi';
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:plezy/quest/quest_platform.dart';
 import 'package:plezy/utils/app_logger.dart';
 import 'package:plezy/utils/media_server_http_client.dart';
 import 'package:plezy/utils/platform_detector.dart';
@@ -267,8 +268,18 @@ class UpdateService {
   /// (`apkAssetNoMatch: true` — the dialog says so plainly instead).
   /// A fat asset shipped ALONGSIDE splits is still offered when no
   /// split matches (a tokenless asset cannot be a per-ABI build).
+  ///
+  /// 1.6.42 (D4): the Quest flavour is partitioned FIRST. A Quest APK
+  /// (`PlenTV.v1.6.41-2.26.0-quest-arm64-v8a.apk`) also ends in the
+  /// `arm64-v8a` segment, so the old first-match pick took the phone
+  /// build — first in GitHub asset order — and installing it over the
+  /// Quest build drops VR. On a Quest only Quest assets are eligible;
+  /// anywhere else only non-Quest assets are. A Quest release with no
+  /// Quest asset offers no download (`apkAssetNoMatch: true`) rather
+  /// than the wrong file. [isQuest] is the test seam: production passes
+  /// nothing and the platform check is used.
   @visibleForTesting
-  static Map<String, Object?> selectApkAsset(Object? assets, {Abi? deviceAbi}) {
+  static Map<String, Object?> selectApkAsset(Object? assets, {Abi? deviceAbi, bool? isQuest}) {
     final apkAssets = <Map>[];
     if (assets is List) {
       for (final asset in assets) {
@@ -287,8 +298,21 @@ class UpdateService {
         'apkAssetNoMatch': false,
       };
     }
+    final onQuest = isQuest ?? (QuestPlatform.kQuestBuild || QuestPlatform.isQuest);
+    final pool = apkAssets
+        .where((a) => _isQuestApk((a['name'] as String?) ?? '') == onQuest)
+        .toList();
+    if (pool.isEmpty) {
+      return {
+        'apkAssetUrl': null,
+        'apkAssetName': null,
+        'apkAssetSize': null,
+        'apkAssetAbi': null,
+        'apkAssetNoMatch': true,
+      };
+    }
     if (apkAssets.length == 1) {
-      final picked = apkAssets.first;
+      final picked = pool.first;
       return {
         'apkAssetUrl': picked['browser_download_url'] as String?,
         'apkAssetName': picked['name'] as String?,
@@ -299,7 +323,7 @@ class UpdateService {
     }
     final abiName = deviceAbiName(deviceAbi);
     final matched = abiName.isNotEmpty
-        ? apkAssets.firstWhereOrNull((a) => _assetMatchesAbi((a['name'] as String?) ?? '', abiName))
+        ? pool.firstWhereOrNull((a) => _assetMatchesAbi((a['name'] as String?) ?? '', abiName))
         : null;
     if (matched != null) {
       return {
@@ -310,7 +334,7 @@ class UpdateService {
         'apkAssetNoMatch': false,
       };
     }
-    final fat = apkAssets.firstWhereOrNull((a) => _isTokenlessApk((a['name'] as String?) ?? ''));
+    final fat = pool.firstWhereOrNull((a) => _isTokenlessApk((a['name'] as String?) ?? ''));
     if (fat != null) {
       return {
         'apkAssetUrl': fat['browser_download_url'] as String?,
@@ -327,6 +351,12 @@ class UpdateService {
       'apkAssetAbi': null,
       'apkAssetNoMatch': true,
     };
+  }
+
+  /// A Quest APK carries a `-quest-` segment in its name
+  /// (`PlenTV.v1.6.41-2.26.0-quest-arm64-v8a.apk`).
+  static bool _isQuestApk(String assetName) {
+    return assetName.toLowerCase().contains('-quest-');
   }
 
   /// A delimited ABI match: the token must appear as its own segment

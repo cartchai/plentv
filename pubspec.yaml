@@ -122,6 +122,7 @@ dependencies:
   # The connector passed to openwatchparty, which logs relay connect failures.
   web_socket: ^1.0.1
   cronet_http: ^1.10.1
+  flutter_markdown: ^0.7.7+1
 
 dev_dependencies:
   archive: ^4.0.9
