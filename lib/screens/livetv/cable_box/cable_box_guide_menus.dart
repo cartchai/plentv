@@ -1139,11 +1139,30 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
   List<String> _history = [];
   Map<String, LiveTvChannel> _channelByScopeKey = const {};
 
-  /// 1.6.45 I8: how many times the filter getters ran during the
-  /// current build — the count that proves or kills the "7 scans per
-  /// press" claim on-device. Reset per build, logged with the slow-op
-  /// line only when the filter is over threshold.
+  /// 1.6.45 I8: how many times the filter was actually (re)computed
+  /// during the current build — the count that proves or kills the
+  /// "7 scans per press" claim on-device. A cache hit is not a scan,
+  /// so this only increments on a real recompute (query or inputs
+  /// changed). Reset per build, logged with the slow-op line only
+  /// when the filter is over threshold.
   int _filterEvaluations = 0;
+
+  /// 1.6.45 F3: the filter results are memoized per query — the
+  /// getters below used to re-scan the whole catalog on every read
+  /// (~7 evaluations per keystroke/Down press: `_activeShelves`,
+  /// `_shelfLength`, and `build` each re-read them), which starved
+  /// input at Trex scale. The cache is keyed on the normalized query
+  /// and invalidated whenever the channel/program inputs change
+  /// (see `didUpdateWidget`); a query change invalidates it by key.
+  String? _cachedQuery;
+  List<LiveTvChannel>? _cachedChannels;
+  List<({LiveTvChannel channel, LiveTvProgram program})>? _cachedPrograms;
+
+  void _invalidateFilterCache() {
+    _cachedQuery = null;
+    _cachedChannels = null;
+    _cachedPrograms = null;
+  }
 
   /// Which shelf holds the D-pad focus, or null when the text field
   /// holds it.
@@ -1169,7 +1188,13 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
   @override
   void didUpdateWidget(covariant CableBoxSearchOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.channels, widget.channels)) _rebuildChannelIndex();
+    if (!identical(oldWidget.channels, widget.channels)) {
+      _rebuildChannelIndex();
+      _invalidateFilterCache();
+    }
+    if (!identical(oldWidget.programsByChannelScope, widget.programsByChannelScope)) {
+      _invalidateFilterCache();
+    }
   }
 
   void _rebuildChannelIndex() {
@@ -1190,34 +1215,47 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
   }
 
   List<LiveTvChannel> get _matchedChannels {
-    _filterEvaluations++;
-    final query = _query.trim().toLowerCase();
-    if (query.isEmpty) return const [];
-    final matches = <LiveTvChannel>[];
-    for (final channel in widget.channels) {
-      if (matches.length >= _resultCap) break;
-      if (channel.displayName.toLowerCase().contains(query)) matches.add(channel);
-    }
-    return matches;
+    _ensureFilterCache();
+    return _cachedChannels ?? const [];
   }
 
   List<({LiveTvChannel channel, LiveTvProgram program})> get _matchedPrograms {
-    _filterEvaluations++;
+    _ensureFilterCache();
+    return _cachedPrograms ?? const [];
+  }
+
+  /// Recompute the filter results once per query (and per input
+  /// change). A cache hit returns immediately — the whole-catalog
+  /// scan runs at most once per keystroke, never once per read.
+  void _ensureFilterCache() {
     final query = _query.trim().toLowerCase();
-    if (query.isEmpty) return const [];
-    final matches = <({LiveTvChannel channel, LiveTvProgram program})>[];
+    if (_cachedQuery == query && _cachedChannels != null && _cachedPrograms != null) return;
+    _cachedQuery = query;
+    _filterEvaluations++;
+    if (query.isEmpty) {
+      _cachedChannels = const [];
+      _cachedPrograms = const [];
+      return;
+    }
+    final channelMatches = <LiveTvChannel>[];
+    for (final channel in widget.channels) {
+      if (channelMatches.length >= _resultCap) break;
+      if (channel.displayName.toLowerCase().contains(query)) channelMatches.add(channel);
+    }
+    _cachedChannels = channelMatches;
+    final programMatches = <({LiveTvChannel channel, LiveTvProgram program})>[];
     for (final entry in widget.programsByChannelScope.entries) {
-      if (matches.length >= _resultCap) break;
+      if (programMatches.length >= _resultCap) break;
       final channel = _channelByScopeKey[entry.key];
       if (channel == null) continue;
       for (final program in entry.value) {
-        if (matches.length >= _resultCap) break;
+        if (programMatches.length >= _resultCap) break;
         if (program.displayTitle.toLowerCase().contains(query)) {
-          matches.add((channel: channel, program: program));
+          programMatches.add((channel: channel, program: program));
         }
       }
     }
-    return matches;
+    _cachedPrograms = programMatches;
   }
 
   /// Shelves with results, in order, for D-pad movement.

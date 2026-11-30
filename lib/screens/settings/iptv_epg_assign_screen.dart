@@ -33,9 +33,55 @@ class IptvEpgAssignScreen extends StatefulWidget {
   State<IptvEpgAssignScreen> createState() => _IptvEpgAssignScreenState();
 }
 
+/// The Assign picker's filter with precomputed normalized keys
+/// (1.6.45 F2, S6 typing lag): the normalized xmltvId + display
+/// names are computed ONCE when the candidate list loads. Filtering
+/// a keystroke then compares strings only — the old getter
+/// re-normalized every entry's id + display names on every
+/// keystroke, so typing lagged on a Trex-scale list.
+@visibleForTesting
+class EpgAssignFilter {
+  EpgAssignFilter(List<IptvEpgFeedChannel> entries, {String Function(String) normalize = normalizeEpgChannelName})
+    : _entries = entries,
+      _normalize = normalize,
+      _keys = entries
+          .map(
+            (e) => (
+              id: normalize(e.xmltvId),
+              names: e.displayNames.map(normalize).toList(growable: false),
+            ),
+          )
+          .toList(growable: false);
+
+  final List<IptvEpgFeedChannel> _entries;
+  final String Function(String) _normalize;
+  final List<({String id, List<String> names})> _keys;
+
+  /// The entries matching [query], in ranked order. An empty query
+  /// returns all entries. Costs one normalization (the query) per
+  /// call — the entries are never re-normalized.
+  List<IptvEpgFeedChannel> filter(String query) {
+    final normalized = _normalize(query.trim());
+    if (normalized.isEmpty) return _entries;
+    // 1.2.5 Fix 9: the search is normalized — typing "cnn" finds
+    // "CNN.us" — and it searches the display names too, not just the
+    // raw feed id.
+    final out = <IptvEpgFeedChannel>[];
+    for (var i = 0; i < _entries.length; i++) {
+      final key = _keys[i];
+      if (key.id.contains(normalized)) {
+        out.add(_entries[i]);
+        continue;
+      }
+      if (key.names.any((name) => name.contains(normalized))) out.add(_entries[i]);
+    }
+    return out;
+  }
+}
+
 class _IptvEpgAssignScreenState extends State<IptvEpgAssignScreen> {
   final _searchController = TextEditingController();
-  List<IptvEpgFeedChannel>? _entries;
+  EpgAssignFilter? _filter;
   IptvEpgMapping? _current;
   String _query = '';
   bool _loading = true;
@@ -63,9 +109,9 @@ class _IptvEpgAssignScreenState extends State<IptvEpgAssignScreen> {
     // whole-list sorts on the UI thread, the ranking sort recomputing
     // every candidate's scores inside the comparator. Time it
     // (threshold 100 ms) with the entry count, so the next log says
-    // how big the list was that took that long. The fix (score once,
-    // sort by tuple, move off-thread) is a separate job; this probe
-    // measures it.
+    // how big the list was that took that long. 1.6.45 F1 fixed it
+    // (score once, sort by tuple, build off-thread); the probe stays
+    // to prove the fix holds at Trex scale.
     final rankWatch = Stopwatch()..start();
     final entries = await widget.support.rankedEpgFeedChannelsFor(widget.channelKey, widget.channelName);
     SlowOpLog.instance.record(
@@ -79,24 +125,16 @@ class _IptvEpgAssignScreenState extends State<IptvEpgAssignScreen> {
     // build returned. Its absence after `assign-open` is the freeze.
     MainThreadWatchdog.instance.note('assign-loaded');
     setState(() {
-      _entries = entries;
+      // 1.6.45 F2: precompute the filter's normalized keys once,
+      // with the candidate list — typing no longer re-normalizes
+      // every entry per keystroke.
+      _filter = EpgAssignFilter(entries);
       _current = current;
       _loading = false;
     });
   }
 
-  List<IptvEpgFeedChannel> get _filtered {
-    final entries = _entries ?? const <IptvEpgFeedChannel>[];
-    final query = normalizeEpgChannelName(_query.trim());
-    if (query.isEmpty) return entries;
-    // 1.2.5 Fix 9: the search is normalized — typing "cnn" finds
-    // "CNN.us" — and it searches the display names too, not just the
-    // raw feed id.
-    return entries.where((e) {
-      if (normalizeEpgChannelName(e.xmltvId).contains(query)) return true;
-      return e.displayNames.any((d) => normalizeEpgChannelName(d).contains(query));
-    }).toList(growable: false);
-  }
+  List<IptvEpgFeedChannel> get _filtered => _filter?.filter(_query) ?? const <IptvEpgFeedChannel>[];
 
   Future<void> _assign(IptvEpgFeedChannel entry) async {
     // 1.6.45: a candidate was picked — the save that follows is the

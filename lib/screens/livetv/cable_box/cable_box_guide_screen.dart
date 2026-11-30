@@ -64,6 +64,7 @@ import '../live_tv_server_iteration.dart';
 import '../livetv_recording_actions.dart';
 import '../tabs/recordings_tab.dart';
 import 'cable_box_guide_menus.dart';
+import 'epg_completion_batcher.dart';
 
 /// The beta guide screen. [channels] is the visible lineup (hidden
 /// channels already removed) with NO source/category/favourites filter
@@ -215,6 +216,51 @@ bool _sameChannelList(List<LiveTvChannel> a, List<LiveTvChannel> b) {
   return true;
 }
 
+/// One EPG fetch outcome, queued for the completion batcher (1.6.45
+/// F5). The decisions that depend on state the flush accumulates
+/// (`keepOld` reads the scope map as earlier records in the batch
+/// updated it) are evaluated in the flush, not here; the rest is
+/// captured at arrival so a window move between arrival and flush
+/// cannot change what the completion means.
+class _EpgCompletionRecord {
+  _EpgCompletionRecord.success({
+    required this.scopeKey,
+    required this.channelKey,
+    required this.programs,
+    required this.superseded,
+    required this.support,
+    required this.requestStart,
+    required this.requestEnd,
+  }) : error = null,
+       refused = false,
+       isCancellation = false;
+
+  _EpgCompletionRecord.failure({
+    required this.scopeKey,
+    required this.channelKey,
+    required this.error,
+    required this.refused,
+    required this.isCancellation,
+  }) : programs = const [],
+       superseded = false,
+       support = null,
+       requestStart = null,
+       requestEnd = null;
+
+  final String scopeKey;
+  final String channelKey;
+  final List<LiveTvProgram> programs;
+  final bool superseded;
+  final IptvLiveTvSupport? support;
+  final DateTime? requestStart;
+  final DateTime? requestEnd;
+  final Object? error;
+  final bool refused;
+  final bool isCancellation;
+
+  bool get isFailure => error != null;
+}
+
 class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     with MountedSetStateMixin, WidgetsBindingObserver, SingleTickerProviderStateMixin {
   // TiviMate 5.x measured palette / geometry (spec §2.2, §4.1): the
@@ -277,6 +323,13 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   final Set<String> _iptvEpgRefused = {};
   final Set<String> _iptvEpgLoadedEmpty = {};
   final Set<String> _iptvEpgLoadedEmptyRetried = {};
+
+  /// 1.6.45 F5: the completion batcher — fetch outcomes queue here
+  /// and flush together on the next frame in one setState + one
+  /// `_programs` scan + one data bump, instead of one cycle per
+  /// completion. Created in `initState` (it needs the binding) and
+  /// disposed with the screen.
+  late final EpgCompletionBatcher<_EpgCompletionRecord> _epgCompletionBatcher;
 
   /// 1.6.44 F3: whether the guide is actually on screen. False while
   /// the Live TV tab is hidden (MainScreen's TickerMode, or the parent's
@@ -481,6 +534,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     MainThreadWatchdog.instance.note('guide-open');
     _groupsSlideController = AnimationController(vsync: this, duration: const Duration(milliseconds: 225));
     _groupsSlide = CurvedAnimation(parent: _groupsSlideController, curve: Curves.easeOut);
+    _epgCompletionBatcher = EpgCompletionBatcher<_EpgCompletionRecord>(onFlush: _flushEpgCompletions);
     _miniPlayer = LiveTvMiniPlayerController(playerFactory: widget.debugPlayerFactory);
     _miniPlayer.addListener(_onMiniPlayerChanged);
     _selectedGroup = widget.initialFavorites ? const CableBoxFavoritesGroup() : const CableBoxAllChannelsGroup();
@@ -600,6 +654,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   @override
   void dispose() {
     _programLoadGeneration++;
+    _epgCompletionBatcher.dispose();
     _epgSweepIdleTimer?.cancel();
     _nowTickTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -966,6 +1021,10 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     }
     if (_iptvEpgLoaded.contains(scopeKey) || _iptvEpgInFlight.contains(scopeKey)) return;
     if (_iptvEpgFailed.contains(scopeKey)) return;
+    // 1.6.45 F5: the shared in-flight budget (see `_epgMaxInFlight`).
+    // A start refused by the budget is silent — the sweep's next
+    // pass (or the next visible-row build) retries once a slot frees.
+    if (_iptvEpgInFlight.length >= _epgMaxInFlight) return;
 
     _iptvEpgInFlight.add(scopeKey);
     final requestStart = _gridStart;
@@ -984,96 +1043,23 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
             // no note before this build.
             MainThreadWatchdog.instance.note('epg-fetch-done');
             _noteEpgCompletionBurst();
-            final superseded = _gridStart != requestStart || _gridEnd != requestEnd;
-            var rearmSweep = false;
-            // 1.6.44 F4: this re-fetch landed empty but the row already
-            // shows programmes. A transient empty — playback-gate
-            // deferral, feed mid-reload, short-EPG timeout — must not
-            // flash the row to "No information": keep the old programmes
-            // until the next landing proves the empty genuine. A row is
-            // kept stale at most once per window (see _iptvEpgStaleKept);
-            // a deferred fetch never consumes that one keep, because the
-            // playback-stop bump re-fetches it. An explicit Clear guide
-            // is never kept stale.
-            final deferredEmpty = programs.isEmpty && support.isEpgFetchDeferredFor(channel.key);
-            final keepOld =
-                !superseded &&
-                programs.isEmpty &&
-                (_programsByChannelScope[scopeKey]?.isNotEmpty ?? false) &&
-                !support.isEpgCleared &&
-                (deferredEmpty || !_iptvEpgStaleKept.contains(scopeKey));
-            // 1.6.45 I10: the `_programs` rebuild below scans the whole
-            // flat list (~260k programmes at Trex scale) on every
-            // completion — time it, hoisted out of setState so the
-            // timing is clean. It only runs on the path that actually
-            // rebuilds (!superseded && !keepOld); the early-return
-            // paths never touch `_programs`.
-            List<LiveTvProgram>? rebuiltPrograms;
-            if (!superseded && !keepOld) {
-              final scanWatch = Stopwatch()..start();
-              rebuiltPrograms = [
-                ..._programs.where(
-                  (p) => !(p.channelIdentifier == channel.key && (p.key?.startsWith('epg:') ?? false)),
-                ),
-                ...programs,
-              ];
-              SlowOpLog.instance.record('epg-completion-scan', scanWatch.elapsedMilliseconds);
-            }
-            setState(() {
-              _iptvEpgInFlight.remove(scopeKey);
-              if (superseded) return;
-              _iptvEpgLoaded.add(scopeKey);
-              if (programs.isEmpty) {
-                _iptvEpgLoadedEmpty.add(scopeKey);
-                if (keepOld) {
-                  // Keep the old programmes on screen: do not overwrite
-                  // the scope entry or the flat list. The row stays
-                  // loaded-empty with its retry available,
-                  // so the sweep re-asks it — unless it is kept stale
-                  // once already or deferred, in which case the sweep
-                  // skips it and the next version bump re-fetches it.
-                  // No sweep re-arm: the sweep cannot do this row's work.
-                  if (!deferredEmpty) _iptvEpgStaleKept.add(scopeKey);
-                  _iptvEpgLastError = null;
-                  return;
-                }
-                // This empty is accepted as genuine — the one keep (if
-                // any) is spent.
-                _iptvEpgStaleKept.remove(scopeKey);
-                rearmSweep = !_iptvEpgLoadedEmptyRetried.contains(scopeKey) && _epgSweepPassesDone < _epgSweepMaxPasses;
-              } else {
-                _iptvEpgLoadedEmpty.remove(scopeKey);
-                _iptvEpgStaleKept.remove(scopeKey);
-              }
-              _iptvEpgLastError = null;
-              _programsByChannelScope = {..._programsByChannelScope, scopeKey: programs};
-              if (rebuiltPrograms != null) _programs = rebuiltPrograms;
-            });
-            if (rearmSweep) _scheduleEpgSweep();
-            // A row's programmes landed (or its settled-empty state):
-            // the rows listen to the data notifier, not to this setState.
-            _dataVersionNotifier.value++;
-            // Provenance diagnostic (1.6.40): name what the fetch
-            // actually returned for this channel, so a "No information"
-            // row can be traced to its source in the submitted debug
-            // log. Once per channel per window, at the same info level
-            // as the feed-blocked lines. The programme keys name the
-            // source (epg: = short-EPG, feed keys carry their prefix).
-            final provenanceKey = '$scopeKey@${requestStart.millisecondsSinceEpoch}';
-            if (!superseded && _epgProvenanceLogged.add(provenanceKey)) {
-              if (programs.isEmpty) {
-                appLogger.i(
-                  'CableBox EPG ${channel.key}: no programmes in window '
-                  '${requestStart.toIso8601String()}–${requestEnd.toIso8601String()} '
-                  '(short-EPG and feed both empty)',
-                );
-              } else {
-                final keys = programs.map((p) => p.key ?? '?').join(', ');
-                final titles = programs.map((p) => p.displayTitle).join(' | ');
-                appLogger.i('CableBox EPG ${channel.key}: ${programs.length} programmes keys=[$keys] titles=[$titles]');
-              }
-            }
-            unawaited(_refreshStaleGuideStamp());
+            // 1.6.45 F5: queue the outcome for the post-frame flush
+            // instead of applying it here — a burst of completions
+            // lands in one setState + one scan + one bump (see
+            // `_flushEpgCompletions`). The window comparison is taken
+            // now (arrival), so a window move before the flush cannot
+            // change what this completion means.
+            _epgCompletionBatcher.add(
+              _EpgCompletionRecord.success(
+                scopeKey: scopeKey,
+                channelKey: channel.key,
+                programs: programs,
+                superseded: _gridStart != requestStart || _gridEnd != requestEnd,
+                support: support,
+                requestStart: requestStart,
+                requestEnd: requestEnd,
+              ),
+            );
           })
           .catchError((Object e) async {
             if (!mounted) return;
@@ -1086,19 +1072,157 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
             final refused =
                 MediaServerHttpException.from(e).statusCode == 403 || await _isAnyIptvSupportIn403Cooldown();
             if (!mounted) return;
-            setState(() {
-              _iptvEpgInFlight.remove(scopeKey);
-              if (MediaServerHttpException.from(e).isCancellation) return;
-              _iptvEpgFailed.add(scopeKey);
-              if (refused) _iptvEpgRefused.add(scopeKey);
-              _iptvEpgLoadedEmpty.remove(scopeKey);
-              _iptvEpgLastError = e;
-            });
-            // The row's failed/refused flags changed: show its notice.
-            _dataVersionNotifier.value++;
-            unawaited(_refreshStaleGuideStamp());
+            // 1.6.45 F5: failures ride the same batcher as successes,
+            // so a burst of mixed outcomes still applies in one
+            // setState + one bump. The refused/cancellation answers
+            // are computed here first (they need an async read).
+            _epgCompletionBatcher.add(
+              _EpgCompletionRecord.failure(
+                scopeKey: scopeKey,
+                channelKey: channel.key,
+                error: e,
+                refused: refused,
+                isCancellation: MediaServerHttpException.from(e).isCancellation,
+              ),
+            );
           }),
     );
+  }
+
+  /// 1.6.45 F5: apply a burst of fetch outcomes in one setState + one
+  /// `_programs` scan + one data bump. Records are processed in
+  /// arrival order, so the last outcome for a channel wins — exactly
+  /// as the old per-completion handlers did in sequence. The
+  /// `keepOld` decision (1.6.44 F4) is evaluated against the scope
+  /// map and stale-kept set as earlier records in the batch updated
+  /// them, so a repeated channel in one burst behaves as if its
+  /// completions had landed one after another.
+  void _flushEpgCompletions(List<_EpgCompletionRecord> records) {
+    if (!mounted || records.isEmpty) return;
+    // Accumulate the batch's scope-map and programme updates; both
+    // are applied once, inside the single setState below.
+    final newScope = Map<String, List<LiveTvProgram>>.of(_programsByChannelScope);
+    final staleKept = Set<String>.of(_iptvEpgStaleKept);
+    final changedPrograms = <String, List<LiveTvProgram>>{};
+    // Per-record decisions, in arrival order (parallel to [records]).
+    final decisions = <({bool keepOld, bool deferredEmpty})>[];
+    for (final record in records) {
+      if (record.isFailure || record.superseded) {
+        decisions.add((keepOld: false, deferredEmpty: false));
+        continue;
+      }
+      final support = record.support;
+      final deferredEmpty = record.programs.isEmpty && (support?.isEpgFetchDeferredFor(record.channelKey) ?? false);
+      // 1.6.44 F4: this re-fetch landed empty but the row already
+      // shows programmes. A transient empty — playback-gate
+      // deferral, feed mid-reload, short-EPG timeout — must not
+      // flash the row to "No information": keep the old programmes
+      // until the next landing proves the empty genuine. A row is
+      // kept stale at most once per window (see _iptvEpgStaleKept);
+      // a deferred fetch never consumes that one keep, because the
+      // playback-stop bump re-fetches it. An explicit Clear guide
+      // is never kept stale.
+      final keepOld =
+          record.programs.isEmpty &&
+          (newScope[record.scopeKey]?.isNotEmpty ?? false) &&
+          !(support?.isEpgCleared ?? false) &&
+          (deferredEmpty || !staleKept.contains(record.scopeKey));
+      decisions.add((keepOld: keepOld, deferredEmpty: deferredEmpty));
+      if (keepOld) {
+        // Keep the old programmes on screen: do not overwrite the
+        // scope entry or the flat list. No sweep re-arm: the sweep
+        // cannot do this row's work.
+        if (!deferredEmpty) staleKept.add(record.scopeKey);
+        continue;
+      }
+      // This empty is accepted as genuine — the one keep (if any)
+      // is spent — or programmes landed: either way the stale-keep
+      // is spent and the scope entry is replaced.
+      staleKept.remove(record.scopeKey);
+      newScope[record.scopeKey] = record.programs;
+      changedPrograms[record.channelKey] = record.programs;
+    }
+    // 1.6.45 I10: the `_programs` rebuild scans the whole flat list
+    // (~260k programmes at Trex scale) — once per FLUSH now, not
+    // once per completion, and hoisted out of setState so the timing
+    // is clean. A single `.where` pass drops the old `epg:`
+    // programmes for every changed channel, then all their new
+    // programmes are appended.
+    List<LiveTvProgram>? rebuiltPrograms;
+    if (changedPrograms.isNotEmpty) {
+      final scanWatch = Stopwatch()..start();
+      rebuiltPrograms = [
+        ..._programs.where(
+          (p) => !(changedPrograms.containsKey(p.channelIdentifier) && (p.key?.startsWith('epg:') ?? false)),
+        ),
+        for (final programs in changedPrograms.values) ...programs,
+      ];
+      SlowOpLog.instance.record('epg-completion-scan', scanWatch.elapsedMilliseconds);
+    }
+    var rearmSweep = false;
+    setState(() {
+      for (var i = 0; i < records.length; i++) {
+        final record = records[i];
+        final decision = decisions[i];
+        _iptvEpgInFlight.remove(record.scopeKey);
+        if (record.isFailure) {
+          if (record.isCancellation) continue;
+          _iptvEpgFailed.add(record.scopeKey);
+          if (record.refused) _iptvEpgRefused.add(record.scopeKey);
+          _iptvEpgLoadedEmpty.remove(record.scopeKey);
+          _iptvEpgLastError = record.error;
+          continue;
+        }
+        if (record.superseded) continue;
+        _iptvEpgLoaded.add(record.scopeKey);
+        if (record.programs.isEmpty) {
+          _iptvEpgLoadedEmpty.add(record.scopeKey);
+          if (decision.keepOld) {
+            if (!decision.deferredEmpty) _iptvEpgStaleKept.add(record.scopeKey);
+            _iptvEpgLastError = null;
+            continue;
+          }
+          _iptvEpgStaleKept.remove(record.scopeKey);
+          rearmSweep |= !_iptvEpgLoadedEmptyRetried.contains(record.scopeKey) && _epgSweepPassesDone < _epgSweepMaxPasses;
+        } else {
+          _iptvEpgLoadedEmpty.remove(record.scopeKey);
+          _iptvEpgStaleKept.remove(record.scopeKey);
+        }
+        _iptvEpgLastError = null;
+      }
+      _programsByChannelScope = newScope;
+      if (rebuiltPrograms != null) _programs = rebuiltPrograms;
+    });
+    if (rearmSweep) _scheduleEpgSweep();
+    // A row's programmes landed (or its settled-empty state): the
+    // rows listen to the data notifier, not to this setState.
+    _dataVersionNotifier.value++;
+    // Provenance diagnostic (1.6.40): name what the fetch actually
+    // returned for this channel, so a "No information" row can be
+    // traced to its source in the submitted debug log. Once per
+    // channel per window, at the same info level as the feed-blocked
+    // lines. The programme keys name the source (epg: = short-EPG,
+    // feed keys carry their prefix).
+    for (final record in records) {
+      if (record.isFailure || record.superseded) continue;
+      final requestStart = record.requestStart;
+      final requestEnd = record.requestEnd;
+      if (requestStart == null || requestEnd == null) continue;
+      final provenanceKey = '${record.scopeKey}@${requestStart.millisecondsSinceEpoch}';
+      if (!_epgProvenanceLogged.add(provenanceKey)) continue;
+      if (record.programs.isEmpty) {
+        appLogger.i(
+          'CableBox EPG ${record.channelKey}: no programmes in window '
+          '${requestStart.toIso8601String()}–${requestEnd.toIso8601String()} '
+          '(short-EPG and feed both empty)',
+        );
+      } else {
+        final keys = record.programs.map((p) => p.key ?? '?').join(', ');
+        final titles = record.programs.map((p) => p.displayTitle).join(' | ');
+        appLogger.i('CableBox EPG ${record.channelKey}: ${record.programs.length} programmes keys=[$keys] titles=[$titles]');
+      }
+    }
+    unawaited(_refreshStaleGuideStamp());
   }
 
   /// Retry a failed channel's EPG fetch. While the 403 breaker is open a
@@ -1140,6 +1264,15 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   static const _epgSweepIdleDelay = Duration(seconds: 2);
   static const _epgSweepChannelsPerPass = 8;
   static const _epgSweepMaxPasses = 5;
+
+  /// 1.6.45 F5: the shared in-flight budget — at most this many EPG
+  /// fetches may be in flight at once. The #18 burst was 26 fetches
+  /// completing together; the budget caps the burst at its own size
+  /// (the sweep starts 8 per pass, so the budget is ~3 passes) and
+  /// the batcher above coalesces whatever completes together. A fetch
+  /// refused by the budget is not an error — the next sweep pass (or
+  /// a visible-row build) picks the channel up once a slot frees.
+  static const _epgMaxInFlight = 26;
   Timer? _epgSweepIdleTimer;
   int _epgSweepPassesDone = 0;
 
@@ -1707,6 +1840,20 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       }
       return KeyEventResult.handled;
     }
+
+    // 1.6.45 F4 (S5, issue #21): overlay gate — when any overlay is
+    // open, the grid must not act on a key. The overlay's own Focus
+    // normally swallows the key first (`cableBoxOverlayKeyEvent`
+    // returns handled even when the overlay's handler ignores it),
+    // but the guide re-requests focus on overlay changes and a key
+    // that reaches this handler during that race would otherwise
+    // move the grid underneath the overlay — Left/Right in search
+    // walking the rows, a Select activating the focused cell. BACK
+    // is exempt (handled above: the overlay closes on it, or the
+    // grid's BACK branch runs). Swallow, do not ignore: the key was
+    // for the overlay, and ignoring it would let it fall through to
+    // whatever sits below the guide.
+    if (_overlay != _CableBoxOverlay.none) return KeyEventResult.handled;
 
     // Select (short = activate, long = context menu) on the focused target.
     final selectResult = _handleFocusedSelectKey(event);

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
@@ -746,6 +747,14 @@ Set<String> epgFeedChannelCountries(String feedId, List<String> displayNames) {
 /// tag first, then its epg_channel_id / tvg-id suffix; when neither
 /// carries a country the region defaults to 'us' (1.3.30 — the
 /// provider feed is US-centric), as the affiliate guess does.
+///
+/// 1.6.45 F1 (#23): the scores used to be recomputed inside the sort
+/// comparator — O(n log n) scorings, each allocating strings and
+/// sets — which froze the app opening Assign on a Trex-scale feed.
+/// Each candidate is now scored ONCE (O(n)) and the sort compares
+/// the precomputed tuple. The order is identical to the old
+/// comparator (proven by iptv_epg_assign_rank_1_6_45_test.dart
+/// against the pre-1.6.45 logic, at Trex scale).
 @visibleForTesting
 List<IptvEpgFeedChannel> rankEpgFeedChannels({
   required List<IptvEpgFeedChannel> entries,
@@ -764,24 +773,32 @@ List<IptvEpgFeedChannel> rankEpgFeedChannels({
   // candidate and the ranking fell back to alphabetical.
   final homeCountry = channelCountry ?? 'us';
   final nameWords = epgChannelNameWords(channelName).toSet();
-  int idScore(IptvEpgFeedChannel entry) {
+  final lowerEpgId = channelEpgId?.toLowerCase();
+  final lowerTvgId = channelTvgId?.toLowerCase();
+
+  // Score each candidate once. The comparator below only compares
+  // ints and the precomputed lowercase id — no allocation, no
+  // re-scoring, per comparison.
+  final scored = <_EpgRankScore>[];
+  for (final entry in entries) {
     final entryId = entry.xmltvId.toLowerCase();
-    for (final id in [channelEpgId, channelTvgId]) {
-      if (id == null || id.isEmpty) continue;
-      final lower = id.toLowerCase();
-      if (entryId == lower) return 2;
-      if (_epgSharedPrefixLength(entryId, lower) >= 3) return 1;
+    var id = 0;
+    for (final lower in [lowerEpgId, lowerTvgId]) {
+      if (lower == null || lower.isEmpty) continue;
+      if (entryId == lower) {
+        id = 2;
+        break;
+      }
+      // The first id that matches (exact or prefix) wins — same as
+      // the old comparator, which returned on the first match.
+      if (_epgSharedPrefixLength(entryId, lower) >= 3) {
+        id = 1;
+        break;
+      }
     }
-    return 0;
-  }
-
-  int regionScore(IptvEpgFeedChannel entry) {
+    var region = 0;
     final countries = epgFeedChannelCountries(entry.xmltvId, entry.displayNames);
-    if (countries.isEmpty) return 0;
-    return countries.contains(homeCountry) ? 1 : -1;
-  }
-
-  int nameScore(IptvEpgFeedChannel entry) {
+    if (countries.isNotEmpty) region = countries.contains(homeCountry) ? 1 : -1;
     final words = <String>{};
     for (final name in entry.displayNames) {
       words.addAll(epgChannelNameWords(name));
@@ -791,20 +808,39 @@ List<IptvEpgFeedChannel> rankEpgFeedChannels({
     // nothing about which channel it is — the matcher tier already
     // treats them as meaningless. Without this, 'FOX 2' shares '2'
     // with every '… 2' channel and the ranking ties.
-    return words.intersection(nameWords).where((w) => w.length >= 2 && int.tryParse(w) == null).length;
+    final name = words.intersection(nameWords).where((w) => w.length >= 2 && int.tryParse(w) == null).length;
+    scored.add(_EpgRankScore(entry: entry, id: id, region: region, name: name, idLower: entryId));
   }
 
-  final ranked = entries.toList(growable: false);
-  ranked.sort((a, b) {
-    final id = idScore(b).compareTo(idScore(a));
-    if (id != 0) return id;
-    final region = regionScore(b).compareTo(regionScore(a));
-    if (region != 0) return region;
-    final name = nameScore(b).compareTo(nameScore(a));
-    if (name != 0) return name;
-    return a.xmltvId.toLowerCase().compareTo(b.xmltvId.toLowerCase());
+  scored.sort((a, b) {
+    if (a.id != b.id) return b.id.compareTo(a.id);
+    if (a.region != b.region) return b.region.compareTo(a.region);
+    if (a.name != b.name) return b.name.compareTo(a.name);
+    // The deterministic tie-break is the lowercased xmltvId, as
+    // before; Dart's sort is stable, so equal ids keep input order.
+    return a.idLower.compareTo(b.idLower);
   });
-  return ranked;
+  return scored.map((s) => s.entry).toList(growable: false);
+}
+
+/// One candidate's precomputed Assign-ranking scores (1.6.45 F1).
+/// The sort compares this tuple, never the candidate's strings.
+class _EpgRankScore {
+  const _EpgRankScore({required this.entry, required this.id, required this.region, required this.name, required this.idLower});
+
+  final IptvEpgFeedChannel entry;
+
+  /// Channel-id match: 2 exact, 1 shared prefix >= 3 chars, else 0.
+  final int id;
+
+  /// Region: 1 home country, 0 undetermined, -1 wrong country.
+  final int region;
+
+  /// Name word overlap with the channel being assigned.
+  final int name;
+
+  /// Lowercased xmltvId, for the deterministic tie-break.
+  final String idLower;
 }
 
 /// The length of the shared prefix of two lowercased ids, in code
@@ -6934,11 +6970,19 @@ class IptvLiveTvSupport implements LiveTvSupport {
   /// relevance-ranked, and the filter preserves the ranked order.
   Future<List<IptvEpgFeedChannel>> rankedEpgFeedChannelsFor(String channelKey, String channelName) async {
     final entries = await epgFeedChannels();
-    return rankEpgFeedChannels(
-      entries: entries,
-      channelName: channelName,
-      channelEpgId: _client.epgChannelIdForChannelKey(channelKey),
-      channelTvgId: _client.tvgIdForChannelKey(channelKey),
+    final channelEpgId = _client.epgChannelIdForChannelKey(channelKey);
+    final channelTvgId = _client.tvgIdForChannelKey(channelKey);
+    // 1.6.45 F1 (#23): the ranking itself runs off the UI thread —
+    // the sort used to run on the UI isolate while Assign was opening
+    // and froze the app at Trex scale. The entries are plain data
+    // (strings + ints), so they cross the isolate boundary by value.
+    return Isolate.run(
+      () => rankEpgFeedChannels(
+        entries: entries,
+        channelName: channelName,
+        channelEpgId: channelEpgId,
+        channelTvgId: channelTvgId,
+      ),
     );
   }
 
