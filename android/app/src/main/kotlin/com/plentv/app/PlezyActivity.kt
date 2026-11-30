@@ -675,6 +675,15 @@ class PlezyActivity : FlutterActivity() {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    // 1.6.45: install the JVM uncaught-exception handler first — a
+    // Kotlin/Java crash on any thread must leave a record even on API
+    // 28, where the app cannot see previous exits or ANR traces.
+    // Best-effort: an install failure must never break startup.
+    try {
+      JvmCrashHandler.install(this)
+    } catch (_: Throwable) {
+      // Handler install must never break startup.
+    }
     // Snapshot the previous process phase before this launch can overwrite it.
     initializeStartupPhaseStore()
     // Apply persisted theme color to the window background before anything

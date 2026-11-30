@@ -116,6 +116,38 @@ abstract final class LastCrashStore {
   /// Oldest entries past this count are dropped on the next record.
   static const int maxHistoryEntries = 50;
 
+  /// JVM crash file written by the Kotlin default uncaught-exception
+  /// handler (1.6.45, Fire Stick boot crash): `jvm_crash.txt` in the
+  /// same support directory as `last_crash.json` — the handler writes
+  /// to `context.filesDir`, which is exactly what
+  /// `getApplicationSupportDirectory()` resolves to on Android.
+  static const String jvmCrashFileName = 'jvm_crash.txt';
+
+  /// The JVM crash record the Kotlin handler left behind, or null when
+  /// there is none. Redacted on read (the handler redacts at write
+  /// too; the dump redacts the whole text before export) and capped so
+  /// a huge stack cannot bloat the dump. Never throws.
+  static Future<String?> readJvmCrash() async {
+    try {
+      final file = await _file(jvmCrashFileName);
+      if (file == null || !await file.exists()) return null;
+      var text = await file.readAsString();
+      if (text.length > 32 * 1024) text = text.substring(0, 32 * 1024);
+      return LogRedactionManager.redact(text).trimRight();
+    } catch (error, stackTrace) {
+      appLogger.d('Could not read the JVM crash record', error: error, stackTrace: stackTrace);
+      return null;
+    }
+  }
+
+  /// The `When:` timestamp of a JVM crash record, or null when the text
+  /// does not carry one.
+  static DateTime? jvmCrashTimestamp(String text) {
+    final match = RegExp(r'^When: (.+)$', multiLine: true).firstMatch(text);
+    if (match == null) return null;
+    return DateTime.tryParse(match.group(1)!);
+  }
+
   /// One-word exit-state file (build #14, D-6): the previous launch's
   /// shutdown. [markLaunched] writes 'running' at startup; a clean engine
   /// detach writes 'clean' ([markCleanExit]). A crash, a force-stop, or the
@@ -872,6 +904,10 @@ abstract final class LastCrashStore {
       if (file != null && await file.exists()) await file.delete();
       final historyFile = await _file(historyFileName);
       if (historyFile != null && await historyFile.exists()) await historyFile.delete();
+      // 1.6.45: the JVM crash record goes with the Dart one — clearing
+      // the crash must not leave a stale JVM record behind for the next dump.
+      final jvmFile = await _file(jvmCrashFileName);
+      if (jvmFile != null && await jvmFile.exists()) await jvmFile.delete();
     } catch (error, stackTrace) {
       appLogger.d('Could not clear the last crash record', error: error, stackTrace: stackTrace);
     }

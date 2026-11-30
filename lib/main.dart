@@ -122,6 +122,7 @@ import 'utils/navigation_transitions.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'utils/android_exit_diagnostics.dart';
 import 'utils/startup_phase_timings.dart';
+import 'utils/startup_step_guard.dart';
 import 'utils/storage_failure.dart';
 import 'services/base_shared_preferences_service.dart';
 import 'services/prefs_recovery.dart';
@@ -1170,7 +1171,19 @@ void _startNonessentialInitialization(SettingsService settings) {
   // to be present, or the toggle is reset to off. Best-effort: a failed
   // restore leaves the toggle off and the requests going direct, exactly
   // as if the VPN had never been turned on.
-  bestEffort('WARP tunnel restore', WarpTunnelService.instance.restoreIfEnabled);
+  // 1.6.45: the done/failed breadcrumb lands either way — on the Fire
+  // Stick the restore never ran at all (the tunnel was never turned on
+  // there), and the next dump must be able to prove that instead of
+  // guessing whether a native sing-box init took the process down.
+  bestEffort('WARP tunnel restore', () async {
+    try {
+      await WarpTunnelService.instance.restoreIfEnabled();
+      MainThreadWatchdog.instance.note('startup:tunnel-restore-done');
+    } catch (e) {
+      MainThreadWatchdog.instance.note('startup:tunnel-restore-failed');
+      rethrow;
+    }
+  });
   // 1.5.2: Trakt, Simkl, MAL and AniList are gone. Wipe any session tokens
   // they left behind before the coordinator loads its (MDBList-only) sessions.
   bestEffort('Tracker removal purge', TrackerAccountStore.purgeRemovedServiceSessions);
@@ -2786,7 +2799,16 @@ class _SetupScreenState extends State<SetupScreen> with MountedSetStateMixin {
     // profile to bind. `initialize` is fire-and-forget at provider creation,
     // so awaiting here pulls control through the same future and triggers
     // the listener-driven rebind synchronously.
-    await activeProfile.reloadFromStorage();
+    // 1.6.45: hard time limit — a reload that never returns used to hang
+    // the splash forever with no further mark (Fire Stick boot crash).
+    // On expiry the guard logs and the null-profiles check below routes
+    // to AuthScreen instead of hanging.
+    await StartupStepGuard.run<void>(
+      'active profile reload',
+      activeProfile.reloadFromStorage,
+      onTimeout: () {},
+    );
+    AndroidExitDiagnostics.markStartupPhase(AndroidStartupPhase.profileReloadDone);
     if (!mounted) return;
 
     if (activeProfile.active == null && activeProfile.profiles.isEmpty) {
@@ -2803,16 +2825,25 @@ class _SetupScreenState extends State<SetupScreen> with MountedSetStateMixin {
     // (idempotent) and never throws: a failure only leaves the anchor
     // hidden in the menu until the next start.
     try {
-      final removedAnchors = await migrateIptvAnchorProfiles(
-        profiles: activeProfile.profiles,
-        activeProfileId: activeProfile.activeId,
-        connectionsById: activeProfile.connectionsById,
-        connectionsByProfile: activeProfile.connectionsByProfile,
-        profileConnections: context.read<ProfileConnectionRegistry>(),
-        profileRegistry: context.read<ProfileRegistry>(),
-        database: context.read<AppDatabase>(),
-        storage: storage,
+      // 1.6.45: hard time limit — a migration that never returns used to
+      // hang the splash forever with no further mark (Fire Stick boot
+      // crash). On expiry the guard logs and the empty list skips the
+      // reload below, so startup continues.
+      final removedAnchors = await StartupStepGuard.run<List<String>>(
+        'IPTV anchor migration',
+        () => migrateIptvAnchorProfiles(
+          profiles: activeProfile.profiles,
+          activeProfileId: activeProfile.activeId,
+          connectionsById: activeProfile.connectionsById,
+          connectionsByProfile: activeProfile.connectionsByProfile,
+          profileConnections: context.read<ProfileConnectionRegistry>(),
+          profileRegistry: context.read<ProfileRegistry>(),
+          database: context.read<AppDatabase>(),
+          storage: storage,
+        ),
+        onTimeout: () => <String>[],
       );
+      AndroidExitDiagnostics.markStartupPhase(AndroidStartupPhase.anchorMigrationDone);
       if (removedAnchors.isNotEmpty) {
         // The provider cached the anchor's rows; re-read so the menu and
         // the binder see the new state, then re-read the active profile's
@@ -2835,11 +2866,21 @@ class _SetupScreenState extends State<SetupScreen> with MountedSetStateMixin {
     // still asks for its PIN; backing out drops the link and, since nothing
     // is bound, shows the picker.
     final deepLinks = DeepLinkService.instance;
-    await deepLinks.fetchInitialLink();
+    // 1.6.45: hard time limit — a launch-link fetch that never returns
+    // used to hang the splash forever with no further mark (Fire Stick
+    // boot crash). On expiry the guard logs and startup continues with
+    // no link, exactly as if none had been sent.
+    await StartupStepGuard.run<void>(
+      'deep link initial fetch',
+      deepLinks.fetchInitialLink,
+      onTimeout: () {},
+    );
+    AndroidExitDiagnostics.markStartupPhase(AndroidStartupPhase.deepLinkDone);
     if (!mounted) return;
     final linkProfile = deepLinks.claimStartupProfile(activeProfile.profiles);
     final linkSwitches = linkProfile != null && linkProfile.id != activeProfile.activeId;
     var linkApplied = linkProfile != null && !linkSwitches;
+    AndroidExitDiagnostics.markStartupPhase(AndroidStartupPhase.startupProfileClaimed);
     try {
       // Start only after the active profile snapshot is hydrated. Without a
       // network the initial bind stays PIN-free: plex.tv cannot verify a PIN,

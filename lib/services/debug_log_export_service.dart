@@ -173,6 +173,14 @@ class DebugLogExportService {
     return record?.describe() ?? 'none recorded';
   }
 
+  /// The JVM crash the Kotlin handler recorded, or that none was recorded.
+  /// 1.6.45: a Kotlin/Java crash leaves no Dart record at all — without
+  /// this section the dump would say "none recorded" for a real crash.
+  static Future<String> buildJvmCrashSection() async {
+    final text = await LastCrashStore.readJvmCrash();
+    return text ?? 'none recorded';
+  }
+
   /// One line identifying the app + device for the summary block.
   /// Best-effort: on a platform without the device-info channel (and in
   /// unit tests) it falls back to 'unknown' rather than throwing.
@@ -282,12 +290,24 @@ class DebugLogExportService {
   }
 
   /// The last recorded crash, one line: when + error type + short message.
+  /// 1.6.45: a JVM crash (Kotlin/Java, no Dart record) counts too — the
+  /// newer of the two records wins, so the summary names the latest death.
   static Future<String> buildLastCrashSummaryLine() async {
     final record = await LastCrashStore.read();
-    if (record == null) return 'Last crash: none recorded';
-    final firstLine = record.message.split('\n').first;
-    final short = firstLine.length > 120 ? '${firstLine.substring(0, 120)}…' : firstLine;
-    return 'Last crash: ${record.timestamp.toUtc().toIso8601String()} [${record.source}] ${record.errorType}: $short';
+    final jvm = await LastCrashStore.readJvmCrash();
+    if (record == null && jvm == null) return 'Last crash: none recorded';
+    final jvmWhen = jvm == null ? null : LastCrashStore.jvmCrashTimestamp(jvm);
+    if (record != null && (jvmWhen == null || !jvmWhen.isAfter(record.timestamp))) {
+      final firstLine = record.message.split('\n').first;
+      final short = firstLine.length > 120 ? '${firstLine.substring(0, 120)}…' : firstLine;
+      return 'Last crash: ${record.timestamp.toUtc().toIso8601String()} [${record.source}] ${record.errorType}: $short';
+    }
+    // The JVM record is the newer (or only) one.
+    final error = RegExp(r'^Error: (.+)$', multiLine: true).firstMatch(jvm!)?.group(1) ?? 'unknown';
+    final message = RegExp(r'^Message: (.*)$', multiLine: true).firstMatch(jvm)?.group(1) ?? '';
+    final short = message.length > 120 ? '${message.substring(0, 120)}…' : message;
+    final when = jvmWhen?.toUtc().toIso8601String() ?? 'unknown time';
+    return 'Last crash: $when [jvm] $error: $short';
   }
 
   /// The summary block (1.2.9, the owner ~2026-11-14 02:14 EST): the facts
@@ -635,6 +655,9 @@ class DebugLogExportService {
     buffer.writeln();
     buffer.writeln('== Last crash ==');
     buffer.writeln(await buildLastCrashSection());
+    buffer.writeln();
+    buffer.writeln('== JVM crash ==');
+    buffer.writeln(await buildJvmCrashSection());
     return LogRedactionManager.redact(buffer.toString());
   }
 

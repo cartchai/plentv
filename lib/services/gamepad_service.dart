@@ -9,6 +9,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../focus/input_mode_tracker.dart';
 import '../utils/app_logger.dart';
+import 'main_thread_watchdog.dart';
 import '../utils/key_event_simulator.dart' as key_sim;
 import '../utils/platform_detector.dart';
 import '../utils/text_input_diagnostics.dart';
@@ -291,6 +292,10 @@ class GamepadService with WindowListener {
       onError: (e) => appLogger.e('GamepadService: Stream error', error: e),
     );
     appLogger.i('GamepadService: Listening for gamepad events');
+    // 1.6.45: breadcrumb for the Fire Stick boot crash — the gamepad
+    // task is a concurrent best-effort task, and the next dump must be
+    // able to prove it finished instead of guessing.
+    MainThreadWatchdog.instance.note('startup:gamepad-done');
   }
 
   @override

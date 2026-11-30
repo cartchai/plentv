@@ -16,6 +16,15 @@ enum AndroidStartupPhase {
   databaseOpenStarted('database_open_started'),
   databaseReady('database_ready'),
   credentialsLoaded('credentials_loaded'),
+  // 1.6.45 — Fire Stick boot crash: the app dies after
+  // `credentials_loaded` with no further mark, so each step in the
+  // credentials→bind window gets its own phase. A death between two
+  // marks names the step in the next dump instead of stopping at
+  // `credentials_loaded`.
+  profileReloadDone('profile_reload_done'),
+  anchorMigrationDone('anchor_migration_done'),
+  deepLinkDone('deep_link_done'),
+  startupProfileClaimed('startup_profile_claimed'),
   bindingStarted('binding_started'),
   bindingSettled('binding_settled'),
   mainScreen('main_screen');
@@ -78,6 +87,10 @@ abstract final class AndroidExitDiagnostics {
     'database_open_started',
     'database_ready',
     'credentials_loaded',
+    'profile_reload_done',
+    'anchor_migration_done',
+    'deep_link_done',
+    'startup_profile_claimed',
     'binding_started',
     'binding_settled',
     'main_screen',
