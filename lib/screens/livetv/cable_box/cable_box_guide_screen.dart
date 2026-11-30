@@ -359,7 +359,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   /// so the sweep re-asks it. A row is kept stale at most once per
   /// window: the next empty landing is accepted as a genuine empty.
   /// Cleared only by a non-empty landing, a window change
-  /// ([_resetIptvEpgState]) or a channel-scoped heal — deliberately NOT
+  /// ([_resetIptvEpgStateForWindow]) or a channel-scoped heal — deliberately NOT
   /// by the whole-guide version bump, so a genuinely-emptied channel
   /// cannot be kept stale forever across bumps.
   final Set<String> _iptvEpgStaleKept = {};
@@ -368,7 +368,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   /// keyed by scopeKey + window start. Cached so the list identity is
   /// stable across builds — `_moveRow`'s `indexOf` breaks on a fresh
   /// list per call. Cleared with the rest of the EPG state on a window
-  /// change (see `_resetIptvEpgState`).
+  /// change (see `_resetIptvEpgStateForWindow`).
   final Map<String, List<LiveTvProgram>> _noInfoPlaceholderCache = {};
 
   /// Channels whose EPG provenance has been logged for the current
@@ -565,6 +565,10 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     _selectedGroup = widget.initialFavorites ? const CableBoxFavoritesGroup() : const CableBoxAllChannelsGroup();
     _initTimeRange();
     _loadPrograms();
+    // 1.6.46 L2: bulk-warm the first ~40 rows from the persisted cache
+    // (async, off the row builder) — servable rows appear on first
+    // paint instead of trickling in one by one.
+    unawaited(_warmEpgFromCache());
     _gridHorizontalController.addListener(_syncGridToHeader);
     _headerHorizontalController.addListener(_syncHeaderToGrid);
     _gridVerticalController.addListener(_onGuideVerticalScroll);
@@ -615,7 +619,11 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   /// away, then re-arm the sweep with a fresh budget.
   void _onEpgSweepShown() {
     _epgSweepPassesDone = 0;
-    _iptvEpgLoadedEmptyRetried.clear();
+    // 1.6.46 L5: the loaded-empty retry set is NOT cleared here — every
+    // return used to re-force every empty row with a network call. An
+    // empty row retries at most once per window drift (the set is
+    // cleared by the window-drift reset, [_resetIptvEpgStateForWindow]), not
+    // once per tab return.
     _scheduleEpgSweep();
     // Post-frame: the show can fire during a tab transition, and the
     // catch-up may setState (window reload or scroll).
@@ -650,7 +658,18 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     // tell a real channel change from a re-render — and after F1 the
     // parent memoizes, so identity is usually stable anyway. Either
     // way, only a content change pays the full-catalog re-index.
-    if (!_sameChannelList(oldWidget.channels, widget.channels)) {
+    // 1.6.46 L7: the version bump is the memo-key recompute for every
+    // visible row (freeze paper Limit 1) — it belongs to a real data
+    // change, not to every parent rebuild. The parent hands a fresh
+    // list object on every rebuild, so the bump fires only when the
+    // channel list actually changed OR the favourites list is a new
+    // object (a favourite toggle changes the row's star, which the
+    // rows read at build time — an identical-list rebuild with the
+    // same favourites object is the no-op case). The re-index below
+    // still runs on channel changes only.
+    final channelsChanged = !_sameChannelList(oldWidget.channels, widget.channels);
+    final favoritesChanged = !identical(oldWidget.favoriteChannels, widget.favoriteChannels);
+    if (channelsChanged) {
       // 1.6.45 I4/I10: the re-index is the S4 amplifier — name it, and
       // time it (threshold 500 ms). The note fires before the work, so
       // a freeze inside the index names this step, not the last
@@ -665,6 +684,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       // is the T1 cost, so the next report can say what fired it.
       appLogger.i('CableBox guide: channels changed (${widget.channels.length}), re-indexing programmes');
     }
+    if (channelsChanged || favoritesChanged) _dataVersionNotifier.value++;
     final filtered = _filteredChannels;
     if (filtered.isNotEmpty && _focusedRow >= filtered.length) {
       _focusedRow = filtered.length - 1;
@@ -673,8 +693,12 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     // The parent rebuilt (new channels, new favourite state, ...):
     // the rows listen to the notifiers, not to the parent's build, so
     // hand them the change. The memo keys decide what really rebuilds.
-    _dataVersionNotifier.value++;
   }
+
+  /// Test-only read of the row-memo version (1.6.46 L7): an
+  /// identical-list parent rebuild must not move it.
+  @visibleForTesting
+  int get debugDataVersion => _dataVersionNotifier.value;
 
   @override
   void dispose() {
@@ -716,7 +740,8 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       _epgSweepVisible = TickerMode.valuesOf(context).enabled;
       _hiddenSince = null;
       _epgSweepPassesDone = 0;
-      _iptvEpgLoadedEmptyRetried.clear();
+      // 1.6.46 L5: no empty-retry clear on resume either (see
+      // [_onEpgSweepShown]) — the retry budget is per window drift.
       _scheduleEpgSweep();
       setStateIfMounted(() {});
       _catchUpIfStale();
@@ -795,7 +820,16 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   /// the record dot.
   Future<void> _loadPrograms() async {
     if (!mounted) return;
-    _resetIptvEpgState();
+    // 1.6.46 L6: snapshot the loaded IPTV rows' programmes before the
+    // window reset — they stay on screen while the new window's rows
+    // re-fetch (served from the persisted cache when it covers the new
+    // window), instead of the guide re-populating from empty.
+    final keptScope = <String, List<LiveTvProgram>>{};
+    for (final scopeKey in _iptvEpgLoaded) {
+      final programs = _programsByChannelScope[scopeKey];
+      if (programs != null && programs.isNotEmpty) keptScope[scopeKey] = programs;
+    }
+    _resetIptvEpgStateForWindow();
     final loadGeneration = ++_programLoadGeneration;
     final requestGridStart = _gridStart;
     final requestGridEnd = _gridEnd;
@@ -844,7 +878,10 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
 
       setState(() {
         _programs = allPrograms;
-        _programsByChannelScope = programsByChannelScope;
+        // 1.6.46 L6: the kept IPTV rows keep showing their programmes
+        // until their new-window re-fetch lands (the completion flush
+        // overwrites each entry as it arrives).
+        _programsByChannelScope = {...programsByChannelScope, ...keptScope};
         _scheduledRecordingKeys = scheduledRecordingKeys;
         _recordingOverrides = const {};
         _isLoading = false;
@@ -969,6 +1006,14 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
         // A global EPG bump (e.g. after Assign EPG): rows re-read
         // their data through the notifier.
         _dataVersionNotifier.value++;
+        // 1.6.46 L4: a global bump is the sweep's re-arm while it is
+        // not spinning — the playback-stop bump lands here (the
+        // playback gate defers EPG, the stop bumps the version), so a
+        // cache-only pass that found nothing servable resumes as a
+        // full pass now that network work is allowed again.
+        if (_epgSweepVisible && _epgSweepPassesDone < _epgSweepMaxPasses) {
+          _scheduleEpgSweep();
+        }
         return;
       }
       _healIptvEpgRow(support, channelKey);
@@ -1270,11 +1315,19 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     _dataVersionNotifier.value++;
   }
 
-  void _resetIptvEpgState() {
+  void _resetIptvEpgStateForWindow() {
+    // 1.6.46 L6: a window slide (jump-to-now, time shift, return after
+    // a long absence) no longer throws away per-channel state whose
+    // persisted entries may still cover the new window. Failed/refused
+    // rows and loaded-empty rows keep their memory (no re-fetch storm,
+    // no re-retry); only the loaded set is dropped, so rows re-fetch
+    // and the fetch's own coverage check serves from the persisted
+    // cache when it covers the new window. The empty-retry budget IS
+    // refreshed — one retry per window (L5). Placeholders are
+    // window-shaped, so their cache goes too. The stale-kept set is
+    // window-scoped by its own rule ("at most once per window"), so
+    // it clears here as well.
     _iptvEpgLoaded.clear();
-    _iptvEpgFailed.clear();
-    _iptvEpgRefused.clear();
-    _iptvEpgLoadedEmpty.clear();
     _iptvEpgLoadedEmptyRetried.clear();
     _iptvEpgStaleKept.clear();
     _noInfoPlaceholderCache.clear();
@@ -1285,16 +1338,18 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     _programsByChannelScope = const {};
   }
 
-  // --- Idle EPG sweep (bounded: 2 s idle, 8/pass, max 5) ----------------
+  // --- Idle EPG sweep (bounded: 2 s idle, 16/pass, max 10) -----------
 
   static const _epgSweepIdleDelay = Duration(seconds: 2);
-  static const _epgSweepChannelsPerPass = 8;
-  static const _epgSweepMaxPasses = 5;
+  // 1.6.46 L3: 16/pass × 10 passes (was 8 × 5 = 40 rows) — the user
+  // scrolls past the prefetched zone in seconds at Trex scale.
+  static const _epgSweepChannelsPerPass = 16;
+  static const _epgSweepMaxPasses = 10;
 
   /// 1.6.45 F5: the shared in-flight budget — at most this many EPG
   /// fetches may be in flight at once. The #18 burst was 26 fetches
   /// completing together; the budget caps the burst at its own size
-  /// (the sweep starts 8 per pass, so the budget is ~3 passes) and
+  /// (the sweep starts 16 per pass, so the budget is ~2 passes) and
   /// the batcher above coalesces whatever completes together. A fetch
   /// refused by the budget is not an error — the next sweep pass (or
   /// a visible-row build) picks the channel up once a slot frees.
@@ -1305,6 +1360,54 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   void _scheduleEpgSweep() {
     _epgSweepIdleTimer?.cancel();
     _epgSweepIdleTimer = Timer(_epgSweepIdleDelay, _runEpgSweepPass);
+  }
+
+  /// 1.6.46 L4: the cooldown's own retry — a single long-delay re-arm
+  /// for the 403 branch, not the 2 s spin. The playing/hidden branches
+  /// never re-arm (the playback-stop bump and the show hook do).
+  void _scheduleEpgSweepDelayed(Duration delay) {
+    _epgSweepIdleTimer?.cancel();
+    _epgSweepIdleTimer = Timer(delay, _runEpgSweepPass);
+  }
+
+  /// 1.6.46 L3: the sweep starts at the viewport, not at index 0 —
+  /// the first visible row from the vertical scroll offset, falling
+  /// back to the focused row before the grid has scrolled.
+  int _sweepStartIndex(int length) {
+    if (length == 0) return 0;
+    var start = _focusedRow;
+    if (_gridVerticalController.hasClients) {
+      final offset = _gridVerticalController.offset;
+      if (offset > 0) start = (offset / _rowHeight).floor();
+    }
+    return start.clamp(0, length - 1);
+  }
+
+  /// 1.6.46 L2: bulk-warm the first ~40 rows from the persisted cache
+  /// on open — one pass over their persisted entries (async, off the
+  /// row builder) instead of one fetch per row build. Rows with
+  /// servable entries appear on first paint instead of trickling in;
+  /// rows without one are left for the sweep / row builder (no network
+  /// is spent here).
+  Future<void> _warmEpgFromCache({int count = 40}) async {
+    final channels = _filteredChannels;
+    final limit = count.clamp(0, channels.length);
+    for (var i = 0; i < limit; i++) {
+      if (!mounted) return;
+      final channel = channels[i];
+      final support = _iptvSupportFor(channel);
+      if (support == null) continue;
+      final scopeKey = liveTvChannelScopeKey(channel);
+      if (_iptvEpgLoaded.contains(scopeKey) || _iptvEpgInFlight.contains(scopeKey)) continue;
+      final servable = await support.servableCachedEpgProgramCount(
+        channel.key,
+        from: _gridStart,
+        to: _gridEnd,
+      );
+      if (!mounted) return;
+      if (servable == null) continue;
+      _ensureIptvEpg(channel);
+    }
   }
 
   bool _hasUnfetchedEpgChannels() {
@@ -1376,8 +1479,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     // sweep pass 1 with no note for it.
     MainThreadWatchdog.instance.note('epg-sweep-pass');
     // 1.6.44 F3: the guide is hidden (tab switched away, fullscreen
-    // covering it, app backgrounded) — fetch nothing. No pass is spent:
-    // re-arm the idle timer and try again later. The pass is logged so
+    // covering it, app backgrounded) — fetch nothing. No pass is spent.
+    // 1.6.46 L4: do NOT re-arm the timer while hidden — the show hook
+    // ([_onEpgSweepShown]) re-arms on return. The pass is logged so
     // "blocked by hidden" is distinguishable from "never ran".
     if (!_epgSweepVisible) {
       EpgCadenceLog.recordSweepPass(
@@ -1389,22 +1493,17 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
         blockedByPlayback: false,
         blockedByHidden: true,
       );
-      _scheduleEpgSweep();
       return;
     }
-    if (IptvPlaybackActivity.instance.isPlaying) {
-      EpgCadenceLog.recordSweepPass(
-        pass: _epgSweepPassesDone + 1,
-        started: 0,
-        skippedLoaded: 0,
-        skippedFailed: 0,
-        skippedInFlight: 0,
-        blockedByPlayback: true,
-      );
-      _scheduleEpgSweep();
-      return;
-    }
-    if (await _isAnyIptvSupportIn403Cooldown()) {
+    // 1.6.46 L1: the preview playing no longer blocks the sweep
+    // outright. The pass runs in cache-only mode while playing: rows
+    // whose EPG is servable from the persisted cache start (their
+    // fetch serves from cache, no network), everything else is
+    // skipped, not started. Only the network half of the sweep is
+    // gated on playback — the free serves were being thrown away, and
+    // the sweep is the only prefetch in the app.
+    final cacheOnly = IptvPlaybackActivity.instance.isPlaying;
+    if (!cacheOnly && await _isAnyIptvSupportIn403Cooldown()) {
       if (!mounted) return;
       EpgCadenceLog.recordSweepPass(
         pass: _epgSweepPassesDone + 1,
@@ -1415,7 +1514,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
         blockedByPlayback: false,
         blockedByRefusal: true,
       );
-      _scheduleEpgSweep();
+      _scheduleEpgSweepDelayed(const Duration(seconds: 60));
       unawaited(_refreshStaleGuideStamp());
       return;
     }
@@ -1428,8 +1527,14 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     var skippedLoaded = 0;
     var skippedFailed = 0;
     var skippedInFlight = 0;
-    for (final channel in _filteredChannels) {
+    // 1.6.46 L3: rotated order — prefetch ahead of the viewport (rows
+    // around the current scroll offset), wrapping to the top only
+    // after the tail, instead of from index 0 every pass.
+    final channels = _filteredChannels;
+    final startIndex = _sweepStartIndex(channels.length);
+    for (var i = 0; i < channels.length; i++) {
       if (started >= _epgSweepChannelsPerPass) break;
+      final channel = channels[(startIndex + i) % channels.length];
       final scopeKey = liveTvChannelScopeKey(channel);
       if (_iptvEpgLoaded.contains(scopeKey)) {
         if (_iptvEpgLoadedEmpty.contains(scopeKey) && !_iptvEpgLoadedEmptyRetried.contains(scopeKey)) {
@@ -1445,6 +1550,30 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
           final retrySupport = _iptvSupportFor(channel);
           if (retrySupport != null && retrySupport.isEpgFetchDeferredFor(channel.key)) {
             skippedLoaded++;
+            continue;
+          }
+          if (cacheOnly) {
+            // 1.6.46 L1: a loaded-empty retry while playing must not
+            // pay a network fetch — only retry when the persisted
+            // entry is now servable WITH programmes, and re-serve it
+            // (force: false) instead of re-asking.
+            final count = retrySupport == null
+                ? null
+                : await retrySupport.servableCachedEpgProgramCount(
+                    channel.key,
+                    from: _gridStart,
+                    to: _gridEnd,
+                  );
+            if (!mounted) return;
+            if (count == null || count == 0) {
+              skippedLoaded++;
+              continue;
+            }
+            _iptvEpgLoadedEmptyRetried.add(scopeKey);
+            _iptvEpgLoaded.remove(scopeKey);
+            _iptvEpgLoadedEmpty.remove(scopeKey);
+            _ensureIptvEpg(channel);
+            started++;
             continue;
           }
           _iptvEpgLoadedEmptyRetried.add(scopeKey);
@@ -1465,7 +1594,24 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
         skippedFailed++;
         continue;
       }
-      if (_iptvSupportFor(channel) == null) continue;
+      final support = _iptvSupportFor(channel);
+      if (support == null) continue;
+      if (cacheOnly) {
+        // 1.6.46 L1: start only rows the cache can serve — a
+        // non-servable row would open a network fetch while the
+        // preview plays. Counted as skipped-loaded: the pass ran,
+        // the row simply had nothing free to serve.
+        final servable = await support.servableCachedEpgProgramCount(
+          channel.key,
+          from: _gridStart,
+          to: _gridEnd,
+        );
+        if (!mounted) return;
+        if (servable == null) {
+          skippedLoaded++;
+          continue;
+        }
+      }
       _ensureIptvEpg(channel);
       started++;
     }
@@ -1479,9 +1625,15 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       skippedFailed: skippedFailed,
       skippedInFlight: skippedInFlight,
       blockedByPlayback: false,
+      cacheOnly: cacheOnly,
     );
     if (_epgSweepPassesDone < _epgSweepMaxPasses && _hasUnfetchedEpgChannels()) {
-      _scheduleEpgSweep();
+      // 1.6.46 L4: while playing, a cache-only pass that started
+      // nothing found nothing servable — do not spin the 2 s timer
+      // on it. The playback-stop bump re-arms (see the version
+      // listener in [_subscribeIptvEpgVersion]); a scroll re-arms
+      // too, with a fresh viewport to prefetch ahead of.
+      if (!cacheOnly || started > 0) _scheduleEpgSweep();
     }
     unawaited(_refreshStaleGuideStamp());
   }

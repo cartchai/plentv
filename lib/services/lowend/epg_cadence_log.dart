@@ -111,9 +111,12 @@ class EpgCadenceLog {
     required bool blockedByPlayback,
     bool blockedByRefusal = false,
     bool blockedByHidden = false,
+    // 1.6.46 L1: the pass ran while the preview plays, starting only
+    // rows the persisted cache can serve (no network).
+    bool cacheOnly = false,
   }) {
     final line =
-        'EPG-CADENCE sweep pass=$pass started=$started skippedLoaded=$skippedLoaded skippedFailed=$skippedFailed skippedInFlight=$skippedInFlight blockedByPlayback=$blockedByPlayback blockedByRefusal=$blockedByRefusal blockedByHidden=$blockedByHidden';
+        'EPG-CADENCE sweep pass=$pass started=$started skippedLoaded=$skippedLoaded skippedFailed=$skippedFailed skippedInFlight=$skippedInFlight blockedByPlayback=$blockedByPlayback blockedByRefusal=$blockedByRefusal blockedByHidden=$blockedByHidden cacheOnly=$cacheOnly';
     try {
       appLogger.i(line);
     } catch (_) {

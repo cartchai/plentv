@@ -1827,6 +1827,34 @@ class IptvLiveTvSupport implements LiveTvSupport {
     );
   }
 
+  /// 1.6.46 L1/L2: is this channel's EPG servable from the in-memory or
+  /// persisted cache for [from]..[to] — i.e. would [fetchEpgForChannel]
+  /// answer without any network call? Mirrors the serve-path checks
+  /// exactly (coverage, freshness, feed generation, poisoned-empty,
+  /// update-on-start force). Returns the cached programme count when
+  /// servable, null otherwise, so the sweep can tell a servable empty
+  /// row (a retry would just re-serve []) from a servable row with
+  /// programmes. Never forces, never fetches, never writes.
+  Future<int?> servableCachedEpgProgramCount(
+    String channelKey, {
+    required DateTime from,
+    required DateTime to,
+  }) async {
+    final settings = await _readEpgSettings();
+    final forceRefresh = settings.updateOnStart && !_startupRefreshedChannels.contains(channelKey);
+    if (forceRefresh || _epgCleared) return null;
+    final ttl = settings.updateIntervalHours <= 0 ? null : Duration(hours: settings.updateIntervalHours);
+    final cached = _epgCache[channelKey] ?? await _readPersistedEpg(channelKey);
+    if (cached == null) return null;
+    if (!cached.covers(from, to) || !cached.isFresh(ttl)) return null;
+    if (_isFeedGenerationStale(cached)) return null;
+    if (cached.programs.isEmpty && cached.feedGenerations.isEmpty) {
+      final attempts = await _epgSourceAttempts();
+      if (attempts.isNotEmpty) return null;
+    }
+    return cached.programs.length;
+  }
+
   /// Fetch guide programs for ONE channel, for the requested window.
   ///
   /// The fetch covers the whole settings window ([now - pastDays, now +
