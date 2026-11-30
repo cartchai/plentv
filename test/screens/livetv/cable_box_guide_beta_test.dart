@@ -1126,6 +1126,17 @@ void main() {
     expect(harness.api.epgCalls - epgCallsBefore, lessThanOrEqualTo(16));
 
     await harness.drainPendingEpg(tester, iterations: 30);
+    // 1.6.45 repair: the diagnostics' 10 s per-row and 30 s schedule
+    // timeouts (I11) outlive the 15 s short-EPG timers — a fetch started
+    // by a late sweep pass during the drain leaves its timer pending at
+    // dispose ("A Timer is still pending"). Soak past 30 s from the last
+    // fetch start, completing anything the soak itself starts.
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(seconds: 10));
+      for (final entry in harness.api.pending.entries.toList()) {
+        if (!entry.value.isCompleted) entry.value.complete(const []);
+      }
+    }
   });
 
   // --- 1.6.40 beta polish (§B7) ---
@@ -1362,7 +1373,16 @@ void main() {
     harness.api.failXmltvError = failed;
     harness.api.completeError('100', failed);
     harness.api.completeError('101', failed);
-    await harness.settle(tester);
+    // 1.6.45 repair: on fix the failure rides the post-frame batcher
+    // (F5) after an async 403-cooldown read, so the notice lands ~2
+    // settle rounds later than the direct setState path on base (probe:
+    // still pending after one settle, shown after two more). Wait for
+    // it instead of asserting after a single settle — the test's intent
+    // is that a failed row offers Assign EPG, not the exact frame.
+    for (var i = 0; i < 5; i++) {
+      await harness.settle(tester);
+      if (find.text(t.liveTv.guideLoadFailed).evaluate().isNotEmpty) break;
+    }
 
     expect(find.text(t.liveTv.guideLoadFailed), findsWidgets);
     expect(find.text(t.liveTv.cableBox.assignEpg), findsWidgets);
@@ -2097,7 +2117,19 @@ void main() {
     expect(controller, isNotNull);
     expect(controller!.offset, greaterThan(0));
 
-    await harness.drainPendingEpg(tester);
+    // 1.6.45 repair: drain past the 15 s short-EPG timeout timers —
+    // the default 12 iterations (~9 s of fake time) leave two of them
+    // pending at dispose ("A Timer is still pending"). 30 iterations
+    // (~22 s) lets them fire, as the Trex-scale test already does.
+    await harness.drainPendingEpg(tester, iterations: 30);
+    // 1.6.45 repair #2: soak past the diagnostics' 30 s schedule
+    // timeout (I11) too — see the Trex-scale test above.
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(seconds: 10));
+      for (final entry in harness.api.pending.entries.toList()) {
+        if (!entry.value.isCompleted) entry.value.complete(const []);
+      }
+    }
   });
 }
 

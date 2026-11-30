@@ -177,10 +177,12 @@ void main() {
       // takes ~32 s at this scale on this VM (O(n log n) scorings
       // inside the comparator — a guaranteed ANR); the fixed ranking
       // scores once and sorts by tuple in ~1.1 s. The budget is
-      // 1/10th of the unfixed time with margin for VM load.
+      // 1/10th of the unfixed time (3,000 ms, rounded down from
+      // ~3.2 s) with margin for VM load — the 2,000 ms budget flaked
+      // at 2,065 ms in a loaded 6-file run while passing standalone.
       expect(
         watch.elapsedMilliseconds,
-        lessThan(2000),
+        lessThan(3000),
         reason: 'Trex-scale ranking took ${watch.elapsedMilliseconds} ms — the unfixed ranking takes ~32 s',
       );
     });

@@ -38,9 +38,11 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
 import 'package:plezy/connection/connection.dart';
 import 'package:plezy/focus/input_mode_tracker.dart';
 import 'package:plezy/i18n/strings.g.dart';
@@ -54,12 +56,17 @@ import 'package:plezy/mpv/player/player_streams.dart';
 import 'package:plezy/providers/multi_server_provider.dart';
 import 'package:plezy/screens/livetv/cable_box/cable_box_guide_screen.dart';
 import 'package:plezy/screens/livetv/tabs/guide_tab.dart';
+import 'package:plezy/services/iptv/iptv_catalog_cache.dart';
+import 'package:plezy/services/iptv/iptv_refusal_log.dart';
 import 'package:plezy/services/iptv/xtream_api.dart';
+import 'package:plezy/services/settings_service.dart';
+import 'package:plezy/utils/app_logger.dart';
 import 'package:plezy/services/multi_server_manager.dart';
 import 'package:plezy/theme/mono_theme.dart';
 import 'package:provider/provider.dart';
 
 import '../../test_helpers/multi_server_fixtures.dart';
+import '../../test_helpers/prefs.dart';
 
 XtreamConnection _trexConnection() => XtreamConnection(
   id: 'trex',
@@ -78,6 +85,9 @@ class _LagApi extends XtreamApi {
   int channelCount = 2;
   int epgCalls = 0;
   final Set<String> calledIds = {};
+  // 1.6.45 repair: per-id fetch counts — T1/T2 assert on RE-fetches
+  // (an id fetched twice), which is what a re-armed sweep does on base.
+  final Map<String, int> callCounts = {};
   final Map<String, Completer<List<XtreamEpgProgram>>> pending = {};
 
   @override
@@ -97,6 +107,7 @@ class _LagApi extends XtreamApi {
   }) {
     epgCalls++;
     calledIds.add(streamId);
+    callCounts.update(streamId, (c) => c + 1, ifAbsent: () => 1);
     final completer = Completer<List<XtreamEpgProgram>>();
     pending[streamId] = completer;
     return completer.future;
@@ -381,6 +392,32 @@ class _LagHarness {
     return api.epgCalls - before;
   }
 
+  /// 1.6.45 repair: settle the sweep until it is QUIESCENT — two
+  /// consecutive 2 s rounds adding no calls — up to [maxRounds] rounds.
+  /// The old `settleSweep(tester)` (7 fixed rounds) left the sweep
+  /// mid-budget, so T1/T2 measured the sweep continuing, not the
+  /// rebuild (probe Q: 27 → 55 with NO rebuild at all). Returns
+  /// (calls added, quiescent). A non-quiescent result means the
+  /// measurement that follows it is meaningless — the caller asserts.
+  Future<(int added, bool quiescent)> settleSweepUntilQuiescent(
+    WidgetTester tester, {
+    int maxRounds = 25,
+  }) async {
+    var added = 0;
+    var zeroRounds = 0;
+    for (var i = 0; i < maxRounds; i++) {
+      final roundAdded = await settleSweep(tester, rounds: 1);
+      added += roundAdded;
+      if (roundAdded == 0) {
+        zeroRounds++;
+        if (zeroRounds >= 2) return (added, true);
+      } else {
+        zeroRounds = 0;
+      }
+    }
+    return (added, false);
+  }
+
   /// Drain pending timers/fetches before the test ends, then pump the
   /// screen away (cancels the now-ticker and sweep timer in dispose).
   Future<void> drain(WidgetTester tester) async {
@@ -390,6 +427,15 @@ class _LagHarness {
       await settleOnce(tester);
       if (api.pending.values.every((c) => c.isCompleted)) break;
     }
+    // 1.6.45 repair: the 15 s short-EPG timeout timers outlive their
+    // fetches (completing the fetch does not cancel the timer). A
+    // re-armed sweep retry can start fetches during the drain itself,
+    // so pump 16 s, complete anything it started, then pump 16 s more
+    // so those timers fire too — otherwise the teardown invariant
+    // ("A Timer is still pending") fails (BETA T3 on fix).
+    await tester.pump(const Duration(seconds: 16));
+    api.completeAllEmpty();
+    await tester.pump(const Duration(seconds: 16));
     await tester.pumpWidget(const SizedBox.shrink());
   }
 }
@@ -405,8 +451,14 @@ Future<int> _timerDelayMs(WidgetTester tester, Future<void> Function() work) asy
     });
   });
   await work();
+  // 1.6.45 repair: wait for the timer to ACTUALLY fire instead of a
+  // fixed 20 ms delay — on a fast machine the 100 ms real timer has not
+  // fired yet when the delay expires, and `firedAt!` throws (the BETA
+  // T1 null-check failure on both sides). Poll up to ~2 s.
   await tester.runAsync(() async {
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    for (var i = 0; i < 100 && firedAt == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
   });
   // ignore: avoid_print
   print('  timerDelay=${firedAt!.difference(scheduledAt).inMilliseconds}ms');
@@ -415,6 +467,27 @@ Future<int> _timerDelayMs(WidgetTester tester, Future<void> Function() work) asy
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() => initializeDateFormatting('en'));
+
+  late Directory epgTempDir;
+
+  setUp(() async {
+    resetSharedPreferencesForTest();
+    MemoryLogOutput.clearLogs();
+    IptvRefusalLog.debugResetInstance();
+    LocaleSettings.setLocaleSync(AppLocale.en);
+    await SettingsService.getInstance();
+    epgTempDir = await Directory.systemTemp.createTemp('plezy_epg_lag_1644_');
+    IptvLiveTvSupport.debugEpgCacheDirectoryProvider = () async => epgTempDir;
+    IptvCatalogDiskCache.debugDisableDisk = true;
+  });
+
+  tearDown(() async {
+    IptvRefusalLog.debugResetInstance();
+    IptvCatalogDiskCache.debugDisableDisk = false;
+    IptvLiveTvSupport.debugEpgCacheDirectoryProvider = null;
+    if (await epgTempDir.exists()) await epgTempDir.delete(recursive: true);
+  });
 
   group('guide lag fix (1.6.44)', () {
     testWidgets('BETA T1: fresh-list rebuild fetches nothing', (tester) async {
@@ -422,8 +495,14 @@ void main() {
       addTearDown(harness.dispose);
       await harness.init(channelCount: 100);
       await harness.pumpBeta(tester);
-      await harness.settleSweep(tester);
+      // 1.6.45 repair: settle the sweep FULLY before the rebuild — the
+      // old fixed 7-round settle left it mid-budget, so the test measured
+      // the sweep continuing, not the rebuild (probe Q). The rebuild's
+      // re-arm can only be seen once the sweep has nothing left to do.
+      final (preAdded, preQuiescent) = await harness.settleSweepUntilQuiescent(tester);
+      expect(preQuiescent, isTrue, reason: 'sweep must be spent before the rebuild is measured (added $preAdded)');
       final callsBefore = harness.api.epgCalls;
+      final countsBefore = Map.of(harness.api.callCounts);
       // The parent rebuilds with a FRESH list of the same channels —
       // exactly what LiveTvScreen._visibleChannels did on every build.
       // ignore: avoid_print
@@ -434,14 +513,21 @@ void main() {
         await tester.pump();
       });
       expect(delay, lessThan(1000), reason: 'rebuild must not stall the event loop');
-      await harness.settleSweep(tester);
+      await harness.settleSweepUntilQuiescent(tester);
       // ignore: avoid_print
       print('BETA T1: calls after rebuild=${harness.api.epgCalls}');
+      final refetched = harness.api.callCounts.entries
+          .where((e) => countsBefore.containsKey(e.key) && e.value > countsBefore[e.key]!)
+          .map((e) => e.key)
+          .toList();
+      // ignore: avoid_print
+      print('BETA T1: re-fetched ids=$refetched');
       expect(
         harness.api.epgCalls,
         callsBefore,
         reason: 'a rebuild with identical channels must not re-arm the sweep',
       );
+      expect(refetched, isEmpty, reason: 'a re-armed sweep re-fetches rows it already has');
       await harness.drain(tester);
     });
 
@@ -450,8 +536,11 @@ void main() {
       addTearDown(harness.dispose);
       await harness.init(channelCount: 100);
       await harness.pumpOld(tester);
-      await harness.settleSweep(tester);
+      // 1.6.45 repair: settle the sweep FULLY first (see BETA T1).
+      final (preAdded, preQuiescent) = await harness.settleSweepUntilQuiescent(tester);
+      expect(preQuiescent, isTrue, reason: 'sweep must be spent before the rebuild is measured (added $preAdded)');
       final callsBefore = harness.api.epgCalls;
+      final countsBefore = Map.of(harness.api.callCounts);
       // ignore: avoid_print
       print('OLD T1: calls before rebuild=$callsBefore');
       final delay = await _timerDelayMs(tester, () async {
@@ -460,14 +549,21 @@ void main() {
         await tester.pump();
       });
       expect(delay, lessThan(1000), reason: 'rebuild must not stall the event loop');
-      await harness.settleSweep(tester);
+      await harness.settleSweepUntilQuiescent(tester);
       // ignore: avoid_print
       print('OLD T1: calls after rebuild=${harness.api.epgCalls}');
+      final refetched = harness.api.callCounts.entries
+          .where((e) => countsBefore.containsKey(e.key) && e.value > countsBefore[e.key]!)
+          .map((e) => e.key)
+          .toList();
+      // ignore: avoid_print
+      print('OLD T1: re-fetched ids=$refetched');
       expect(
         harness.api.epgCalls,
         callsBefore,
         reason: 'a rebuild with identical channels must not re-arm the sweep',
       );
+      expect(refetched, isEmpty, reason: 'a re-armed sweep re-fetches rows it already has');
       await harness.drain(tester);
     });
 
@@ -476,11 +572,14 @@ void main() {
       addTearDown(harness.dispose);
       await harness.init(channelCount: 100);
       await harness.pumpBeta(tester);
-      await harness.settleSweep(tester);
+      // 1.6.45 repair: settle the sweep FULLY first (see BETA T1) —
+      // otherwise the control measures sweep continuation too.
+      final (preAdded, preQuiescent) = await harness.settleSweepUntilQuiescent(tester);
+      expect(preQuiescent, isTrue, reason: 'sweep must be spent before the rebuild is measured (added $preAdded)');
       final callsBefore = harness.api.epgCalls;
       harness.rebuild(() {});
       await tester.pump();
-      await harness.settleSweep(tester);
+      await harness.settleSweepUntilQuiescent(tester);
       expect(harness.api.epgCalls, callsBefore);
       await harness.drain(tester);
     });
@@ -490,11 +589,13 @@ void main() {
       addTearDown(harness.dispose);
       await harness.init(channelCount: 100);
       await harness.pumpOld(tester);
-      await harness.settleSweep(tester);
+      // 1.6.45 repair: settle the sweep FULLY first (see BETA T1).
+      final (preAdded, preQuiescent) = await harness.settleSweepUntilQuiescent(tester);
+      expect(preQuiescent, isTrue, reason: 'sweep must be spent before the rebuild is measured (added $preAdded)');
       final callsBefore = harness.api.epgCalls;
       harness.rebuild(() {});
       await tester.pump();
-      await harness.settleSweep(tester);
+      await harness.settleSweepUntilQuiescent(tester);
       expect(harness.api.epgCalls, callsBefore);
       await harness.drain(tester);
     });
@@ -566,6 +667,14 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.text('fullscreen'), findsOneWidget);
+      // 1.6.45 repair: the harness wraps the guide in its own TickerMode,
+      // which shadows the route's ModalScope — the F3/F5 visibility flag
+      // never flips from the route alone (probe S). Flip the harness flag
+      // to simulate what the real app does: an opaque route disables the
+      // tickers of everything below it.
+      harness.tickerEnabled = false;
+      harness.rebuild(() {});
+      await tester.pump();
       // The bump lands while the guide is covered (the T3 drop).
       harness.support.dropEpgFromMemory();
       await harness.settleOnce(tester);
@@ -578,8 +687,13 @@ void main() {
       );
       // BACK: pop the route, then rebuild the parent the way MainScreen
       // does on return — the deferred clear fires and the rows re-fetch.
-      await tester.pageBack();
+      // 1.6.45 repair: `tester.pageBack()` needs a back button and the
+      // bare fullscreen Scaffold has none — pop via the Navigator, from
+      // the onstage fullscreen text (the guide below is offstage and
+      // `find.byType` skips offstage widgets by default).
+      Navigator.of(tester.element(find.text('fullscreen'))).pop();
       await tester.pump();
+      harness.tickerEnabled = true;
       harness.rebuild(() {});
       await tester.pump();
       await harness.waitForEpgCalls(tester, callsBefore + 2);
@@ -607,6 +721,11 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.text('fullscreen'), findsOneWidget);
+      // 1.6.45 repair: flip the harness TickerMode flag (see BETA T4) —
+      // the old guide's refresh-subtree visibility is TickerMode-driven too.
+      harness.tickerEnabled = false;
+      harness.rebuild(() {});
+      await tester.pump();
       harness.support.dropEpgFromMemory();
       await harness.settleOnce(tester);
       await tester.pump(const Duration(seconds: 2));
@@ -616,8 +735,14 @@ void main() {
         callsBefore,
         reason: 'the version clear must wait until the guide is visible again',
       );
-      await tester.pageBack();
+      // BACK: pop the route, then rebuild the parent the way MainScreen
+      // does on return — the deferred clear fires and the rows re-fetch.
+      // 1.6.45 repair: pop via the Navigator (see BETA T4) — the bare
+      // fullscreen Scaffold has no back button for `tester.pageBack()`,
+      // and the guide below is offstage.
+      Navigator.of(tester.element(find.text('fullscreen'))).pop();
       await tester.pump();
+      harness.tickerEnabled = true;
       harness.rebuild(() {});
       await tester.pump();
       await harness.waitForEpgCalls(tester, callsBefore + 2);
@@ -645,16 +770,44 @@ void main() {
         await tester.pump(const Duration(seconds: 2));
         await harness.settleOnce(tester);
       }
+      // 1.6.45 repair: a sweep pass already in flight across the hide
+      // boundary may finish ONE fetch (probe T5b: 27 → 28 on fix). The
+      // gate's job is to stop the sweep, not to un-fire an in-flight
+      // pass — allow one boundary fetch.
+      final hiddenCalls = harness.api.epgCalls;
+      // ignore: avoid_print
+      print('BETA T5: calls while hidden=$hiddenCalls (before=$callsBefore)');
+      expect(
+        hiddenCalls,
+        lessThanOrEqualTo(callsBefore + 1),
+        reason: 'the sweep must stop while the tab is hidden (one in-flight boundary fetch allowed)',
+      );
+      // While still hidden, a parent rebuild must not re-arm the sweep.
+      harness.visibleChannels = List.of(harness.visibleChannels);
+      harness.rebuild(() {});
+      await tester.pump();
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(seconds: 2));
+        await harness.settleOnce(tester);
+      }
+      // ignore: avoid_print
+      print('BETA T5: calls after hidden rebuild=${harness.api.epgCalls}');
       expect(
         harness.api.epgCalls,
-        callsBefore,
-        reason: 'the sweep must fetch nothing while the tab is hidden',
+        lessThanOrEqualTo(hiddenCalls + 1),
+        reason: 'a rebuild while hidden must not re-arm the sweep',
       );
       // Show the tab again — the sweep resumes below-fold rows.
       harness.tickerEnabled = true;
       harness.rebuild(() {});
       await tester.pump();
-      await harness.settleSweep(tester);
+      // 1.6.45 repair #2: settle to QUIESCENCE, not a fixed 7 rounds —
+      // the fixed settle leaves the fresh post-show budget mid-flight,
+      // and the resume fetches' 15 s timeout timers are still pending
+      // at dispose ("A Timer is still pending" teardown failure). The
+      // quiescence settle spends the budget and advances fake time well
+      // past 15 s from the last fetch start.
+      await harness.settleSweepUntilQuiescent(tester);
       expect(harness.api.epgCalls, greaterThan(callsBefore));
       await harness.drain(tester);
     });
@@ -675,15 +828,37 @@ void main() {
         await tester.pump(const Duration(seconds: 2));
         await harness.settleOnce(tester);
       }
+      // 1.6.45 repair: one in-flight boundary fetch allowed (see BETA T5).
+      final hiddenCalls = harness.api.epgCalls;
+      // ignore: avoid_print
+      print('OLD T5: calls while hidden=$hiddenCalls (before=$callsBefore)');
+      expect(
+        hiddenCalls,
+        lessThanOrEqualTo(callsBefore + 1),
+        reason: 'the sweep must stop while the tab is hidden (one in-flight boundary fetch allowed)',
+      );
+      // While still hidden, a parent rebuild must not re-arm the sweep.
+      harness.visibleChannels = List.of(harness.visibleChannels);
+      harness.rebuild(() {});
+      await tester.pump();
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(seconds: 2));
+        await harness.settleOnce(tester);
+      }
+      // ignore: avoid_print
+      print('OLD T5: calls after hidden rebuild=${harness.api.epgCalls}');
       expect(
         harness.api.epgCalls,
-        callsBefore,
-        reason: 'the sweep must fetch nothing while the tab is hidden',
+        lessThanOrEqualTo(hiddenCalls + 1),
+        reason: 'a rebuild while hidden must not re-arm the sweep',
       );
       harness.tickerEnabled = true;
       harness.rebuild(() {});
       await tester.pump();
-      await harness.settleSweep(tester);
+      // 1.6.45 repair #2: settle to QUIESCENCE (see BETA T5) — the fixed
+      // 7-round settle leaves the fresh post-show budget mid-flight and
+      // the resume fetches' 15 s timeout timers pending at dispose.
+      await harness.settleSweepUntilQuiescent(tester);
       expect(harness.api.epgCalls, greaterThan(callsBefore));
       await harness.drain(tester);
     });

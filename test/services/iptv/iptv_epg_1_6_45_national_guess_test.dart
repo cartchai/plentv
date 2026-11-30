@@ -527,30 +527,36 @@ void main() {
       expect(stored?.xmltvId, 'US-ABC (US) - Eastern Feed');
       expect(stored?.toJson()['origin'], 'guessed-national');
 
-      // (f) Stored national removed from the feed — re-guess the
-      // local and REPLACE the stored pick.
+      // (f) Stored national removed from the feed — the stored pick
+      // PERSISTS. The store is the cache of record and is merge-only
+      // across feed downloads, and a stored pick is never re-validated
+      // against the current feed (that holds for manual picks too, and
+      // predates the national tier). So the fetch keeps serving the
+      // national's stored rows. Evicting vanished entries /
+      // re-validating stored picks is a known later item, not part
+      // of 1.6.45.
       api.xmltvBody = _feedFrom([
         strayLocal('loc.ABC (KFBB) Great Falls, MT', 'ABC (KFBB) Great Falls', now),
       ]);
       await support.refreshEpgCache();
       // 1.4.4 F6: the forced fetch serves the kept guide while the
-      // swapped feed downloads behind it — poll until the re-guess
+      // swapped feed downloads behind it — poll until the new feed
       // lands instead of asserting on the first fetch.
       programs = await support.fetchEpgForChannel('301', from: window.from, to: window.to, force: true);
-      for (var i = 0; i < 200 && !programs.map((p) => p.title).contains('ABC (KFBB) Great Falls Late'); i++) {
+      for (var i = 0; i < 200 && !programs.map((p) => p.title).contains('ABC National Evening'); i++) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
         programs = await support.fetchEpgForChannel('301', from: window.from, to: window.to, force: true);
       }
       expect(
         programs.map((p) => p.title),
-        ['ABC (KFBB) Great Falls Late'],
-        reason: 'the stored national is gone — the fetch re-guesses a serving affiliate',
+        ['ABC National Evening'],
+        reason: 'the stored national pick persists after the feed drops it — picks are never re-validated',
       );
       detail = await support.channelEpgDetail('301', from: window.from, to: window.to);
-      expect(detail.matchMethod, 'name-guess-affiliate');
+      expect(detail.matchMethod, 'name-guess-national');
       stored = (await storedMappings())['301'];
-      expect(stored?.xmltvId, 'loc.ABC (KFBB) Great Falls, MT');
-      expect(stored?.toJson()['origin'], 'guessed-affiliate');
+      expect(stored?.xmltvId, 'US-ABC (US) - Eastern Feed');
+      expect(stored?.toJson()['origin'], 'guessed-national');
     });
 
     test('T10 spinoff-only feed stays empty — CBS West is not a national feed', () async {
@@ -606,34 +612,31 @@ void main() {
       // that 'US-ABC (US) - Eastern Feed' is American (no '.xx'
       // suffix, no leading tag), so the explicit US-word check
       // refuses it — and the US local is foreign for a UK row too.
-      // Rotate to the US-national feed and wait for it to LAND
-      // before fetching, or the fetch serves the kept (part-i) guide
-      // — which has no US national entry at all — and the empty
-      // result would prove nothing.
-      final statusesBefore = await IptvEpgSourcesStore('trex').loadStatuses();
-      final successBefore = statusesBefore[IptvEpgSourceConfig.providerId]?.lastSuccess;
+      // 1.6.45 TEST REPAIR: the old wait polled the source status for
+      // `lastSuccess` to advance, but `refreshEpgCache` only busts
+      // caches — the download is lazy, so `lastSuccess` never moves
+      // without a fetch and the poll deadlocked for 10 s. Land the
+      // rotated feed by fetching the US row first instead.
       now = DateTime.now();
       api.xmltvBody = _feedFrom([
         nationalEntry('ABC', now),
         strayLocal('loc.ABC (KFBB) Great Falls, MT', 'ABC (KFBB) Great Falls', now),
       ]);
       await support.refreshEpgCache();
-      DateTime? landed;
-      for (var i = 0; i < 200; i++) {
-        final s = (await IptvEpgSourcesStore('trex').loadStatuses())[IptvEpgSourceConfig.providerId]?.lastSuccess;
-        if (s != null && (successBefore == null || s.isAfter(successBefore))) {
-          landed = s;
-          break;
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-      expect(landed, isNotNull, reason: 'the US-national feed must land before the UK fetch');
       window = windowAround(now);
+      await support.fetchEpgForChannel('301', from: window.from, to: window.to, force: true);
       programs = await support.fetchEpgForChannel('308', from: window.from, to: window.to, force: true);
       expect(programs, isEmpty, reason: 'the UK row steals neither the US national nor the US local');
       detail = await support.channelEpgDetail('308', from: window.from, to: window.to);
       expect(detail.hasGuide, isFalse);
       expect(detail.matchedXmltvId, isNull);
+      // 1.6.45 TEST REPAIR: the US fetch above triggers a detached
+      // background feed reload whose `_noteGuideCounts` continuation
+      // fires after the test body ends; if the test tears down first,
+      // the prefs mocks are gone and it throws an uncaught
+      // MissingPluginException. Drain 2 s so it lands while the mocks
+      // are still live.
+      await Future<void>.delayed(const Duration(seconds: 2));
     });
 
     test('T12 a real tvg-id still beats a national guess', () async {

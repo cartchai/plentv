@@ -52,6 +52,7 @@ import 'package:plezy/screens/livetv/cable_box/cable_box_guide_screen.dart';
 import 'package:plezy/services/iptv/iptv_catalog_cache.dart';
 import 'package:plezy/services/iptv/xtream_api.dart';
 import 'package:plezy/services/multi_server_manager.dart';
+import 'package:plezy/services/main_thread_watchdog.dart';
 import 'package:plezy/services/settings_service.dart';
 import 'package:plezy/theme/mono_theme.dart';
 import 'package:plezy/utils/app_logger.dart';
@@ -624,6 +625,82 @@ void main() {
       expect(find.text('Sports Live'), findsWidgets);
       expect(find.text('Channel 100'), findsWidgets);
       expect(find.text('Channel 101'), findsWidgets);
+
+      await harness.drainPendingEpg(tester);
+    });
+  });
+
+  // Diagnostics T1 — 1.6.45 I4 (paper §8): the harness-level test the
+  // diagnostics build deferred to the tester pass. Drive the real
+  // guide — open it, open search, type, Down — and assert the
+  // watchdog ring holds the notes, so the next freeze names the step
+  // it died in. It lives HERE, not in the diagnostics file, because
+  // this file owns the only guide harness that can be reused: the
+  // beta file's `_CableBoxHarness` is private to that file.
+  group('diagnostics T1 — 1.6.45 I4 (paper §8)', () {
+    testWidgets('guide + search + Down leaves the notes in the watchdog ring', (tester) async {
+      // Real async disk I/O never completes in the testWidgets fake
+      // zone — create the watchdog dir in a runAsync window.
+      final watchdogDir = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('plezy_1645_t1_watchdog_'),
+      ))!;
+      addTearDown(() async {
+        MainThreadWatchdog.instance.debugResetForTesting();
+        if (await watchdogDir.exists()) await watchdogDir.delete(recursive: true);
+      });
+      // note() drops everything while the watchdog is not started —
+      // start it before pumping the guide, so the guide's notes land.
+      MainThreadWatchdog.instance.debugResetForTesting();
+      MainThreadWatchdog.debugDirectoryOverride = watchdogDir;
+      MainThreadWatchdog.instance.start();
+      addTearDown(() => MainThreadWatchdog.instance.stop());
+
+      final harness = _FreezeHarness();
+      addTearDown(harness.dispose);
+      await harness.init();
+      await harness.pump(tester);
+      await harness.waitForEpgCalls(tester, 2);
+      harness.completeProgrammes();
+      await harness.settle(tester);
+
+      // Open search from the context menu (same drive as the F4 test):
+      // long-OK opens the menu, Enter activates Search.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await harness.longPressOk(tester);
+      expect(find.text(t.liveTv.cableBox.search), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(find.byType(CableBoxSearchOverlay), findsOneWidget);
+
+      // Type a query (search-filter) so the result shelves are
+      // non-empty, then Down TWICE: the first Down runs the field's
+      // onNavigateDown and only focuses the first result (no note);
+      // the second Down navigates within the focused shelf and notes
+      // search-navigate. A single Down after typing notes nothing —
+      // the handler returns before the note when no shelf is focused.
+      await tester.enterText(find.byType(TextField), 'mor');
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+
+      // Force a beat so the debounced ring file is flushed, then read
+      // the snapshot: the drive must have left its notes.
+      MainThreadWatchdog.instance.debugBeatForTesting();
+      final snapshot = await MainThreadWatchdog.readSnapshot();
+      final labels = snapshot.ring.map((e) => e.label).toList();
+      expect(labels, contains('guide-open'), reason: 'opening the guide must note guide-open, got $labels');
+      expect(labels, contains('search-open'), reason: 'opening search must note search-open, got $labels');
+      expect(labels, contains('search-filter'), reason: 'typing must note search-filter, got $labels');
+      expect(labels, contains('search-navigate'), reason: 'Down in search must note search-navigate, got $labels');
+      expect(snapshot.lastOp, isNotNull, reason: 'the ring must carry a last operation');
+
+      // Stop the watchdog's 2 s periodic timer HERE, not in tearDown:
+      // the framework verifies no timers are pending when the body
+      // ends, before tearDown callbacks run.
+      MainThreadWatchdog.instance.stop();
 
       await harness.drainPendingEpg(tester);
     });
