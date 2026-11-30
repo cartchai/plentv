@@ -4309,6 +4309,9 @@ class Translations$about$en {
 	List<String> get changelog2343 => [
 		'New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you',
 	];
+	List<String> get changelog2363 => [
+		'Fixed: the live TV guides stop re-loading the programme listings every time you come back to them — leaving Live TV and coming back, or going fullscreen and back, no longer makes the listings fill in row by row again. The guides also stop fetching listings for channels you can\'t see while you\'re on another tab, and a row that already shows programmes no longer flashes empty when its listings refresh. Nothing else changes, and the beta is still off unless you turn it on.',
+	];
 	List<String> get changelog2362 => [
 		'Fixed: the Search channels button in the beta guide opens a search box that now takes the remote when it opens, so you can actually type and search — before, it sat on top doing nothing while the remote still moved the guide underneath. Leaving Live TV now closes any open pop-up instead of leaving it sitting over the guide when you come back. Nothing else changes, and the beta is still off unless you turn it on.',
 	];
@@ -12401,6 +12404,7 @@ extension on Translations {
 			'about.changelog2329.3' => 'New: movie pages now show Rotten Tomatoes, IMDb, TMDB, Metacritic and Letterboxd scores, like Plex does',
 			'about.changelog2329.4' => 'Fixed: the Discover banner and Continue Watching cards now show the show\'s art instead of a black panel',
 			'about.changelog2343.0' => 'New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you',
+			'about.changelog2363.0' => 'Fixed: the live TV guides stop re-loading the programme listings every time you come back to them — leaving Live TV and coming back, or going fullscreen and back, no longer makes the listings fill in row by row again. The guides also stop fetching listings for channels you can\'t see while you\'re on another tab, and a row that already shows programmes no longer flashes empty when its listings refresh. Nothing else changes, and the beta is still off unless you turn it on.',
 			'about.changelog2362.0' => 'Fixed: the Search channels button in the beta guide opens a search box that now takes the remote when it opens, so you can actually type and search — before, it sat on top doing nothing while the remote still moved the guide underneath. Leaving Live TV now closes any open pop-up instead of leaving it sitting over the guide when you come back. Nothing else changes, and the beta is still off unless you turn it on.',
 			'about.changelog2361.0' => 'New: the beta cable-box guide is more polished — the preview window shows the picture now instead of sitting black with sound only, and going fullscreen from the guide cuts straight to the picture without the black loading screen, coming back to a playing preview. The programme text is bigger, closer to a regular TV guide. The long-press menu no longer jumps to Settings by mistake, and going back or left from the channel groups takes you to the main side menu like it should — the groups list also scrolls to follow you now, and there is a Search channels button at the top of the groups panel. Nothing else changes, and the beta is still off unless you turn it on.',
 			'about.changelog2360.0' => 'New: Search moved to the top of the TV sidebar, above Home — it is the first thing on the rail now, so it is one press up from Home. Home is still the screen the app opens on, and everything else in the sidebar stays exactly where it was.',
@@ -12904,9 +12908,9 @@ extension on Translations {
 			'explore.stats.viewersWeek' => ({required Object n}) => '${n} watched this week',
 			'explore.stats.viewersMonth' => ({required Object n}) => '${n} watched this month',
 			'explore.stats.viewersYear' => ({required Object n}) => '${n} watched this year',
-			'explore.stats.viewersAllTime' => ({required Object n}) => '${n} viewers',
 			_ => null,
 		} ?? switch (path) {
+			'explore.stats.viewersAllTime' => ({required Object n}) => '${n} viewers',
 			'explore.stats.planning' => ({required Object n}) => '${n} planning to watch',
 			'explore.stats.favorited' => ({required Object n}) => '${n} favorites',
 			'explore.stats.dropRate' => ({required Object percent}) => '${percent} dropped it',
@@ -13418,9 +13422,9 @@ extension on Translations {
 			'downloads.selectVersion' => 'Select Version',
 			'downloads.allEpisodes' => 'All episodes',
 			'downloads.unwatchedOnly' => 'Unwatched only',
-			'downloads.nextNUnwatched' => ({required Object count}) => 'Next ${count} unwatched',
 			_ => null,
 		} ?? switch (path) {
+			'downloads.nextNUnwatched' => ({required Object count}) => 'Next ${count} unwatched',
 			'downloads.customAmount' => 'Custom amount...',
 			'downloads.includeSpecials' => 'Include Specials',
 			'downloads.howManyEpisodes' => 'How many episodes?',
@@ -13932,9 +13936,9 @@ extension on Translations {
 			'deepLinks.showProfileLink' => 'Show profile link',
 			'deepLinks.dialogTitle' => 'Link',
 			'deepLinks.showHint' => 'Opening this link plays the next episode. Add &mode=shuffle to play the show on shuffle.',
-			'deepLinks.movieHint' => 'Opening this link plays the movie.',
 			_ => null,
 		} ?? switch (path) {
+			'deepLinks.movieHint' => 'Opening this link plays the movie.',
 			'deepLinks.episodeHint' => 'Opening this link plays this episode.',
 			'deepLinks.profileHint' => 'Opening this link switches to this profile.',
 			'deepLinks.openAsProfile' => ({required Object name}) => 'Open as ${name}',

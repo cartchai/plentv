@@ -1697,6 +1697,9 @@
     "changelog2343": [
       "New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you"
     ],
+    "changelog2363": [
+      "Fixed: the live TV guides stop re-loading the programme listings every time you come back to them — leaving Live TV and coming back, or going fullscreen and back, no longer makes the listings fill in row by row again. The guides also stop fetching listings for channels you can't see while you're on another tab, and a row that already shows programmes no longer flashes empty when its listings refresh. Nothing else changes, and the beta is still off unless you turn it on."
+    ],
     "changelog2362": [
       "Fixed: the Search channels button in the beta guide opens a search box that now takes the remote when it opens, so you can actually type and search — before, it sat on top doing nothing while the remote still moved the guide underneath. Leaving Live TV now closes any open pop-up instead of leaving it sitting over the guide when you come back. Nothing else changes, and the beta is still off unless you turn it on."
     ],

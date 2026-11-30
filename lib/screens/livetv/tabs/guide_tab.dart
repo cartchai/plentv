@@ -50,6 +50,20 @@ import '../../../widgets/clickable_cursor.dart';
 import '../../../widgets/optimized_media_image.dart';
 import '../livetv_styles.dart';
 
+/// 1.6.44 F2: same channels, possibly a different list object. The parent
+/// hands the guide a fresh list on every rebuild, so `identical` alone
+/// cannot tell a real channel change from a re-render. Element-wise
+/// pointer comparison is exact and O(n) — it catches the fresh-list /
+/// same-objects case without paying the full-catalog re-index.
+bool _sameChannelList(List<LiveTvChannel> a, List<LiveTvChannel> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (!identical(a[i], b[i])) return false;
+  }
+  return true;
+}
+
 class GuideTab extends StatefulWidget {
   final List<LiveTvChannel> channels;
   final bool Function(LiveTvChannel channel)? isFavoriteChannel;
@@ -351,6 +365,17 @@ class GuideTabState extends State<GuideTab>
   /// the rest of the EPG state (version bump / window change) and on
   /// app resume.
   final Set<String> _iptvEpgLoadedEmptyRetried = {};
+
+  /// 1.6.44 F4: rows whose last re-fetch landed empty while they still
+  /// showed programmes — the old programmes are kept on screen and the
+  /// row is marked loaded-empty (without consuming its one sweep retry),
+  /// so the sweep re-asks it. A row is kept stale at most once per
+  /// window: the next empty landing is accepted as a genuine empty.
+  /// Cleared only by a non-empty landing, a window change
+  /// ([_resetIptvEpgState]) or a channel-scoped heal — deliberately NOT
+  /// by the whole-guide version bump, so a genuinely-emptied channel
+  /// cannot be kept stale forever across bumps.
+  final Set<String> _iptvEpgStaleKept = {};
   // 1.2.3: the last non-cancellation fetch error, for the denial
   // banner — the guide names the denial (403 / timeout) instead of
   // leaving hour blocks with no explanation. Cleared when any fetch
@@ -539,7 +564,15 @@ class GuideTabState extends State<GuideTab>
 
     // PlezTV 1.2.0 (§3.3): the quiet-hour guide refresh — an in-app
     // interval check on guide open, never a background-job promise.
-    WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_maybeRefreshForQuietHour()));
+    // 1.6.44 F7: off first paint — the old code ran it in the first
+    // post-frame callback, so a stale quiet-hour boundary fired a feed
+    // refresh while the first rows were still materializing. It now
+    // waits 2 s of guide-open time (the same idle delay as the sweep),
+    // so first paint settles first. The check itself is a cheap stamp
+    // read and only refreshes when the boundary is stale.
+    _quietHourTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) unawaited(_maybeRefreshForQuietHour());
+    });
 
     _gridHorizontalController.addListener(_syncGridToHeader);
     _headerHorizontalController.addListener(_syncHeaderToGrid);
@@ -610,6 +643,9 @@ class GuideTabState extends State<GuideTab>
     _iptvEpgLoaded.remove(scopeKey);
     _iptvEpgLoadedEmpty.remove(scopeKey);
     _mergedProgramsCache.remove(scopeKey);
+    // 1.6.44 F4: a heal is a fresh cycle for this row — its one keep is
+    // available again.
+    _iptvEpgStaleKept.remove(scopeKey);
     _ensureIptvEpg(channel);
   }
 
@@ -712,12 +748,18 @@ class GuideTabState extends State<GuideTab>
   @override
   void didUpdateWidget(GuideTab oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.channels, widget.channels)) {
+    // 1.6.44 F2: gate the re-index on a real change, not list identity
+    // (see [_sameChannelList]). A parent rebuild with the same channels
+    // no longer pays the full-catalog re-index or re-arms the sweep.
+    if (!_sameChannelList(oldWidget.channels, widget.channels)) {
       _programsByChannelScope = _indexProgramsByChannel(_programs, widget.channels);
       _mergedProgramsCache.clear();
       // 1.2.22 §64.3 (L3): a new category earns a fresh sweep budget.
       _epgSweepPassesDone = 0;
       _scheduleEpgSweep();
+      // 1.6.44 F8: name the trigger in the debug log — a re-index here
+      // is the T1 cost, so the next report can say what fired it.
+      appLogger.i('GuideTab: channels changed (${widget.channels.length}), re-indexing programmes');
     }
     if (widget.channels.isNotEmpty && _gridChannelIndex >= widget.channels.length) {
       _gridChannelIndex = widget.channels.length - 1;
@@ -731,6 +773,7 @@ class GuideTabState extends State<GuideTab>
   void dispose() {
     _programLoadGeneration++;
     _epgSweepIdleTimer?.cancel();
+    _quietHourTimer?.cancel();
     _miniPlayer.removeListener(_onMiniPlayerChanged);
     unawaited(_miniPlayer.dispose());
     for (final entry in _iptvEpgVersionListeners.entries) {
@@ -1346,7 +1389,15 @@ class GuideTabState extends State<GuideTab>
     // Update now / Clear guide bumps the support version: drop this
     // server's per-channel state so visible rows re-fetch. In-flight
     // fetches are left alone — their completions clean themselves up.
-    if (serverId != null && _iptvEpgVersionByServer[serverId] != support.epgVersion) {
+    // 1.6.44 F5: but NOT while the guide is hidden (tab switched away,
+    // fullscreen covering it, app backgrounded — see
+    // [isRefreshGatesOpen]). The version map is left untouched, so the
+    // bump stays pending: the next fetch once the guide is visible again
+    // sees the mismatch and clears then, re-fetching from the persisted
+    // cache instead of the network. Without the guard, a bump landing
+    // while fullscreen is open (T3) cleared the sets behind the player
+    // and BACK re-populated the rows from empty.
+    if (serverId != null && _iptvEpgVersionByServer[serverId] != support.epgVersion && isRefreshGatesOpen) {
       _iptvEpgVersionByServer[serverId] = support.epgVersion;
       _iptvEpgLoaded.clear();
       _iptvEpgFailed.clear();
@@ -1354,6 +1405,8 @@ class GuideTabState extends State<GuideTab>
       _iptvEpgLoadedEmpty.clear();
       _iptvEpgLoadedEmptyRetried.clear();
       _mergedProgramsCache.clear();
+      // 1.6.44 F8: a whole-guide bump is the T2 trigger — name it.
+      appLogger.i('GuideTab: EPG version bump (server $serverId), clearing per-channel state');
     }
     if (_iptvEpgLoaded.contains(scopeKey) || _iptvEpgInFlight.contains(scopeKey)) return;
     // A failed channel stays failed for this window (its row shows a
@@ -1390,6 +1443,22 @@ class GuideTabState extends State<GuideTab>
             // completed empty — the sweep re-arm itself runs after
             // setState, never inside it.
             var rearmSweep = false;
+            // 1.6.44 F4: this re-fetch landed empty but the row already
+            // shows programmes. A transient empty — playback-gate
+            // deferral, feed mid-reload, short-EPG timeout — must not
+            // flash the row to "No information": keep the old programmes
+            // until the next landing proves the empty genuine. A row is
+            // kept stale at most once per window (see _iptvEpgStaleKept);
+            // a deferred fetch never consumes that one keep, because the
+            // playback-stop bump re-fetches it. An explicit Clear guide
+            // is never kept stale.
+            final deferredEmpty = programs.isEmpty && support.isEpgFetchDeferredFor(channel.key);
+            final keepOld =
+                !superseded &&
+                programs.isEmpty &&
+                (_programsByChannelScope[scopeKey]?.isNotEmpty ?? false) &&
+                !support.isEpgCleared &&
+                (deferredEmpty || !_iptvEpgStaleKept.contains(scopeKey));
             setState(() {
               _iptvEpgInFlight.remove(scopeKey);
               _epgLoadingNotifier.value = _iptvEpgInFlight.isNotEmpty;
@@ -1401,9 +1470,23 @@ class GuideTabState extends State<GuideTab>
               // with programmes clears the empty mark.
               if (programs.isEmpty) {
                 _iptvEpgLoadedEmpty.add(scopeKey);
+                if (keepOld) {
+                  // Keep the old programmes on screen: do not overwrite
+                  // the scope entry, the flat list, or the merged cache.
+                  // The row stays loaded-empty with its retry available.
+                  // No sweep re-arm: the sweep cannot do this row's work
+                  // (it skips kept-stale and deferred rows).
+                  if (!deferredEmpty) _iptvEpgStaleKept.add(scopeKey);
+                  _iptvEpgLastError = null;
+                  return;
+                }
+                // This empty is accepted as genuine — the one keep (if
+                // any) is spent.
+                _iptvEpgStaleKept.remove(scopeKey);
                 rearmSweep = !_iptvEpgLoadedEmptyRetried.contains(scopeKey) && _epgSweepPassesDone < _epgSweepMaxPasses;
               } else {
                 _iptvEpgLoadedEmpty.remove(scopeKey);
+                _iptvEpgStaleKept.remove(scopeKey);
               }
               // 1.2.3: a fetch answered — the denial (if any) is over.
               _iptvEpgLastError = null;
@@ -1493,6 +1576,7 @@ class GuideTabState extends State<GuideTab>
     _iptvEpgRefused.clear();
     _iptvEpgLoadedEmpty.clear();
     _iptvEpgLoadedEmptyRetried.clear();
+    _iptvEpgStaleKept.clear();
     _iptvEpgLastError = null;
     // 1.4.3 G1: a fresh window / feed rebuild re-checks the stamp
     // from scratch — a stale date must not survive into it.
@@ -1551,6 +1635,10 @@ class GuideTabState extends State<GuideTab>
   Timer? _epgSweepIdleTimer;
   int _epgSweepPassesDone = 0;
 
+  /// 1.6.44 F7: the quiet-hour check waits 2 s after guide open
+  /// instead of firing in the first post-frame callback (see initState).
+  Timer? _quietHourTimer;
+
   void _scheduleEpgSweep() {
     _epgSweepIdleTimer?.cancel();
     _epgSweepIdleTimer = Timer(_epgSweepIdleDelay, _runEpgSweepPass);
@@ -1565,7 +1653,15 @@ class GuideTabState extends State<GuideTab>
         // 1.3.26 §69: a loaded-empty row not yet retried still has
         // work for the sweep — it counts as unfetched so the sweep
         // re-arms for it.
-        if (_iptvEpgLoadedEmpty.contains(scopeKey) && !_iptvEpgLoadedEmptyRetried.contains(scopeKey)) return true;
+        if (_iptvEpgLoadedEmpty.contains(scopeKey) && !_iptvEpgLoadedEmptyRetried.contains(scopeKey)) {
+          // 1.6.44 F4: a row kept stale once, or one whose feed is
+          // deferred by the playback gate, is not sweep work — its next
+          // fetch comes from a version bump.
+          if (_iptvEpgStaleKept.contains(scopeKey)) continue;
+          final support = _iptvSupportFor(channel);
+          if (support != null && support.isEpgFetchDeferredFor(channel.key)) continue;
+          return true;
+        }
         continue;
       }
       return true;
@@ -1630,6 +1726,24 @@ class GuideTabState extends State<GuideTab>
     _epgSweepIdleTimer = null;
     if (!mounted) return;
     if (_epgSweepPassesDone >= _epgSweepMaxPasses) return;
+    // 1.6.44 F3: a refresh gate is closed — the tab is deselected, the
+    // subtree is hidden (MainScreen tab switch, opaque route on top),
+    // or the app is backgrounded. Fetch nothing. No pass is spent:
+    // re-arm the idle timer and try again later. The pass is logged so
+    // "blocked by hidden" is distinguishable from "never ran".
+    if (!isRefreshGatesOpen) {
+      EpgCadenceLog.recordSweepPass(
+        pass: _epgSweepPassesDone + 1,
+        started: 0,
+        skippedLoaded: 0,
+        skippedFailed: 0,
+        skippedInFlight: 0,
+        blockedByPlayback: false,
+        blockedByHidden: true,
+      );
+      _scheduleEpgSweep();
+      return;
+    }
     if (IptvPlaybackActivity.instance.isPlaying) {
       // 1.3.24 §67 F5: the blocked pass logs too — "ran and found
       // nothing to do" must be distinguishable from "never ran".
@@ -1695,6 +1809,20 @@ class GuideTabState extends State<GuideTab>
         // It counts against the same 24-per-pass budget as a fresh
         // fetch, so the retry can never storm.
         if (_iptvEpgLoadedEmpty.contains(scopeKey) && !_iptvEpgLoadedEmptyRetried.contains(scopeKey)) {
+          // 1.6.44 F4: do not burn the one retry on a row kept stale
+          // once (its next fetch comes from a version bump, which
+          // accepts the empty), or on a row whose feed is deferred by
+          // the playback gate (the retry would defer again — the
+          // playback-stop bump re-fetches it).
+          if (_iptvEpgStaleKept.contains(scopeKey)) {
+            skippedLoaded++;
+            continue;
+          }
+          final retrySupport = _iptvSupportFor(channel);
+          if (retrySupport != null && retrySupport.isEpgFetchDeferredFor(channel.key)) {
+            skippedLoaded++;
+            continue;
+          }
           _iptvEpgLoadedEmptyRetried.add(scopeKey);
           _iptvEpgLoaded.remove(scopeKey);
           _iptvEpgLoadedEmpty.remove(scopeKey);

@@ -205,21 +205,73 @@ class _LiveTvScreenState extends State<LiveTvScreen>
   /// Guide channels with hidden channels removed (build #17, §9). Until
   /// the hidden sets have loaded, nothing is filtered (same flash-guard
   /// as favorites: a hidden channel may show briefly on first load).
-  List<LiveTvChannel> get _visibleChannels => _hiddenChannelsLoaded
-      ? _channels.where((c) => !_hiddenChannelKeys.contains(_favoriteKeyForChannel(c))).toList(growable: false)
-      : _channels;
+  ///
+  /// 1.6.44 F1: memoized. The old getter built a fresh `.toList()` on
+  /// every parent build, so any parent `setState` handed both guides a
+  /// non-identical list and their `didUpdateWidget` re-indexed the
+  /// programmes over the whole catalog on the UI thread (T1). The memo
+  /// key is the inputs' identity: `_channels` is reassigned only on a
+  /// real reload, and `_hiddenChannelKeys` is reassigned (never mutated
+  /// in place) on hide/un-hide, so a cache hit means the rows are the
+  /// same channels.
+  List<LiveTvChannel>? _visibleChannelsCache;
+  List<LiveTvChannel>? _visibleChannelsCacheSource;
+  Set<String>? _visibleChannelsCacheHiddenKeys;
+  bool? _visibleChannelsCacheHiddenLoaded;
+
+  List<LiveTvChannel> get _visibleChannels {
+    if (identical(_visibleChannelsCacheSource, _channels) &&
+        identical(_visibleChannelsCacheHiddenKeys, _hiddenChannelKeys) &&
+        _visibleChannelsCacheHiddenLoaded == _hiddenChannelsLoaded &&
+        _visibleChannelsCache != null) {
+      return _visibleChannelsCache!;
+    }
+    final visible = _hiddenChannelsLoaded
+        ? _channels.where((c) => !_hiddenChannelKeys.contains(_favoriteKeyForChannel(c))).toList(growable: false)
+        : _channels;
+    _visibleChannelsCache = visible;
+    _visibleChannelsCacheSource = _channels;
+    _visibleChannelsCacheHiddenKeys = _hiddenChannelKeys;
+    _visibleChannelsCacheHiddenLoaded = _hiddenChannelsLoaded;
+    return visible;
+  }
 
   /// True when every loaded channel is hidden, so the guide tab shows an
   /// explanatory empty state instead of the favorites one.
   bool get _guideShowsHiddenEmptyState => _channels.isNotEmpty && _visibleChannels.isEmpty;
 
-  List<LiveTvChannel> get _filteredChannels => filterLiveTvChannelsForFavorites(
-    channels: _visibleChannels,
-    favoritesOnly: _showFavoritesOnly,
-    favoritesLoaded: _favoritesLoaded,
-    favorites: _favoriteChannels,
-    sourceForChannel: _sourceForChannel,
-  );
+  // 1.6.44 F1: the favorites filter and the source/category filter are
+  // memoized the same way — each stage keys on its input list's identity
+  // plus the plain values that change its output, so a parent rebuild
+  // with no real change hands the guides the identical list object.
+  List<LiveTvChannel>? _filteredChannelsCache;
+  List<LiveTvChannel>? _filteredChannelsCacheSource;
+  bool? _filteredChannelsCacheFavoritesOnly;
+  bool? _filteredChannelsCacheFavoritesLoaded;
+  List<FavoriteChannel>? _filteredChannelsCacheFavorites;
+
+  List<LiveTvChannel> get _filteredChannels {
+    if (identical(_filteredChannelsCacheSource, _visibleChannels) &&
+        _filteredChannelsCacheFavoritesOnly == _showFavoritesOnly &&
+        _filteredChannelsCacheFavoritesLoaded == _favoritesLoaded &&
+        identical(_filteredChannelsCacheFavorites, _favoriteChannels) &&
+        _filteredChannelsCache != null) {
+      return _filteredChannelsCache!;
+    }
+    final filtered = filterLiveTvChannelsForFavorites(
+      channels: _visibleChannels,
+      favoritesOnly: _showFavoritesOnly,
+      favoritesLoaded: _favoritesLoaded,
+      favorites: _favoriteChannels,
+      sourceForChannel: _sourceForChannel,
+    );
+    _filteredChannelsCache = filtered;
+    _filteredChannelsCacheSource = _visibleChannels;
+    _filteredChannelsCacheFavoritesOnly = _showFavoritesOnly;
+    _filteredChannelsCacheFavoritesLoaded = _favoritesLoaded;
+    _filteredChannelsCacheFavorites = _favoriteChannels;
+    return filtered;
+  }
 
   /// Guide channels after the source picker and the category picker:
   /// only the selected server's channels when one is picked, and only
@@ -227,11 +279,29 @@ class _LiveTvScreenState extends State<LiveTvScreen>
   /// filtered in memory over the loaded rows, never re-fetched (build
   /// #17, §11). Switching the category composes with the favorites
   /// filter above and the source picker.
-  List<LiveTvChannel> get _sourceFilteredChannels => filterGuideChannels(
-    channels: _filteredChannels,
-    sourceId: _selectedLiveTvServerId,
-    category: _selectedGuideCategory,
-  );
+  List<LiveTvChannel>? _sourceFilteredChannelsCache;
+  List<LiveTvChannel>? _sourceFilteredChannelsCacheSource;
+  String? _sourceFilteredChannelsCacheServerId;
+  GuideCategoryEntry? _sourceFilteredChannelsCacheCategory;
+
+  List<LiveTvChannel> get _sourceFilteredChannels {
+    if (identical(_sourceFilteredChannelsCacheSource, _filteredChannels) &&
+        _sourceFilteredChannelsCacheServerId == _selectedLiveTvServerId &&
+        _sourceFilteredChannelsCacheCategory == _selectedGuideCategory &&
+        _sourceFilteredChannelsCache != null) {
+      return _sourceFilteredChannelsCache!;
+    }
+    final filtered = filterGuideChannels(
+      channels: _filteredChannels,
+      sourceId: _selectedLiveTvServerId,
+      category: _selectedGuideCategory,
+    );
+    _sourceFilteredChannelsCache = filtered;
+    _sourceFilteredChannelsCacheSource = _filteredChannels;
+    _sourceFilteredChannelsCacheServerId = _selectedLiveTvServerId;
+    _sourceFilteredChannelsCacheCategory = _selectedGuideCategory;
+    return filtered;
+  }
 
   /// Search-sheet channels: the selected server's channels, but WITHOUT
   /// the favorites filter — the sheet searches the full lineup of the
@@ -441,8 +511,13 @@ class _LiveTvScreenState extends State<LiveTvScreen>
 
   @override
   void onTabShown() {
-    // Nothing to restore: the guide keeps its own state, and any
-    // overlay left open was dismissed by onTabHidden.
+    // 1.6.44 F3/F6: Live TV is visible again. The beta guide resumes
+    // its sweep and runs its return hook (window drift catch-up); the
+    // old guide's sweep is gated by its mixin (TickerMode + app
+    // lifecycle), whose resume path already does its own catch-up, so
+    // it needs no call here. Any overlay left open was dismissed by
+    // onTabHidden.
+    _betaGuideKey.currentState?.resumeEpgSweep();
   }
 
   @override
@@ -453,6 +528,13 @@ class _LiveTvScreenState extends State<LiveTvScreen>
     // overlay is open (no-op when none is, or when the beta scaffold
     // is not mounted).
     _betaGuideKey.currentState?.dismissOverlay();
+    // 1.6.44 F3: stop the beta guide's sweep while the tab is hidden —
+    // it would otherwise keep fetching EPG for rows nobody sees (T4).
+    // The old guide needs no call: its mixin's TickerMode subscription
+    // closes its gates on the same switch (and deliberately does NOT
+    // get a pauseRefresh here — that would clobber the inner-tab
+    // pause state driven by onTabChanged).
+    _betaGuideKey.currentState?.pauseEpgSweep();
   }
 
   LiveTvTab? get _currentTab {
@@ -1039,7 +1121,10 @@ class _LiveTvScreenState extends State<LiveTvScreen>
     if (support == null) return;
     await support.hideChannel(channel);
     if (!mounted) return;
-    setState(() => _hiddenChannelKeys.add(_favoriteKeyForChannel(channel)));
+    // 1.6.44 F1: reassign, never mutate in place — the memoized
+    // _visibleChannels keys on this set's identity, so an in-place add
+    // would leave the guide serving the stale list.
+    setState(() => _hiddenChannelKeys = {..._hiddenChannelKeys, _favoriteKeyForChannel(channel)});
     if (!mounted) return;
     showSnackBar(
       context,
@@ -1054,7 +1139,10 @@ class _LiveTvScreenState extends State<LiveTvScreen>
     if (support == null) return;
     await support.unhideChannel(channel);
     if (!mounted) return;
-    setState(() => _hiddenChannelKeys.remove(_favoriteKeyForChannel(channel)));
+    // 1.6.44 F1: reassign, never mutate in place — see _hideChannel.
+    setState(
+      () => _hiddenChannelKeys = _hiddenChannelKeys.where((k) => k != _favoriteKeyForChannel(channel)).toSet(),
+    );
   }
 
   /// The IPTV client behind a channel, or null for Plex/Jellyfin/Emby
@@ -1460,6 +1548,7 @@ class _LiveTvScreenState extends State<LiveTvScreen>
           categoriesByServer: _guideCategoriesByServer,
           isFavoriteChannel: _isFavoriteChannel,
           onToggleFavorite: _toggleFavorite,
+          favoriteChannels: _favoriteChannels,
           onHideChannel: _hideChannel,
           channelCategory: _channelCategory,
           onToggleCategory: _toggleChannelCategory,

@@ -1702,6 +1702,17 @@ class IptvLiveTvSupport implements LiveTvSupport {
     _deferredEpgChannels.add(channelKey);
   }
 
+  /// True when this channel's last EPG fetch returned empty because the
+  /// feed was deferred by the playback gate (1.1.2 D1b) — a transient
+  /// empty, not a genuine one. The guide keeps the row's old programmes
+  /// until playback stops and the version bump re-fetches it (1.6.44 F4).
+  bool isEpgFetchDeferredFor(String channelKey) => _deferredEpgChannels.contains(channelKey);
+
+  /// True after "Clear guide" until something refreshes the guide.
+  /// The guide accepts an empty landing at once while this holds, so a
+  /// clear is never undone by the keep-old rule (1.6.44 F4).
+  bool get isEpgCleared => _epgCleared;
+
   @override
   LiveTvDvrSupport? get dvr => null;
 

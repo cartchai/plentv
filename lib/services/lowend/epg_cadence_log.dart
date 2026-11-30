@@ -110,9 +110,10 @@ class EpgCadenceLog {
     required int skippedInFlight,
     required bool blockedByPlayback,
     bool blockedByRefusal = false,
+    bool blockedByHidden = false,
   }) {
     final line =
-        'EPG-CADENCE sweep pass=$pass started=$started skippedLoaded=$skippedLoaded skippedFailed=$skippedFailed skippedInFlight=$skippedInFlight blockedByPlayback=$blockedByPlayback blockedByRefusal=$blockedByRefusal';
+        'EPG-CADENCE sweep pass=$pass started=$started skippedLoaded=$skippedLoaded skippedFailed=$skippedFailed skippedInFlight=$skippedInFlight blockedByPlayback=$blockedByPlayback blockedByRefusal=$blockedByRefusal blockedByHidden=$blockedByHidden';
     try {
       appLogger.i(line);
     } catch (_) {

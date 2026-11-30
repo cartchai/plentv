@@ -45,6 +45,12 @@ mixin LiveTvRefreshMixin<T extends StatefulWidget> on State<T>, WidgetsBindingOb
   /// Whether the surrounding subtree is visible (TickerMode enabled).
   bool get isRefreshSubtreeVisible => _tickerEnabled;
 
+  /// Whether every refresh gate holds (1.6.44 F3): the tab is selected,
+  /// the subtree is visible, and the app is foregrounded. The EPG sweep
+  /// consults this before fetching — a pass while any gate is closed
+  /// reschedules without spending a pass or firing a fetch.
+  bool get isRefreshGatesOpen => _gatesOpen;
+
   bool get _gatesOpen => _refreshRequested && _tickerEnabled && _appRefreshActive && mounted;
 
   @override
