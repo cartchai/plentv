@@ -195,6 +195,12 @@ class _TivimateImportScreenState extends State<TivimateImportScreen> {
               ),
             ),
           ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            sliver: SliverToBoxAdapter(
+              child: Text(t.settings.tivimateImportPickHint, style: theme.textTheme.bodySmall),
+            ),
+          ),
           if (_busy)
             const SliverPadding(
               padding: EdgeInsets.all(16),
