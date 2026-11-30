@@ -2005,6 +2005,17 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       // stays open, so picking a group or pressing RIGHT gets back to
       // the grid. (1.6.38)
       if (event is KeyUpEvent) {
+        // 1.6.46 B4: an open overlay closes first — one level at a
+        // time: overlay → groups → rail. Before this, BACK reaching
+        // the guide handler while an overlay was open opened the
+        // groups column UNDER the overlay (the F4 gate below runs
+        // after this branch, so it never got the chance) — invisible
+        // behind the solid search background, and a second BACK then
+        // navigated to the rail.
+        if (_overlay != _CableBoxOverlay.none) {
+          _closeOverlay();
+          return KeyEventResult.handled;
+        }
         if (!_groupsOpen) {
           setState(() {
             _focusZone = _CableBoxZone.groups;

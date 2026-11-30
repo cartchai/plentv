@@ -1531,6 +1531,13 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
                         _focusFirstResult();
                       },
                       onSelect: _focusFirstResult,
+                      // 1.6.46 B1: BACK while the search field is focused
+                      // closes the overlay. Without this the field's own
+                      // handler swallows the press (the overlay's BACK
+                      // handler never sees it while the field has focus).
+                      // The IME-dismissed press is B2's half, in
+                      // FocusableTextField.
+                      onBack: widget.onClose,
                       onNavigateDown: shelves.isEmpty ? null : _focusFirstResult,
                     ),
                   ),

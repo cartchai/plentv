@@ -175,6 +175,13 @@ class BackKeyUpSuppressor {
 
   static void suppressBackUntilKeyUp() => _instance.suppress();
 
+  /// Whether a back suppression is currently armed (a back action
+  /// already ran for the press still in flight). 1.6.46 B2: the
+  /// IME-dismiss hook peeks here so a BACK whose KeyDown already
+  /// fired `onBack` does not fire it a second time when the keyboard
+  /// hides. Read-only — it neither arms nor clears.
+  static bool get isSuppressed => _instance._suppressed;
+
   /// Clear any pending suppression. Call when opening a new modal
   /// to ensure stale suppression from previous closes doesn't affect it.
   static void clearSuppression() => _instance.clearSuppression();

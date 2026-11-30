@@ -1106,6 +1106,29 @@ class _FocusableTextInputHostState extends State<_FocusableTextInputHost> with W
     }
     _setNativeTextInputFocused(false);
     if (wasActive && rebuild && mounted) setState(() {});
+    if (reason == _NativeTextInputEndReason.dismissed && wasActive) {
+      // 1.6.46 B2: the IME dismissed itself — Leanback BACK hides the
+      // keyboard without closing the connection or sending a key, so
+      // the KeyDown never reached Flutter and `onBack` never fired.
+      // Treat the dismissal as the BACK the user pressed. Post-frame:
+      // the metrics callback must not navigate synchronously. Deduped
+      // against the KeyDown path two ways: if that press already ran
+      // a back action, the KeyUp suppressor is still armed for it
+      // (the closing session eats the KeyUp), and the coordinator
+      // marker covers the same-frame case.
+      final onBack = widget.input.onBack;
+      if (onBack != null && !BackKeyUpSuppressor.isSuppressed && !BackKeyCoordinator.consumeIfHandled()) {
+        final generation = _nativeTextInputGeneration;
+        final node = _installedFocusNode;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || generation != _nativeTextInputGeneration) return;
+          if (node == null || !node.hasFocus) return;
+          if (BackKeyUpSuppressor.isSuppressed || BackKeyCoordinator.consumeIfHandled()) return;
+          BackKeyCoordinator.markHandled();
+          onBack();
+        });
+      }
+    }
   }
 
   void _scheduleNativeTextInputReactivation() {

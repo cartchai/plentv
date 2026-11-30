@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
+import '../../focus/focusable_text_field.dart';
+import '../../focus/input_mode_tracker.dart';
 import '../../i18n/strings.g.dart';
 import '../../media/iptv_live_tv.dart';
 import '../../services/iptv/iptv_epg_sources.dart';
@@ -10,6 +12,7 @@ import '../../services/lowend/slow_op_log.dart';
 import '../../services/main_thread_watchdog.dart';
 import '../../utils/snackbar_helper.dart';
 import '../../widgets/app_icon.dart';
+import '../../widgets/focusable_list_tile.dart';
 import '../../widgets/focused_scroll_scaffold.dart';
 
 /// Assign EPG (§3.2, TiviMate's Assign EPG): search the LOCAL feed
@@ -165,17 +168,33 @@ class _IptvEpgAssignScreenState extends State<IptvEpgAssignScreen> {
     final entries = _filtered;
     return FocusedScrollScaffold(
       title: Text('${t.iptv.epgAssignTitle} · ${widget.channelName}'),
+      // 1.6.46 B3: do NOT auto-focus the first content item on TV —
+      // it is the filter field, and landing in it puts the user
+      // inside the native IME session on open, with BACK owned by
+      // the IME. The first candidate row takes focus instead (below),
+      // so BACK exits the screen without ever entering the IME.
+      autofocusFirstContent: false,
       slivers: [
         SliverPadding(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
           sliver: SliverToBoxAdapter(
-            child: TextField(
+            child: FocusableTextField(
               controller: _searchController,
               decoration: InputDecoration(
                 hintText: t.iptv.epgAssignSearchHint,
                 prefixIcon: const AppIcon(Symbols.search_rounded),
                 border: const OutlineInputBorder(),
               ),
+              // 1.6.46 B3: the filter is a FocusableTextField with an
+              // onBack that pops the route — BACK leaves the screen
+              // from the field too, not just from the list. Arriving
+              // at the field by D-pad never auto-opens the IME (an
+              // explicit Select still does); the IME-dismissed press
+              // closes via B2's hook in the field.
+              onBack: () {
+                if (mounted) Navigator.of(context).pop();
+              },
+              tvTextInputAutoOpenBehavior: TvTextInputAutoOpenBehavior.never,
             ),
           ),
         ),
@@ -216,7 +235,13 @@ class _IptvEpgAssignScreenState extends State<IptvEpgAssignScreen> {
                 // 1.2.5 Fix 2: the human name is the title; the raw
                 // feed id moves to the subtitle when one is shown.
                 final displayName = entry.displayNames.isEmpty ? null : entry.displayNames.first;
-                return ListTile(
+                // 1.6.46 B3: the first row takes focus on open (in
+                // keyboard mode) instead of the filter field above —
+                // the user lands on a candidate, never inside the IME.
+                return FocusableListTile(
+                  autofocus: index == 0 && InputModeTracker.isKeyboardMode(context, listen: false),
+                  dense: false,
+                  visualDensity: VisualDensity.standard,
                   leading: const AppIcon(Symbols.live_tv_rounded),
                   title: Text(displayName ?? entry.xmltvId),
                   subtitle: Text(

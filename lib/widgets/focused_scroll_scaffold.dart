@@ -40,6 +40,15 @@ class FocusedScrollScaffold extends StatefulWidget {
   /// Defaults to true.
   final bool automaticallyImplyLeading;
 
+  /// Whether the first content item is auto-focused on open (1.6.46
+  /// B3). Defaults to true — every screen keeps its current behaviour.
+  /// Set false for screens whose first content item is a text field
+  /// the user must NOT land inside on TV (the Assign EPG filter): the
+  /// native IME would own BACK from the moment the screen opens, and
+  /// the user could never BACK out without entering it. A screen that
+  /// opts out must focus something else itself (e.g. its first row).
+  final bool autofocusFirstContent;
+
   /// Optional override for the back key handler.
   /// When set, this callback is invoked instead of the default
   /// [handleBackKeyNavigation] (which pops the current route).
@@ -57,6 +66,7 @@ class FocusedScrollScaffold extends StatefulWidget {
     this.focusableAppBarActions = false,
     this.pinned = true,
     this.automaticallyImplyLeading = true,
+    this.autofocusFirstContent = true,
     this.onBackPressed,
     this.bottomBar,
   });
@@ -79,6 +89,10 @@ class _FocusedScrollScaffoldState extends State<FocusedScrollScaffold> {
   void _requestInitialFocus() {
     if (_focusRequested || !mounted || !InputModeTracker.isKeyboardMode(context, listen: false)) return;
     _focusRequested = true;
+    // 1.6.46 B3: opted-out screens (Assign EPG) do not auto-focus the
+    // first content item — it is a text field, and landing in it puts
+    // the user inside the native IME session on open.
+    if (!widget.autofocusFirstContent) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (_scopeNode.focusedChild != null) return;
