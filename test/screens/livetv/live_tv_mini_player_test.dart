@@ -380,6 +380,14 @@ void main() {
     IptvRefusalLog.debugResetInstance();
     LocaleSettings.setLocaleSync(AppLocale.en);
     await SettingsService.getInstance();
+    // 1.6.46 M1: the mini-player awaits the decoder-failure memo on its
+    // first tune. Warm it here, like app startup warms the prefs stack:
+    // a cold memo init inside the tap's two pumps never delivers its
+    // continuations in the fake-async zone, so the tune would stall
+    // before open and every tap test would read openCount 0. The memo
+    // is fresh per test (resetSharedPreferencesForTest above clears the
+    // singleton map), so warming cannot leak entries between tests.
+    await DecoderFailureMemo.getInstance();
     epgTempDir = await Directory.systemTemp.createTemp('plezy_epg_miniplayer_');
     IptvLiveTvSupport.debugEpgCacheDirectoryProvider = () async => epgTempDir;
     IptvCatalogDiskCache.debugDisableDisk = true;

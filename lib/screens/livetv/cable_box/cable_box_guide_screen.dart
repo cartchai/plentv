@@ -312,6 +312,20 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     setStateIfMounted(() {});
   }
 
+  /// 1.6.46 L4 (repair): playback stopped — re-arm the sweep if it
+  /// still has passes left. The cache-only pass that ran while playing
+  /// re-arms only when it started rows, so a pass that found nothing
+  /// servable leaves the sweep silent until this listener fires. The
+  /// version-bump listener is not the trigger (marking idle does not
+  /// bump the EPG version).
+  void _onPlaybackActivityChanged() {
+    if (!mounted) return;
+    if (IptvPlaybackActivity.instance.isPlaying) return;
+    if (_epgSweepVisible && _epgSweepPassesDone < _epgSweepMaxPasses) {
+      _scheduleEpgSweep();
+    }
+  }
+
   void _onMiniPlayerChanged() {
     final visible = _miniPlayer.status != LiveTvMiniPlayerStatus.idle;
     if (visible == _miniPlayerVisible) return;
@@ -596,6 +610,13 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     _lastGuideSizeFactor = cableBoxGuideSizeFactor();
     _guideSizeListenable = SettingsService.instance.listenable(SettingsService.liveTvGuideSize);
     _guideSizeListenable.addListener(_onSettingsChanged);
+    // 1.6.46 L4 (repair): the playback-stop re-arm. The version-bump
+    // listener cannot do this job — marking idle does not bump the EPG
+    // version — so listen to the activity notifier directly: when
+    // playback stops while the sweep still has passes left, re-arm it
+    // so a cache-only pass that found nothing servable resumes as a
+    // full pass now that network work is allowed again.
+    IptvPlaybackActivity.instance.isPlayingNotifier.addListener(_onPlaybackActivityChanged);
     _selectedGroup = widget.initialFavorites ? const CableBoxFavoritesGroup() : const CableBoxAllChannelsGroup();
     _initTimeRange();
     _loadPrograms();
@@ -743,11 +764,17 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     WidgetsBinding.instance.removeObserver(this);
     _miniPlayer.removeListener(_onMiniPlayerChanged);
     _guideSizeListenable.removeListener(_onSettingsChanged);
-    unawaited(_miniPlayer.dispose());
+    IptvPlaybackActivity.instance.isPlayingNotifier.removeListener(_onPlaybackActivityChanged);
+    // 1.6.46 S4: remove the EPG version listeners BEFORE disposing
+    // the mini-player — its dispose marks playback idle, and the
+    // support bumps the EPG version on stop when deferred channels
+    // exist. A bump landing after this point would call setState on a
+    // defunct element (mounted is still true during dispose).
     for (final entry in _iptvEpgVersionListeners.entries) {
       entry.key.epgVersionNotifier.removeListener(entry.value);
     }
     _iptvEpgVersionListeners.clear();
+    unawaited(_miniPlayer.dispose());
     _selectLongPressController.dispose();
     _longLeftTimer?.cancel();
     _groupsSlideController.dispose();
@@ -1041,10 +1068,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
         // their data through the notifier.
         _dataVersionNotifier.value++;
         // 1.6.46 L4: a global bump is the sweep's re-arm while it is
-        // not spinning — the playback-stop bump lands here (the
-        // playback gate defers EPG, the stop bumps the version), so a
-        // cache-only pass that found nothing servable resumes as a
-        // full pass now that network work is allowed again.
+        // not spinning (e.g. after Assign EPG). The playback-stop
+        // re-arm is NOT here — marking idle does not bump the version —
+        // it lives in [_onPlaybackActivityChanged].
         if (_epgSweepVisible && _epgSweepPassesDone < _epgSweepMaxPasses) {
           _scheduleEpgSweep();
         }
@@ -1398,7 +1424,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
 
   /// 1.6.46 L4: the cooldown's own retry — a single long-delay re-arm
   /// for the 403 branch, not the 2 s spin. The playing/hidden branches
-  /// never re-arm (the playback-stop bump and the show hook do).
+  /// never re-arm (the playback-stop listener and the show hook do).
   void _scheduleEpgSweepDelayed(Duration delay) {
     _epgSweepIdleTimer?.cancel();
     _epgSweepIdleTimer = Timer(delay, _runEpgSweepPass);
@@ -1664,9 +1690,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     if (_epgSweepPassesDone < _epgSweepMaxPasses && _hasUnfetchedEpgChannels()) {
       // 1.6.46 L4: while playing, a cache-only pass that started
       // nothing found nothing servable — do not spin the 2 s timer
-      // on it. The playback-stop bump re-arms (see the version
-      // listener in [_subscribeIptvEpgVersion]); a scroll re-arms
-      // too, with a fresh viewport to prefetch ahead of.
+      // on it. The playback-stop listener re-arms (see
+      // [_onPlaybackActivityChanged]); a scroll re-arms too, with a
+      // fresh viewport to prefetch ahead of.
       if (!cacheOnly || started > 0) _scheduleEpgSweep();
     }
     unawaited(_refreshStaleGuideStamp());

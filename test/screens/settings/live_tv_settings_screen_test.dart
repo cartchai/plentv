@@ -57,6 +57,12 @@ void main() {
 
     expect(SettingsService.instance.read(SettingsService.liveTvDefaultTab), 'guide');
 
+    // The Default tab now lives in the cable-box-guide group (1.6.46),
+    // below the fold on the test viewport — bring it into view first
+    // (ensureVisible jumps the page scroll; scrollUntilVisible's drag
+    // does not move this scaffold's CustomScrollView).
+    await tester.ensureVisible(find.text(t.liveTv.favorites));
+    await tester.pumpAndSettle();
     await tester.tap(find.text(t.liveTv.favorites));
     await tester.pumpAndSettle();
 
@@ -81,5 +87,35 @@ void main() {
     await tester.tap(find.text(t.settings.cableBoxGuideBeta));
     await tester.pumpAndSettle();
     expect(SettingsService.instance.read(SettingsService.cableBoxGuideBeta), isFalse);
+  });
+
+  testWidgets('Cable box guide group holds beta switch, size tile and Default tab (1.6.46)', (tester) async {
+    await _pumpPage(tester);
+
+    // The new group is separate from the other Live TV options, and it
+    // holds ALL cable-box-guide options — including the Default tab,
+    // which moved here (not duplicated: it appears exactly once on
+    // the whole screen).
+    expect(find.text(t.settings.cableBoxGuideGroup), findsOneWidget);
+    expect(find.text(t.settings.cableBoxGuideBeta), findsOneWidget);
+    expect(find.text(t.settings.guideSize), findsOneWidget);
+    expect(find.text(t.settings.guideSizeCompact), findsOneWidget);
+    expect(find.text(t.settings.guideSizeStandard), findsOneWidget);
+    expect(find.text(t.settings.guideSizeLarge), findsOneWidget);
+    expect(find.text(t.settings.liveTvDefaultTab), findsOneWidget);
+  });
+
+  testWidgets('tapping a guide size writes the live_tv_guide_size pref (1.6.46)', (tester) async {
+    await _pumpPage(tester);
+
+    expect(SettingsService.instance.read(SettingsService.liveTvGuideSize), 'standard');
+
+    await tester.tap(find.text(t.settings.guideSizeLarge));
+    await tester.pumpAndSettle();
+    expect(SettingsService.instance.read(SettingsService.liveTvGuideSize), 'large');
+
+    await tester.tap(find.text(t.settings.guideSizeCompact));
+    await tester.pumpAndSettle();
+    expect(SettingsService.instance.read(SettingsService.liveTvGuideSize), 'compact');
   });
 }
