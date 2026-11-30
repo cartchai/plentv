@@ -80,6 +80,7 @@ final class CableBoxCategoryGroup extends CableBoxGroup {
 /// the focused programme, if the focus is on a programme cell.
 typedef CableBoxMenuTarget = ({LiveTvChannel channel, LiveTvProgram? program});
 
+const _bg = Color(0xFF131619);
 const _panel = Color(0xFF232629);
 const _cell = Color(0xFF1B1E21);
 const _accent = Color(0xFF2196F3);
@@ -1088,7 +1089,8 @@ class _CableBoxGuideOptionsState extends State<CableBoxGuideOptions> {
 /// TiviMate-style search: mic orb left, "Speak to search", search
 /// history with a trash button, Channels / Programs shelves, and a
 /// detail card for the focused programme on the right. The preview
-/// keeps playing dimmed behind the translucent overlay. Voice search
+/// keeps playing behind the opaque overlay (1.6.44: the old 60%
+/// black let the guide show through while searching). Voice search
 /// is not in this beta — the mic orb says so honestly. Channels match
 /// by name; programmes come from the already-loaded guide only (never
 /// a new fetch), capped at 30 per shelf. History lives in the
@@ -1126,6 +1128,13 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
   final _searchFocusNode = FocusNode();
   final _overlayFocusNode = FocusNode();
   final _tvTextInputController = TvTextInputController();
+  // 1.6.44: the results list follows focus, like the groups list does
+  // since 1.6.42 — without a controller the focused row walked off the
+  // bottom of the list and Down looked dead. Instant ensureVisible,
+  // no smooth-scroll (the pill must be visible on the same frame the
+  // focus moves, not chasing it).
+  final _resultsScrollController = ScrollController();
+  final Map<String, GlobalKey> _rowKeys = {};
   String _query = '';
   List<String> _history = [];
   Map<String, LiveTvChannel> _channelByScopeKey = const {};
@@ -1176,6 +1185,7 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
     _searchController.dispose();
     _searchFocusNode.dispose();
     _overlayFocusNode.dispose();
+    _resultsScrollController.dispose();
     super.dispose();
   }
 
@@ -1233,6 +1243,29 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
       _focusedIndex = 0;
     });
     _overlayFocusNode.requestFocus();
+    _ensureFocusedRowVisible();
+  }
+
+  GlobalKey _rowKeyFor(_SearchShelf shelf, int index) =>
+      _rowKeys.putIfAbsent('${shelf.name}:$index', () => GlobalKey());
+
+  /// Scrolls the focused result into view, in both directions — the
+  /// list is a plain SingleChildScrollView + Column, so without this
+  /// the highlight moves while the list stays still and walks off the
+  /// bottom. Post-frame: the row must have laid out at its new focus
+  /// state first. Minimal scroll (only when the row is out of view),
+  /// instant — same shape as the 1.6.42 groups-list fix.
+  void _ensureFocusedRowVisible() {
+    final shelf = _focusedShelf;
+    if (shelf == null) return;
+    final key = _rowKeys['${shelf.name}:$_focusedIndex'];
+    if (key == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final context = key.currentContext;
+      if (context == null) return;
+      Scrollable.ensureVisible(context, duration: Duration.zero);
+    });
   }
 
   void _focusField() {
@@ -1343,6 +1376,7 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
         // mechanism is a scan storm per press, so each handled press
         // names itself.
         MainThreadWatchdog.instance.note('search-navigate');
+        _ensureFocusedRowVisible();
         return KeyEventResult.handled;
       }
       if (key.isDownKey) {
@@ -1356,6 +1390,7 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
         }
         // 1.6.45 I4: see the Up branch.
         MainThreadWatchdog.instance.note('search-navigate');
+        _ensureFocusedRowVisible();
         return KeyEventResult.handled;
       }
       if (key.isSelectKey && event is KeyDownEvent) {
@@ -1402,7 +1437,9 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
       focusNode: _overlayFocusNode,
       onKeyEvent: _handleKeyEvent,
       child: Container(
-        color: Colors.black.withValues(alpha: 0.6),
+        // 1.6.44: solid beta background (#131619) — the old 60% black
+        // let the guide show through while searching.
+        color: _bg,
         child: Padding(
           padding: EdgeInsets.all(32 * wScale),
           child: Column(
@@ -1460,6 +1497,7 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
                   children: [
                     Expanded(
                       child: SingleChildScrollView(
+                        controller: _resultsScrollController,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -1493,6 +1531,7 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
                               else
                                 for (var i = 0; i < _history.length; i++)
                                   _SearchRow(
+                                    key: _rowKeyFor(_SearchShelf.history, i),
                                     label: _history[i],
                                     icon: Symbols.history_rounded,
                                     focused: _focusedShelf == _SearchShelf.history && _focusedIndex == i,
@@ -1503,6 +1542,7 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
                                 _ShelfHeader(label: t.liveTv.cableBox.channels),
                                 for (var i = 0; i < channels.length; i++)
                                   _SearchRow(
+                                    key: _rowKeyFor(_SearchShelf.channels, i),
                                     label: channels[i].displayName,
                                     icon: null,
                                     channel: channels[i],
@@ -1521,6 +1561,7 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
                                 _ShelfHeader(label: t.liveTv.cableBox.programs),
                                 for (var i = 0; i < programs.length; i++)
                                   _SearchRow(
+                                    key: _rowKeyFor(_SearchShelf.programs, i),
                                     label: programs[i].program.displayTitle,
                                     subtitle:
                                         '${programs[i].channel.displayName} • ${_formatTimeRange(programs[i].program)}',
@@ -1604,6 +1645,7 @@ class _ShelfHeader extends StatelessWidget {
 
 class _SearchRow extends StatelessWidget {
   const _SearchRow({
+    super.key,
     required this.label,
     required this.focused,
     required this.onTap,

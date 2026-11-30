@@ -2023,6 +2023,82 @@ void main() {
 
     await harness.drainPendingEpg(tester);
   });
+
+  // --- 1.6.44 search overlay fixes (user device report, 2026-11-29) ---
+
+  testWidgets('search overlay background is opaque beta dark, not 60% black (1.6.44)', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    await _openSearchViaButtonKeys(tester);
+
+    // The overlay's root Container is the first Container under the
+    // overlay: on 1.6.43 it was black at 60% opacity, so the guide
+    // showed through while searching. 1.6.44 makes it the solid beta
+    // background (#131619).
+    final overlay = find.byType(CableBoxSearchOverlay);
+    final rootContainer = find.descendant(of: overlay, matching: find.byType(Container)).first;
+    final color = tester.widget<Container>(rootContainer).color;
+    // Exact match proves full opacity too: 0xFF alpha, no see-through.
+    expect(color, const Color(0xFF131619));
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('Down through search results scrolls the list so the focused row stays visible (1.6.44)', (tester) async {
+    // 30 matching channels: at the 1280x720 harness size only ~9
+    // rows fit, so a focused row past the fold proves the scroll.
+    final harness = _CableBoxHarness();
+    harness.api.channelCount = 30;
+    addTearDown(harness.dispose);
+    await harness.init();
+    expect(harness.visibleChannels, hasLength(30));
+    await harness.pump(tester);
+
+    await _openSearchViaButtonKeys(tester);
+    await _typeQuery(tester, 'channel');
+
+    // 30 channel results, capped at 30. First Down lands on row 0
+    // from the field; 16 Downs put focus on row 15, 'Channel 115'.
+    for (var i = 0; i < 16; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+    }
+
+    // The focused row is the black label on the white pill, scoped
+    // to the overlay — on 1.6.43 the highlight moved while the list
+    // stayed still, so this row was built but off-screen.
+    final focusedRowLabel = find.descendant(
+      of: find.byType(CableBoxSearchOverlay),
+      matching: find.byWidgetPredicate(
+        (w) => w is Text && w.data == 'Channel 115' && w.style?.color == Colors.black,
+      ),
+    );
+    expect(focusedRowLabel, findsOneWidget);
+
+    // …and it is inside the results viewport, not walked off below it.
+    final scrollView = find.descendant(
+      of: find.byType(CableBoxSearchOverlay),
+      matching: find.byType(SingleChildScrollView),
+    );
+    final viewport = tester.getRect(scrollView);
+    final rowRect = tester.getRect(focusedRowLabel);
+    expect(rowRect.top, greaterThanOrEqualTo(viewport.top));
+    expect(rowRect.bottom, lessThanOrEqualTo(viewport.bottom));
+
+    // The scroll itself advanced: the list has a controller now and
+    // it moved off zero (on 1.6.43 there was no controller at all).
+    final controller = tester.widget<SingleChildScrollView>(scrollView).controller;
+    expect(controller, isNotNull);
+    expect(controller!.offset, greaterThan(0));
+
+    await harness.drainPendingEpg(tester);
+  });
 }
 
 /// Opens the search overlay via the Groups "Search channels" button,
