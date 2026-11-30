@@ -557,6 +557,13 @@ void main() {
       stored = (await storedMappings())['301'];
       expect(stored?.xmltvId, 'US-ABC (US) - Eastern Feed');
       expect(stored?.toJson()['origin'], 'guessed-national');
+      // 1.6.45 TEST REPAIR (same race as T11): the (f) refresh triggers
+      // a detached background feed reload whose `_noteGuideCounts`
+      // continuation fires after the test body ends; if the test tears
+      // down first, the prefs mocks are gone and it throws an uncaught
+      // MissingPluginException. Drain 2 s so it lands while the mocks
+      // are still live.
+      await Future<void>.delayed(const Duration(seconds: 2));
     });
 
     test('T10 spinoff-only feed stays empty — CBS West is not a national feed', () async {
