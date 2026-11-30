@@ -21,6 +21,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -299,6 +300,18 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   late final LiveTvMiniPlayerController _miniPlayer;
   bool _miniPlayerVisible = false;
 
+  // 1.6.46 S4: the size factor at mount, so the settings listener below
+  // only rebuilds on a real size change.
+  double _lastGuideSizeFactor = 1.0;
+  late final ValueListenable<String> _guideSizeListenable;
+
+  void _onSettingsChanged() {
+    final factor = cableBoxGuideSizeFactor();
+    if (factor == _lastGuideSizeFactor) return;
+    _lastGuideSizeFactor = factor;
+    setStateIfMounted(() {});
+  }
+
   void _onMiniPlayerChanged() {
     final visible = _miniPlayer.status != LiveTvMiniPlayerStatus.idle;
     if (visible == _miniPlayerVisible) return;
@@ -508,8 +521,13 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   /// Geometry, scaled linearly from the 1920×1080 reference.
   double get _wScale => MediaQuery.sizeOf(context).width / 1920;
   double get _hScale => MediaQuery.sizeOf(context).height / 1080;
+  // 1.6.46 S2: the guide-size factor (Compact 0.875× / Standard 1.0× /
+  // Large 1.125×, DIAGNOSIS_1.6.46 §5.3), applied to the @1080 reference
+  // constants before `_wScale` / `_hScale` — a density choice, not a
+  // second screen scaling. Standard reproduces the 1.6.45 values exactly.
+  double get _guideSizeFactor => cableBoxGuideSizeFactor();
   double get _slotWidth => _slotWidthAt1920 * _wScale;
-  double get _rowHeight => _rowHeightAt1080 * _hScale;
+  double get _rowHeight => _rowHeightAt1080 * _guideSizeFactor * _hScale;
   double get _channelColumnWidth => _channelColumnWidthAt1920 * _wScale;
   double get _groupsWidth => _groupsWidthAt1920 * _wScale;
   double get _previewWidth => _previewWidthAt1920 * _wScale;
@@ -537,6 +555,13 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     _epgCompletionBatcher = EpgCompletionBatcher<_EpgCompletionRecord>(onFlush: _flushEpgCompletions);
     _miniPlayer = LiveTvMiniPlayerController(playerFactory: widget.debugPlayerFactory);
     _miniPlayer.addListener(_onMiniPlayerChanged);
+    // 1.6.46 S4: immediate apply — the guide re-layouts the moment the
+    // size pref changes (no restart, no re-tune, the preview keeps
+    // playing, the focus row stays). The listener only rebuilds when
+    // the factor itself changed; every other settings write is a no-op.
+    _lastGuideSizeFactor = cableBoxGuideSizeFactor();
+    _guideSizeListenable = SettingsService.instance.listenable(SettingsService.liveTvGuideSize);
+    _guideSizeListenable.addListener(_onSettingsChanged);
     _selectedGroup = widget.initialFavorites ? const CableBoxFavoritesGroup() : const CableBoxAllChannelsGroup();
     _initTimeRange();
     _loadPrograms();
@@ -659,6 +684,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     _nowTickTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _miniPlayer.removeListener(_onMiniPlayerChanged);
+    _guideSizeListenable.removeListener(_onSettingsChanged);
     unawaited(_miniPlayer.dispose());
     for (final entry in _iptvEpgVersionListeners.entries) {
       entry.key.epgVersionNotifier.removeListener(entry.value);
@@ -2158,7 +2184,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   /// focus moves, not chasing it).
   void _ensureGroupRowVisible(int index) {
     if (!_groupsScrollController.hasClients) return;
-    final rowHeight = 64 * _hScale;
+    final rowHeight = 56 * _guideSizeFactor * _hScale;
     final offset = index * rowHeight;
     final viewport = _groupsScrollController.position.viewportDimension;
     final current = _groupsScrollController.offset;
@@ -2790,7 +2816,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                     program.displayTitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: Colors.white, fontSize: 34 * _hScale, fontWeight: FontWeight.w600),
+                    style: TextStyle(color: Colors.white, fontSize: 34 * _guideSizeFactor * _hScale, fontWeight: FontWeight.w600),
                   ),
                   SizedBox(height: 4 * _hScale),
                   Row(
@@ -2822,7 +2848,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                     channel.displayName,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: Colors.white, fontSize: 34 * _hScale, fontWeight: FontWeight.w600),
+                    style: TextStyle(color: Colors.white, fontSize: 34 * _guideSizeFactor * _hScale, fontWeight: FontWeight.w600),
                   ),
                   SizedBox(height: 6 * _hScale),
                   Text(
@@ -3574,8 +3600,8 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   /// Logo tile, 84×56 at the reference size. Falls back to the channel's
   /// initials when there is no logo.
   Widget _buildLogoTile(LiveTvChannel channel, MediaServerClient? client, bool isFocused) {
-    final width = 84 * _wScale;
-    final height = 56 * _hScale;
+    final width = 84 * _guideSizeFactor * _wScale;
+    final height = 56 * _guideSizeFactor * _hScale;
     final child = channel.thumb != null && client != null
         ? OptimizedMediaImage.thumb(
             client: client,
@@ -3781,7 +3807,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: isFocused ? Colors.black : Colors.white,
-                              fontSize: 20 * _hScale,
+                              fontSize: 20 * _guideSizeFactor * _hScale,
                               // 1.6.42: the line height is pinned, not the
                               // font's natural one — at 20/15 px the two
                               // lines must fit the 64 px row's 44 px
@@ -3801,7 +3827,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: isFocused ? Colors.black54 : _mutedText,
-                          fontSize: 15 * _hScale,
+                          fontSize: 15 * _guideSizeFactor * _hScale,
                           // 1.6.42: pinned line height, see the title
                           // above — the two lines must fit the row.
                           height: 1.15,
@@ -3848,7 +3874,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
               Expanded(
                 child: ListView.builder(
                   controller: _groupsScrollController,
-                  itemExtent: 64 * _hScale,
+                  itemExtent: 56 * _guideSizeFactor * _hScale,
                   itemCount: rows.length,
                   itemBuilder: (context, i) {
                     final row = rows[i];
@@ -3879,7 +3905,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     return InkWell(
       onTap: _openSearch,
       child: Container(
-        height: 64 * _hScale,
+        height: 56 * _guideSizeFactor * _hScale,
         color: isFocused ? Colors.white : Colors.transparent,
         padding: EdgeInsets.symmetric(horizontal: 16 * _wScale),
         child: Row(

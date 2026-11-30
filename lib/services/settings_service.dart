@@ -963,6 +963,14 @@ class SettingsService extends BaseSharedPreferencesService {
   /// clamp to 'guide'.
   static const liveTvDefaultTab = StringPref('live_tv_default_tab', defaultValue: 'guide');
 
+  /// Cable box guide size (1.6.46 S1): 'compact' | 'standard' | 'large' —
+  /// one factor (0.875× / 1.0× / 1.125×) applied to the guide's @1080
+  /// reference constants (rows + fonts, DIAGNOSIS_1.6.46 §5.3). Standard
+  /// reproduces the verified 1.6.45 values exactly (row 64, title 20,
+  /// summary 15, logo 84×56, info title 34). Default 'standard'.
+  /// Immediate effect, no restart — the guide rebuilds on this pref.
+  static const liveTvGuideSize = StringPref('live_tv_guide_size', defaultValue: 'standard');
+
   /// Cable box guide (beta) — 1.6.37: when on, the Live TV tab on a TV,
   /// tablet or Quest uses the TiviMate-style guide (groups column sliding
   /// in from the left, preview window top-left, info pane top-right)
@@ -2068,6 +2076,7 @@ class SettingsService extends BaseSharedPreferencesService {
     musicQualityPreset,
     liveTvDefaultFavorites,
     liveTvDefaultTab,
+    liveTvGuideSize,
     cableBoxGuideBeta,
     iptvShowCatchUpBadge,
     iptvXtreamUserAgent,

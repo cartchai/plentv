@@ -1447,7 +1447,7 @@ class _LiveTvScreenState extends State<LiveTvScreen>
     final useSideNav = PlatformDetector.shouldUseSideNavigation(context);
 
     return SettingsBuilder(
-      prefs: const [SettingsService.cableBoxGuideBeta],
+      prefs: const [SettingsService.cableBoxGuideBeta, SettingsService.liveTvGuideSize],
       builder: (context) {
         // 1.6.37: the cable box guide beta replaces the whole Live TV
         // tab — no old guide surface (no AppBar chips, no What's On,

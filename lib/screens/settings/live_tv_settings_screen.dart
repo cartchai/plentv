@@ -23,6 +23,12 @@ import '../../widgets/settings_section.dart';
 /// Recordings). It subsumes the old "Default to Favorite Channels"
 /// toggle in Settings → Appearance, which is gone; a one-time migration
 /// in LiveTvScreen carries the old choice over.
+///
+/// 1.6.46 S1: the cable-box-guide options (beta switch, guide size,
+/// Default tab) live in their own visually separate group below the
+/// Live TV group — the two things a user tunes when the guide feels
+/// wrong (which tab it opens on, how big it is) sit together with the
+/// switch that turns the guide on.
 class LiveTvSettingsScreen extends StatelessWidget {
   const LiveTvSettingsScreen({super.key});
 
@@ -55,62 +61,77 @@ class LiveTvSettingsScreen extends StatelessWidget {
                   if (multiServer.getPlexClientForServer(serverId) != null) hasPlexServer = true;
                   if (multiServer.getClientForServer(serverId)?.liveTvDvr != null) hasDvr = true;
                 }
-                final defaultTabTile = SettingSegmentedTile<String>(
-                  pref: SettingsService.liveTvDefaultTab,
-                  icon: Symbols.live_tv_rounded,
-                  title: t.settings.liveTvDefaultTab,
-                  segments: [
-                    ButtonSegment(value: 'guide', label: Text(t.liveTv.guide)),
-                    ButtonSegment(value: 'favorites', label: Text(t.liveTv.favorites)),
-                    if (hasPlexServer) ButtonSegment(value: 'whatsOn', label: Text(t.liveTv.whatsOn)),
-                    if (hasDvr) ButtonSegment(value: 'recordings', label: Text(t.liveTv.recordings)),
-                  ],
-                );
-                if (serverIds.isEmpty) {
-                  return SettingsGroup(
-                    title: t.liveTv.title,
-                    children: [
-                      ListTile(
-                        leading: const AppIcon(Symbols.live_tv_rounded, fill: 1),
-                        title: Text(t.liveTv.settingsEmpty),
-                        subtitle: Text(t.liveTv.settingsEmptyHint),
-                      ),
-                      defaultTabTile,
-                      // 1.6.38: the cable box guide beta switch moved here
-                      // from Settings → Advanced — this is the screen
-                      // where live TV sources are turned on/off and the
-                      // Default tab is picked. Same pref, same default
-                      // OFF; takes effect straight away, no restart,
-                      // because the Live TV screen rebuilds on this pref.
-                      // TV, tablet and Quest only — the phone keeps the
-                      // usual guide even when this is on.
-                      SettingSwitchTile(
-                        pref: SettingsService.cableBoxGuideBeta,
-                        icon: Symbols.live_tv_rounded,
-                        title: t.settings.cableBoxGuideBeta,
-                        subtitle: t.settings.cableBoxGuideBetaDescription,
-                      ),
-                    ],
-                  );
-                }
-                return SettingsGroup(
-                  title: t.liveTv.title,
+                final liveTvGroup = serverIds.isEmpty
+                    ? SettingsGroup(
+                        title: t.liveTv.title,
+                        children: [
+                          ListTile(
+                            leading: const AppIcon(Symbols.live_tv_rounded, fill: 1),
+                            title: Text(t.liveTv.settingsEmpty),
+                            subtitle: Text(t.liveTv.settingsEmptyHint),
+                          ),
+                        ],
+                      )
+                    : SettingsGroup(
+                        title: t.liveTv.title,
+                        children: [
+                          for (final serverId in serverIds)
+                            FocusableSwitchListTile(
+                              secondary: const AppIcon(Symbols.live_tv_rounded, fill: 1),
+                              title: Text(t.liveTv.fromServer(server: multiServer.liveTvServerName(serverId))),
+                              value: !multiServer.isLiveTvServerHidden(serverId),
+                              onChanged: (value) => multiServer.setLiveTvServerHidden(serverId, !value),
+                            ),
+                        ],
+                      );
+                // 1.6.46 S1/S5: the cable-box-guide group — separate
+                // from the Live TV group above, still under the Live TV
+                // tab. The Default tab tile moved here (same pref key,
+                // same values, no behaviour change, no migration).
+                final guideGroup = SettingsGroup(
+                  title: t.settings.cableBoxGuideGroup,
                   children: [
-                    for (final serverId in serverIds)
-                      FocusableSwitchListTile(
-                        secondary: const AppIcon(Symbols.live_tv_rounded, fill: 1),
-                        title: Text(t.liveTv.fromServer(server: multiServer.liveTvServerName(serverId))),
-                        value: !multiServer.isLiveTvServerHidden(serverId),
-                        onChanged: (value) => multiServer.setLiveTvServerHidden(serverId, !value),
-                      ),
-                    defaultTabTile,
+                    // 1.6.38: the cable box guide beta switch moved here
+                    // from Settings → Advanced — this is the screen
+                    // where live TV sources are turned on/off and the
+                    // Default tab is picked. Same pref, same default
+                    // OFF; takes effect straight away, no restart,
+                    // because the Live TV screen rebuilds on this pref.
+                    // TV, tablet and Quest only — the phone keeps the
+                    // usual guide even when this is on.
                     SettingSwitchTile(
                       pref: SettingsService.cableBoxGuideBeta,
                       icon: Symbols.live_tv_rounded,
                       title: t.settings.cableBoxGuideBeta,
                       subtitle: t.settings.cableBoxGuideBetaDescription,
                     ),
+                    SettingSegmentedTile<String>(
+                      pref: SettingsService.liveTvGuideSize,
+                      icon: Symbols.format_size_rounded,
+                      title: t.settings.guideSize,
+                      segments: [
+                        ButtonSegment(value: 'compact', label: Text(t.settings.guideSizeCompact)),
+                        ButtonSegment(value: 'standard', label: Text(t.settings.guideSizeStandard)),
+                        ButtonSegment(value: 'large', label: Text(t.settings.guideSizeLarge)),
+                      ],
+                    ),
+                    SettingSegmentedTile<String>(
+                      pref: SettingsService.liveTvDefaultTab,
+                      icon: Symbols.live_tv_rounded,
+                      title: t.settings.liveTvDefaultTab,
+                      segments: [
+                        ButtonSegment(value: 'guide', label: Text(t.liveTv.guide)),
+                        ButtonSegment(value: 'favorites', label: Text(t.liveTv.favorites)),
+                        if (hasPlexServer) ButtonSegment(value: 'whatsOn', label: Text(t.liveTv.whatsOn)),
+                        if (hasDvr) ButtonSegment(value: 'recordings', label: Text(t.liveTv.recordings)),
+                      ],
+                    ),
                   ],
+                );
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [liveTvGroup, guideGroup],
                 );
               },
             ),

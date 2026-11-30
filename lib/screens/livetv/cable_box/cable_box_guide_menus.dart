@@ -89,6 +89,19 @@ const _headerBlue = Color(0xFF90CAF9);
 double _wScale(BuildContext context) => MediaQuery.sizeOf(context).width / 1920;
 double _hScale(BuildContext context) => MediaQuery.sizeOf(context).height / 1080;
 
+/// 1.6.46 S2: the cable-box guide size factor (DIAGNOSIS_1.6.46 §5.3) —
+/// one factor applied to the guide's @1080 reference constants, before
+/// `_wScale` / `_hScale`. Standard (1.0×) reproduces the verified 1.6.45
+/// values exactly; Compact (0.875×) and Large (1.125×) are uniform spec
+/// steps, not TiviMate measurements. Unknown values clamp to Standard.
+double cableBoxGuideSizeFactor() {
+  return switch (SettingsService.instance.read(SettingsService.liveTvGuideSize)) {
+    'compact' => 0.875,
+    'large' => 1.125,
+    _ => 1.0,
+  };
+}
+
 String _formatTimeRange(LiveTvProgram program) {
   final start = program.startTime;
   final end = program.endTime;
@@ -919,7 +932,7 @@ class _CableBoxContextMenuState extends State<CableBoxContextMenu> {
                     builder: (context) {
                       rowIndex++;
                       final isFocused = rowIndex == focused;
-                      return _MenuRowWidget(entry: entry, focused: isFocused, height: 56 * hScale);
+                      return _MenuRowWidget(entry: entry, focused: isFocused, height: 56 * cableBoxGuideSizeFactor() * hScale);
                     },
                   ),
                 },
@@ -1072,7 +1085,7 @@ class _CableBoxGuideOptionsState extends State<CableBoxGuideOptions> {
                     builder: (context) {
                       rowIndex++;
                       final isFocused = rowIndex == focused;
-                      return _MenuRowWidget(entry: entry, focused: isFocused, height: 56 * hScale);
+                      return _MenuRowWidget(entry: entry, focused: isFocused, height: 56 * cableBoxGuideSizeFactor() * hScale);
                     },
                   ),
                 },

@@ -1631,6 +1631,21 @@ class Translations$settings$en {
 	/// en: 'Switch the Live TV tab to a cable-box style guide, with channel groups, a preview window and programme details on one screen. TV, tablet and Quest only — the phone keeps the usual guide. Turn it off to go back.'
 	String get cableBoxGuideBetaDescription => 'Switch the Live TV tab to a cable-box style guide, with channel groups, a preview window and programme details on one screen. TV, tablet and Quest only — the phone keeps the usual guide. Turn it off to go back.';
 
+	/// en: 'Cable box guide'
+	String get cableBoxGuideGroup => 'Cable box guide';
+
+	/// en: 'Guide size'
+	String get guideSize => 'Guide size';
+
+	/// en: 'Compact'
+	String get guideSizeCompact => 'Compact';
+
+	/// en: 'Standard'
+	String get guideSizeStandard => 'Standard';
+
+	/// en: 'Large'
+	String get guideSizeLarge => 'Large';
+
 	/// en: 'Remember panel size'
 	String get panelWindowMemory => 'Remember panel size';
 
@@ -11395,6 +11410,11 @@ extension on Translations {
 			'settings.show3dButtonDebugDescription' => 'Show the 3D button on every video, on any device, even when no 3D file was detected. A debug switch — it does not turn on 3D by itself.',
 			'settings.cableBoxGuideBeta' => 'Cable box guide (beta)',
 			'settings.cableBoxGuideBetaDescription' => 'Switch the Live TV tab to a cable-box style guide, with channel groups, a preview window and programme details on one screen. TV, tablet and Quest only — the phone keeps the usual guide. Turn it off to go back.',
+			'settings.cableBoxGuideGroup' => 'Cable box guide',
+			'settings.guideSize' => 'Guide size',
+			'settings.guideSizeCompact' => 'Compact',
+			'settings.guideSizeStandard' => 'Standard',
+			'settings.guideSizeLarge' => 'Large',
 			'settings.panelWindowMemory' => 'Remember panel size',
 			'settings.panelWindowMemoryDescription' => 'On a Quest headset, reopen the panel at the size you left it instead of the default size. Turn it off to always start at the default size.',
 			'settings.showNavBarLabels' => 'Show Navigation Bar Labels',
@@ -11881,13 +11901,13 @@ extension on Translations {
 			'messages.markedAsWatched' => 'Marked as watched',
 			'messages.markedAsUnwatched' => 'Marked as unwatched',
 			'messages.markedAsWatchedOffline' => 'Marked as watched (will sync when online)',
+			_ => null,
+		} ?? switch (path) {
 			'messages.markedAsUnwatchedOffline' => 'Marked as unwatched (will sync when online)',
 			'messages.autoRemovedWatchedDownload' => ({required Object title}) => 'Auto-removed: ${title}',
 			'messages.autoRemovedWatchedDownloads' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(n, one: 'Auto-removed ${n} watched download', other: 'Auto-removed ${n} watched downloads', ), 
 			'messages.removedFromContinueWatching' => 'Removed from Continue Watching',
 			'messages.errorLoading' => ({required Object error}) => 'Error: ${error}',
-			_ => null,
-		} ?? switch (path) {
 			'messages.searchPartialResults' => 'Some media servers could not be searched. Showing available results.',
 			'messages.streamInterrupted' => 'The stream was interrupted. Press play or seek to retry.',
 			'messages.liveStreamInterrupted' => 'The live stream was interrupted. Press play to retry.',
@@ -12395,13 +12415,13 @@ extension on Translations {
 			'about.changelog2327.8' => 'New: the preview pictures you see while dragging the seek bar now only download when you actually drag — opening a video no longer downloads them for viewers who never scrub',
 			'about.changelog2327.9' => 'Fixed: on low-memory devices the player now caps how far ahead it caches a stream by time as well as size',
 			'about.changelog2327.10' => 'Cleanup: removed leftover unused code from the 2.26.0 update',
+			_ => null,
+		} ?? switch (path) {
 			'about.changelog2328.0' => 'New: PlenTV is the new name — same app, new name and icon',
 			'about.changelog2328.1' => 'New: this is a fresh install as a new app — back up from the old app, install PlenTV, restore the backup. Your old backups still restore, and old links still open',
 			'about.changelog2328.2' => 'New: Quest headsets are now detected, so the controller thumbstick scrolls the right way',
 			'about.changelog2328.3' => 'New: bug reports and debug logs now go to our own GitHub issues',
 			'about.changelog2328.4' => 'New: downloads now save to your Downloads folder, so you can find them in the Files app',
-			_ => null,
-		} ?? switch (path) {
 			'about.changelog2328.5' => 'Removed: the app no longer points at the old services or funding page',
 			'about.changelog2328.6' => 'Cleanup: the unused crash-reporting code is gone',
 			'about.changelog2329.0' => 'Fixed: TV show pages now show the details your TV service already sends — poster art, genres, cast, director, year and episode length — instead of a bare title and a star score',
@@ -12909,13 +12929,13 @@ extension on Translations {
 			'explore.badge.nextAiringIn' => ({required Object duration}) => 'Next in ${duration}',
 			'explore.badge.episodesShort' => ({required Object n}) => '${n} eps',
 			'explore.badge.minutesPerEpisode' => ({required Object n}) => '${n} min/ep',
+			_ => null,
+		} ?? switch (path) {
 			'explore.badge.adult' => '18+',
 			'explore.stats.listed' => ({required Object n}) => '${n} listed',
 			'explore.stats.viewersDay' => ({required Object n}) => '${n} watched today',
 			'explore.stats.viewersWeek' => ({required Object n}) => '${n} watched this week',
 			'explore.stats.viewersMonth' => ({required Object n}) => '${n} watched this month',
-			_ => null,
-		} ?? switch (path) {
 			'explore.stats.viewersYear' => ({required Object n}) => '${n} watched this year',
 			'explore.stats.viewersAllTime' => ({required Object n}) => '${n} viewers',
 			'explore.stats.planning' => ({required Object n}) => '${n} planning to watch',
@@ -13423,13 +13443,13 @@ extension on Translations {
 			'downloads.retryAll' => 'Retry all',
 			'downloads.retryFailed' => 'Retry failed downloads',
 			'downloads.retryServerGone' => 'That server is no longer connected — re-add it to retry this download.',
+			_ => null,
+		} ?? switch (path) {
 			'downloads.resumeServerGone' => 'That server is no longer connected — re-add it to resume this download.',
 			'downloads.retrySkippedNoServer' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(n, one: '1 download couldn\'t be retried — its server is no longer connected. Re-add the server to retry it.', other: '${n} downloads couldn\'t be retried — their servers are no longer connected. Re-add the servers to retry them.', ), 
 			'downloads.deleteAll' => 'Delete all',
 			'downloads.selectVersion' => 'Select Version',
 			'downloads.allEpisodes' => 'All episodes',
-			_ => null,
-		} ?? switch (path) {
 			'downloads.unwatchedOnly' => 'Unwatched only',
 			'downloads.nextNUnwatched' => ({required Object count}) => 'Next ${count} unwatched',
 			'downloads.customAmount' => 'Custom amount...',
@@ -13937,13 +13957,13 @@ extension on Translations {
 			'deepLinks.serverUnavailable' => 'Couldn\'t reach the server for this link.',
 			'deepLinks.notFound' => 'Couldn\'t find this title in your libraries.',
 			'deepLinks.unsupportedItem' => 'This link can\'t be played.',
+			_ => null,
+		} ?? switch (path) {
 			'deepLinks.noLiveTv' => 'No Live TV server is available for this link.',
 			'deepLinks.channelNotFound' => ({required Object channel}) => 'Couldn\'t find channel "${channel}".',
 			'deepLinks.showLink' => 'Show link',
 			'deepLinks.showProfileLink' => 'Show profile link',
 			'deepLinks.dialogTitle' => 'Link',
-			_ => null,
-		} ?? switch (path) {
 			'deepLinks.showHint' => 'Opening this link plays the next episode. Add &mode=shuffle to play the show on shuffle.',
 			'deepLinks.movieHint' => 'Opening this link plays the movie.',
 			'deepLinks.episodeHint' => 'Opening this link plays this episode.',
