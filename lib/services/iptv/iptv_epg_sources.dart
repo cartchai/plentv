@@ -445,8 +445,9 @@ class IptvM3uTvgIdDiagnostic {
 /// One EPG assignment: this channel always uses this XMLTV channel
 /// id from this source. [origin] says how the mapping got here:
 /// 'manual' (Assign, or the M3U tvg-id Apply) or 'guessed-affiliate' /
-/// 'guessed-name' (auto-persisted by the per-channel fetch when the
-/// guess tier served the row — 1.4.2: pick one and stick with it).
+/// 'guessed-national' / 'guessed-name' (auto-persisted by the
+/// per-channel fetch when the guess tier served the row — 1.4.2: pick
+/// one and stick with it).
 /// Rows written before 1.4.2 carry no origin and are all manual.
 class IptvEpgMapping {
   final String xmltvId;
@@ -460,6 +461,7 @@ class IptvEpgMapping {
   /// must not read as 'manual'.
   String get matchMethod => switch (origin) {
     'guessed-affiliate' => 'name-guess-affiliate',
+    'guessed-national' => 'name-guess-national',
     'guessed-name' => 'name-guess',
     _ => 'manual',
   };
@@ -867,6 +869,11 @@ class IptvEpgMatchTiers {
   /// Reload dialog says so.
   final int affiliateGuess;
 
+  /// 1.6.45: channels filled by the national-feed guess
+  /// ('name-guess-national'). Kept apart from [affiliateGuess] for
+  /// the same reason — the dialog says which guess filled the row.
+  final int nationalGuess;
+
   final int ambiguous;
   final int foreign;
   final int noTvgId;
@@ -887,6 +894,7 @@ class IptvEpgMatchTiers {
     this.name = 0,
     this.nameLoose = 0,
     this.affiliateGuess = 0,
+    this.nationalGuess = 0,
     this.ambiguous = 0,
     this.foreign = 0,
     this.noTvgId = 0,
@@ -903,6 +911,7 @@ class IptvEpgMatchTiers {
         name = 0,
         nameLoose = 0,
         affiliateGuess = 0,
+        nationalGuess = 0,
         ambiguous = 0,
         foreign = 0,
         noTvgId = 0,
@@ -913,7 +922,7 @@ class IptvEpgMatchTiers {
         none = 0;
 
   /// Channels that got a guide, by any tier.
-  int get matched => manual + tvgId + name + nameLoose + affiliateGuess;
+  int get matched => manual + tvgId + name + nameLoose + affiliateGuess + nationalGuess;
 
   /// Channels that got no guide, for any reason.
   int get unmatched => ambiguous + foreign + noTvgId + tvgIdNotInFeed + matchedButNoProgrammes + none;

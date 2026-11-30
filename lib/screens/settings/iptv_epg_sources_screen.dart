@@ -503,6 +503,7 @@ class _IptvEpgSourcesScreenState extends State<IptvEpgSourcesScreen> {
           name: tiers.name,
           loose: tiers.nameLoose,
           affiliate: tiers.affiliateGuess,
+          national: tiers.nationalGuess,
         ),
       );
       if (tiers.unmatched > 0) {

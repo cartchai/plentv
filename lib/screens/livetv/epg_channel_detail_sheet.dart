@@ -68,6 +68,7 @@ class _EpgChannelDetailSheetState extends State<_EpgChannelDetailSheet> {
       'name-loose' => t.iptv.epgMatchMethodNameLoose,
       'name-guess' => t.iptv.epgMatchMethodNameGuess,
       'name-guess-affiliate' => t.iptv.epgMatchMethodNameGuessAffiliate,
+      'name-guess-national' => t.iptv.epgMatchMethodNameGuessNational,
       'manual' => t.iptv.epgMatchMethodManual,
       _ => '—',
     };

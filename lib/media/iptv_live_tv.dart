@@ -886,6 +886,53 @@ bool _epgIsLocalAffiliateId(String feedId) {
   return _epgLocalCallsignRegExp.hasMatch(id);
 }
 
+/// Words that say "national feed" rather than a specific place or
+/// topic (1.6.45): a candidate whose extra words are all national
+/// words says nothing more specific than which country's national
+/// feed, which region of it. The US country words are in the set so
+/// `US-ABC (US) - Eastern Feed` passes; other countries' codes are
+/// NOT in the set, so a UK national entry (`UK-ABC (UK) - Eastern
+/// Feed`) is refused here and falls through to the affiliate guess,
+/// where region decides.
+const _epgNationalWords = <String>{
+  'us',
+  'usa',
+  'america',
+  'national',
+  'east',
+  'eastern',
+  'west',
+  'western',
+  'central',
+  'pacific',
+  'mountain',
+  'feed',
+};
+
+/// The national words that actually say "this is a national feed"
+/// (1.6.45): a country word, the word 'national', or the word
+/// 'feed'. A bare region word ('west' in 'CBS West') describes a
+/// regional variant, not the national feed — without this, the
+/// 1.3.29 spinoff-only feed's 'CBS West' would guess for bare CBS
+/// and that regression would fail. An entry with no extra words at
+/// all ('ABC.us') needs no marker: it IS the bare name.
+const _epgNationalMarkerWords = <String>{'us', 'usa', 'america', 'national', 'feed'};
+
+/// True when a feed id is a national-feed id (1.6.45): not a local
+/// affiliate, and every word it adds over the channel name is a
+/// national word — and it either adds nothing ('ABC.us') or says it
+/// is national (a country word, 'national', or 'feed'). `US-ABC (US)
+/// - Eastern Feed` passes; `US-NBC HD Los Angeles` (city words) and
+/// `Fox News Channel` (topic word) fail; `CBS West` fails — a bare
+/// region word alone is a regional variant, not the national feed.
+/// [extraWords] is the candidate's words minus the channel's words.
+bool _epgIsNationalFeedId(String feedId, Set<String> extraWords) {
+  if (_epgIsLocalAffiliateId(feedId)) return false;
+  if (!extraWords.every(_epgNationalWords.contains)) return false;
+  if (extraWords.isEmpty) return true;
+  return extraWords.any(_epgNationalMarkerWords.contains);
+}
+
 /// A parenthesized US TV callsign: K or W followed by 2-4 letters,
 /// optionally with a `-suffix` (the subchannel, e.g. `-DT9`).
 final _epgLocalCallsignRegExp = RegExp(r'\([kw][a-z]{2,4}(-[a-z0-9]+)?\)');
@@ -2841,6 +2888,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
     String channelKey,
     Map<String, IptvEpgMapping> mappings, {
     bool includeAffiliateGuess = true,
+    ({DateTime from, DateTime to})? coverageWindow,
   }) {
     final ids = <String>{};
     final mapping = mappings[channelKey];
@@ -2873,9 +2921,29 @@ class IptvLiveTvSupport implements LiveTvSupport {
         // reports it out-of-window. One id, not the whole word pool,
         // so the window cap is untouched. Neighbours skip it (their
         // own fetches ensure theirs) — see [_windowFeedIdsFor].
+        // 1.6.45: the national guess (tier 5.5-national) rides the
+        // same one-id rule — the window must hold its rows too.
+        // Both guesses rank by coverage when [coverageWindow] is
+        // given (the fetch window), so the window holds the pick the
+        // match will actually make; without it they rank the old
+        // way (the coverage sampler has no fetch window).
         if (includeAffiliateGuess) {
-          final guess = _affiliateGuessFor(guide, channelName, epgChannelId, tvgId);
+          final guess = _affiliateGuessFor(
+            guide,
+            channelName,
+            epgChannelId,
+            tvgId,
+            coverageWindow: coverageWindow,
+          );
           if (guess != null) ids.add(guess);
+          final national = _nationalGuessFor(
+            guide,
+            channelName,
+            epgChannelId,
+            tvgId,
+            coverageWindow: coverageWindow,
+          );
+          if (national != null) ids.add(national);
         }
       }
     }
@@ -2891,9 +2959,10 @@ class IptvLiveTvSupport implements LiveTvSupport {
   Future<Set<String>> _windowFeedIdsFor(
     String channelKey,
     _CachedXmltvGuide? guide,
-    Map<String, IptvEpgMapping> mappings,
-  ) async {
-    final ids = _windowCandidateIds(guide, channelKey, mappings);
+    Map<String, IptvEpgMapping> mappings, {
+    ({DateTime from, DateTime to})? coverageWindow,
+  }) async {
+    final ids = _windowCandidateIds(guide, channelKey, mappings, coverageWindow: coverageWindow);
     try {
       // 1.2.18 C-1: the cached guide list + key→index map answer O(1)
       // instead of rebuilding the 26k-row list and scanning it per fetch.
@@ -2945,14 +3014,15 @@ class IptvLiveTvSupport implements LiveTvSupport {
     String channelKey,
     Map<String, IptvEpgMapping> mappings, {
     bool includeNeighbors = false,
+    ({DateTime from, DateTime to})? coverageWindow,
   }) async {
-    final ownIds = _windowCandidateIds(guide, channelKey, mappings);
+    final ownIds = _windowCandidateIds(guide, channelKey, mappings, coverageWindow: coverageWindow);
     final missing = ownIds.where(
       (id) => guide.hasRetainedPrograms(id) && guide.rowsFor(id).isEmpty,
     ).toSet();
     if (missing.isEmpty) return guide;
     final ids = includeNeighbors
-        ? await _windowFeedIdsFor(channelKey, guide, mappings)
+        ? await _windowFeedIdsFor(channelKey, guide, mappings, coverageWindow: coverageWindow)
         : ownIds;
     return _slideGuideWindow(cacheKey, fetchFeed, ids, guide.fetchedAt);
   }
@@ -3084,8 +3154,9 @@ class IptvLiveTvSupport implements LiveTvSupport {
   Future<({bool slid, int channelCount, String? reason})> _slideReloadWindow(
     _LoadedEpgFeeds outcome,
     List<LiveTvChannel>? channels,
-    Map<String, IptvEpgMapping> mappings,
-  ) async {
+    Map<String, IptvEpgMapping> mappings, {
+    ({DateTime from, DateTime to})? coverageWindow,
+  }) async {
     // T0: no feed is ever loaded, so there is nothing to slide — skip
     // silently; the existing no-feed dialog lines already cover it.
     final maxIds = _CachedXmltvGuide.maxWindowFeedIds;
@@ -3106,7 +3177,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
     final firstGuide = outcome.loaded.first.guide;
     final ids = <String>{};
     for (final key in keys) {
-      ids.addAll(_windowCandidateIds(firstGuide, key, mappings));
+      ids.addAll(_windowCandidateIds(firstGuide, key, mappings, coverageWindow: coverageWindow));
       if (ids.length >= maxIds) break;
     }
     final retainIds = ids.length > maxIds ? ids.take(maxIds).toSet() : ids;
@@ -3362,7 +3433,15 @@ class IptvLiveTvSupport implements LiveTvSupport {
         final windowIds = await _windowFeedIdsFor(channelKey, null, mappings);
         final (loaded, loadedFresh) = await _loadSourceGuide(attempt.cacheKey, attempt.fetchFeed, ttl, force: force, retainIds: windowIds, attempt: attempt);
         var loadedGuide = loaded;
-        loadedGuide = await _ensureGuideWindow(attempt.cacheKey, attempt.fetchFeed, loadedGuide, channelKey, mappings, includeNeighbors: true);
+        loadedGuide = await _ensureGuideWindow(
+          attempt.cacheKey,
+          attempt.fetchFeed,
+          loadedGuide,
+          channelKey,
+          mappings,
+          includeNeighbors: true,
+          coverageWindow: (from: from, to: to),
+        );
         guide = loadedGuide;
         anyLoaded = true;
         if (loadedFresh) {
@@ -3422,7 +3501,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
       await _persistGuessedEpgPick(channelKey, match, guide);
       return (
         programs: match.programs,
-        source: match.matchMethod == 'name' || match.matchMethod == 'name-loose' || match.matchMethod == 'name-guess' || match.matchMethod == 'name-guess-affiliate'
+        source: match.matchMethod == 'name' || match.matchMethod == 'name-loose' || match.matchMethod == 'name-guess' || match.matchMethod == 'name-guess-affiliate' || match.matchMethod == 'name-guess-national'
             ? IptvEpgSource.feedByName
             : IptvEpgSource.feedById,
         feedDeferred: false,
@@ -3502,9 +3581,16 @@ class IptvLiveTvSupport implements LiveTvSupport {
     final matchedId = match.matchedXmltvId;
     final sourceId = match.sourceId;
     if (matchedId == null || sourceId == null) return;
-    if (method != 'name-guess-affiliate' && method != 'name-guess') return;
+    if (method != 'name-guess-affiliate' && method != 'name-guess' && method != 'name-guess-national') return;
     if (match.programs.isEmpty) return;
-    final origin = method == 'name-guess-affiliate' ? 'guessed-affiliate' : 'guessed-name';
+    // 1.6.45: a national guess persists as 'guessed-national' — the
+    // same 1.4.2 stickiness rules apply (manual never overwritten;
+    // replaced only when gone from the feed entirely).
+    final origin = switch (method) {
+      'name-guess-affiliate' => 'guessed-affiliate',
+      'name-guess-national' => 'guessed-national',
+      _ => 'guessed-name',
+    };
     try {
       // Fresh read: an Assign made while this fetch was in flight
       // must not be overwritten by a stale guard.
@@ -3533,7 +3619,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
   }
 
   /// The single best affiliate guess for [channelName] (1.3.29 P1-5,
-  /// tier 5.5), or null when no serving feed channel overlaps the
+  /// tier 5.6), or null when no serving feed channel overlaps the
   /// name words. Ranking, best first: (1) region — a non-foreign
   /// candidate ranks above a foreign twin. Non-foreign means the feed
   /// channel's countries are empty or contain the channel's country;
@@ -3544,20 +3630,25 @@ class IptvLiveTvSupport implements LiveTvSupport {
   /// country is known. Region is binary on purpose: among
   /// non-foreign candidates overlap decides, so a callsign channel's
   /// own affiliate (4 shared words) beats the national feed (1
-  /// shared word). (2) word overlap — shared words between the
-  /// channel name and the candidate's id + display names. (3)
-  /// affiliate shape — a candidate whose extra words are all
-  /// number-like (a bare number, or the channel word plus a number:
-  /// 'FOX 4', 'fox4', 'PBS 12'), or whose id is a US local affiliate
-  /// (`loc.` prefix or a parenthesized US callsign: 1.3.30 — the real
-  /// feed's affiliates are callsign+city shaped, `loc.CBS (KTVT)
-  /// Fort Worth, TX`), ranks above one with topic words ('Fox News
-  /// Channel', 'NBC East Stream'). A bare network word ('FOX') must
-  /// only ever guess an affiliate, never a same-word spinoff — 'fox'
-  /// alone also matches Fox News, Fox Sports, Fox Soccer, and the
-  /// shape rule is what keeps those out. (4) fewest
+  /// shared word). (2) coverage — most 30-minute slots of the fetch
+  /// window covered (1.6.45): a local with a full primetime lineup
+  /// beats one with a stray late programme. Region still dominates,
+  /// so a foreign twin never wins on coverage alone. Without a fetch
+  /// window ([coverageWindow] null — the coverage sampler) this step
+  /// is skipped and the old order applies. (3) word overlap — shared
+  /// words between the channel name and the candidate's id + display
+  /// names. (4) affiliate shape — a candidate whose extra words are
+  /// all number-like (a bare number, or the channel word plus a
+  /// number: 'FOX 4', 'fox4', 'PBS 12'), or whose id is a US local
+  /// affiliate (`loc.` prefix or a parenthesized US callsign: 1.3.30
+  /// — the real feed's affiliates are callsign+city shaped, `loc.CBS
+  /// (KTVT) Fort Worth, TX`), ranks above one with topic words
+  /// ('Fox News Channel', 'NBC East Stream'). A bare network word
+  /// ('FOX') must only ever guess an affiliate, never a same-word
+  /// spinoff — 'fox' alone also matches Fox News, Fox Sports, Fox
+  /// Soccer, and the shape rule is what keeps those out. (5) fewest
   /// extra words — the candidate's words the channel does not share.
-  /// (5) plain over timeshift. (6) feed id ascending, so the pick is
+  /// (6) plain over timeshift. (7) feed id ascending, so the pick is
   /// deterministic for a given feed.
   ///
   /// Gate: a candidate guesses only when it is affiliate-shaped OR
@@ -3587,6 +3678,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
     String? epgChannelId,
     String? tvgId, {
     Set<String> exclude = const {},
+    ({DateTime from, DateTime to})? coverageWindow,
   }) {
     final channelWords = epgChannelNameWords(channelName).toSet();
     if (channelWords.isEmpty) return null;
@@ -3604,7 +3696,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
     }
     candidates.removeAll(exclude);
     if (candidates.isEmpty) return null;
-    final scored = <({String id, int region, int overlap, bool shaped, int extra})>[];
+    final scored = <({String id, int region, int coverage, int overlap, bool shaped, int extra})>[];
     for (final id in candidates) {
       final feedWords = guide.feedWordsById[id] ?? const <String>{};
       final shared = feedWords.intersection(channelWords);
@@ -3625,9 +3717,17 @@ class IptvLiveTvSupport implements LiveTvSupport {
       // The gate: a single shared word guesses only the affiliate
       // shape; two shared words are a real resemblance.
       if (!shaped && shared.length < 2) continue;
+      // 1.6.45: coverage — most 30-minute slots of the fetch window
+      // covered — from the slot bitmap, which the window holds for
+      // every parsed programme, so it never scores 0 for a
+      // not-yet-windowed candidate the way a row-based score would.
+      // Region still dominates (the sort below ranks region first),
+      // so a foreign twin never wins on coverage alone.
+      final coverage = coverageWindow == null ? 0 : guide.coveredSlotCount(id, coverageWindow.from, coverageWindow.to);
       scored.add((
         id: id,
         region: isForeign ? 0 : 1,
+        coverage: coverage,
         overlap: shared.length,
         shaped: shaped,
         extra: extraWords.length,
@@ -3641,6 +3741,12 @@ class IptvLiveTvSupport implements LiveTvSupport {
       ..sort((a, b) {
         final region = b.region.compareTo(a.region);
         if (region != 0) return region;
+        // 1.6.45: coverage, when the fetch window is given — a local
+        // with a full primetime lineup beats one with a stray late
+        // programme. When the window is null (the coverage sampler)
+        // every coverage is 0 and this step is a no-op.
+        final coverage = b.coverage.compareTo(a.coverage);
+        if (coverage != 0) return coverage;
         final overlap = b.overlap.compareTo(a.overlap);
         if (overlap != 0) return overlap;
         if (a.shaped != b.shaped) return a.shaped ? -1 : 1;
@@ -3650,13 +3756,137 @@ class IptvLiveTvSupport implements LiveTvSupport {
       });
     if (ranked.isEmpty) return null;
     // Timeshift is the last discriminator and the expensive one: only
-    // the candidates tied with the head on region, overlap, shape
+    // the candidates tied with the head on region, coverage, overlap,
+    // shape and extra pay for it. The tied list stays in id order
+    // (the sort above), so the first plain one — or the first one
+    // when none is plain — is the deterministic pick.
+    final head = ranked.first;
+    final tied = ranked
+        .takeWhile((s) => s.region == head.region && s.coverage == head.coverage && s.overlap == head.overlap && s.shaped == head.shaped && s.extra == head.extra)
+        .toList(growable: false);
+    if (tied.length == 1) return head.id;
+    final plain = tied.where((s) => !_epgHasTimeshift(s.id, guide.displayNames[s.id] ?? const <String>[])).toList(growable: false);
+    return (plain.isEmpty ? tied : plain).first.id;
+  }
+
+  /// The single best national-feed guess for [channelName] (1.6.45,
+  /// tier 5.5-national), or null when no national feed channel can
+  /// serve the row. Runs BEFORE the affiliate guess (tier 5.6): a
+  /// bare network row ('ABC', 'FOX') should get the national feed's
+  /// primetime lineup, not one town's affiliate.
+  ///
+  /// Gate: every channel word is shared by the candidate or is
+  /// itself a national word — a callsign row ('KTVI FOX 2 St.
+  /// Louis') has words the national entry cannot share ('ktvi',
+  /// '2', 'st', 'louis'), so it falls through to its own affiliate
+  /// in tier 5.6. And the candidate must be national-shaped
+  /// ([_epgIsNationalFeedId]): not a local affiliate, and every word
+  /// it adds over the channel is a national word — and it either
+  /// adds nothing ('ABC.us') or says it is national (a country word,
+  /// 'national', or 'feed'). 'US-ABC (US) - Eastern Feed' passes;
+  /// 'US-NBC HD Los Angeles' (city words) and 'Fox News Channel'
+  /// (topic words) fail; 'CBS West' fails — a bare region word alone
+  /// is a regional variant, not the national feed.
+  ///
+  /// Ranking, best first: (1) region — a non-foreign candidate ranks
+  /// above a foreign twin, and a candidate carrying a US word ('us',
+  /// 'usa', 'america') never serves a channel whose home country is
+  /// not 'us' (the countries machinery cannot see that 'US-ABC (US)
+  /// - Eastern Feed' is American — no '.xx' suffix, no leading tag
+  /// — so the explicit check stands in for it). (2) coverage —
+  /// most 30-minute slots of the fetch window covered (1.6.45): the
+  /// national feed with a full primetime lineup beats one with a
+  /// stray late programme. (3) word overlap. (4) fewest extra words.
+  /// (5) plain over timeshift. (6) feed id ascending, so the pick is
+  /// deterministic for a given feed.
+  ///
+  /// Cost: same candidate generation as the affiliate guess
+  /// (one-letter words skipped). Timeshift is computed only for the
+  /// candidates tied with the head. [exclude] is the set of ids the
+  /// caller already ruled out (identified-but-empty, foreign twins).
+  String? _nationalGuessFor(
+    _CachedXmltvGuide guide,
+    String channelName,
+    String? epgChannelId,
+    String? tvgId, {
+    Set<String> exclude = const {},
+    ({DateTime from, DateTime to})? coverageWindow,
+  }) {
+    final channelWords = epgChannelNameWords(channelName).toSet();
+    if (channelWords.isEmpty) return null;
+    final channelCountry =
+        epgChannelCountry(channelName) ??
+        epgFeedIdCountry(epgChannelId ?? '') ??
+        epgFeedIdCountry(tvgId ?? '');
+    // The region a candidate must belong to: the channel's own
+    // country when known, else the default 'us'.
+    final homeCountry = channelCountry ?? 'us';
+    final candidates = <String>{};
+    for (final word in channelWords) {
+      if (word.length < 2) continue;
+      candidates.addAll(guide.wordCandidatesFor(word));
+    }
+    candidates.removeAll(exclude);
+    if (candidates.isEmpty) return null;
+    final scored = <({String id, int region, int coverage, int overlap, int extra})>[];
+    for (final id in candidates) {
+      final feedWords = guide.feedWordsById[id] ?? const <String>{};
+      final shared = feedWords.intersection(channelWords);
+      if (shared.isEmpty) continue;
+      if (shared.where((w) => w.length >= 2).isEmpty) continue;
+      // The bare-channel gate: every channel word is shared by the
+      // candidate or is itself a national word.
+      if (!channelWords.every((w) => shared.contains(w) || _epgNationalWords.contains(w))) continue;
+      final extraWords = feedWords.difference(channelWords);
+      // National shape: not a local affiliate, and every extra word
+      // is a national word — with a marker (or no extras at all).
+      if (!_epgIsNationalFeedId(id, extraWords)) continue;
+      final countries = guide.feedCountriesById[id] ?? const <String>{};
+      final isForeign = countries.isNotEmpty && !countries.contains(homeCountry);
+      if (isForeign && channelCountry != null) continue;
+      // A candidate carrying a US word never serves a channel whose
+      // home country is not 'us' — the countries machinery cannot
+      // see that 'US-ABC (US) - Eastern Feed' is American.
+      if (extraWords.any((w) => w == 'us' || w == 'usa' || w == 'america') && homeCountry != 'us') continue;
+      // 1.6.45: coverage — most 30-minute slots of the fetch window
+      // covered — from the slot bitmap, which the window holds for
+      // every parsed programme, so it never scores 0 for a
+      // not-yet-windowed candidate the way a row-based score would.
+      final coverage = coverageWindow == null ? 0 : guide.coveredSlotCount(id, coverageWindow.from, coverageWindow.to);
+      scored.add((
+        id: id,
+        region: isForeign ? 0 : 1,
+        coverage: coverage,
+        overlap: shared.length,
+        extra: extraWords.length,
+      ));
+    }
+    // A foreign twin never wins while a non-foreign candidate
+    // exists: drop rank-0 candidates when any rank-1 candidate is
+    // present.
+    final hasHome = scored.any((s) => s.region > 0);
+    final ranked = (hasHome ? scored.where((s) => s.region > 0) : scored).toList(growable: false)
+      ..sort((a, b) {
+        final region = b.region.compareTo(a.region);
+        if (region != 0) return region;
+        // 1.6.45: coverage, when the fetch window is given.
+        final coverage = b.coverage.compareTo(a.coverage);
+        if (coverage != 0) return coverage;
+        final overlap = b.overlap.compareTo(a.overlap);
+        if (overlap != 0) return overlap;
+        final extra = a.extra.compareTo(b.extra);
+        if (extra != 0) return extra;
+        return a.id.compareTo(b.id);
+      });
+    if (ranked.isEmpty) return null;
+    // Timeshift is the last discriminator and the expensive one: only
+    // the candidates tied with the head on region, coverage, overlap
     // and extra pay for it. The tied list stays in id order (the
     // sort above), so the first plain one — or the first one when
     // none is plain — is the deterministic pick.
     final head = ranked.first;
     final tied = ranked
-        .takeWhile((s) => s.region == head.region && s.overlap == head.overlap && s.shaped == head.shaped && s.extra == head.extra)
+        .takeWhile((s) => s.region == head.region && s.coverage == head.coverage && s.overlap == head.overlap && s.extra == head.extra)
         .toList(growable: false);
     if (tied.length == 1) return head.id;
     final plain = tied.where((s) => !_epgHasTimeshift(s.id, guide.displayNames[s.id] ?? const <String>[])).toList(growable: false);
@@ -3966,7 +4196,35 @@ class IptvLiveTvSupport implements LiveTvSupport {
           identifiedButEmpty.addAll(looseCandidates);
         }
       }
-      // 5.5. Word-overlap affiliate guess (1.3.29 P1-5, owner-approved):
+      // 5.5-national. National-feed guess (1.6.45, owner-approved):
+      // for a bare network row with no guide id, guess the national
+      // feed's entry ('US-ABC (US) - Eastern Feed') before the
+      // affiliate guess below — the row should get the national
+      // feed's primetime lineup, not one town's affiliate. Recorded
+      // as 'name-guess-national' — never as a certain match. The pick
+      // lives in [_nationalGuessFor], shared with
+      // [_windowCandidateIds] so the window holds the pick's rows
+      // before the match runs.
+      //
+      // Placement is deliberate: AFTER the loose tier, like the
+      // affiliate guess — a guess must never pre-empt a deterministic
+      // match — and BEFORE the affiliate guess, so the national feed
+      // wins over any local when it can serve tonight.
+      final nationalId = _nationalGuessFor(
+        guide,
+        channelName,
+        epgChannelId,
+        tvgId,
+        exclude: {...identifiedButEmpty, ...foreignNameCandidates},
+        coverageWindow: (from: from, to: to),
+      );
+      if (nationalId != null) {
+        if (hasInWindow(nationalId)) {
+          return matched(programsFor(nationalId), nationalId, 'name-guess-national');
+        }
+        identifiedButEmpty.add(nationalId);
+      }
+      // 5.6. Word-overlap affiliate guess (1.3.29 P1-5, owner-approved):
       // for a channel with no guide id whose name words overlap a
       // serving feed channel's words, guess the single best one and
       // record it as 'name-guess-affiliate' — never as a certain
@@ -3990,6 +4248,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
         epgChannelId,
         tvgId,
         exclude: {...identifiedButEmpty, ...foreignNameCandidates},
+        coverageWindow: (from: from, to: to),
       );
       if (guessId != null) {
         if (hasInWindow(guessId)) {
@@ -6555,7 +6814,14 @@ class IptvLiveTvSupport implements LiveTvSupport {
       // 1.2.12: the probe reads programmes, so the window must hold
       // this channel's candidates — slide it (a file re-parse, no
       // network) when it does not.
-      final guide = await _ensureGuideWindow(attempt.cacheKey, attempt.fetchFeed, cachedGuide, channelKey, mappings);
+      final guide = await _ensureGuideWindow(
+        attempt.cacheKey,
+        attempt.fetchFeed,
+        cachedGuide,
+        channelKey,
+        mappings,
+        coverageWindow: (from: from, to: to),
+      );
       loaded.add((attempt: attempt, guide: guide));
     }
     final resolution = _resolveChannelAcrossFeeds(channelKey, loaded, mappings, settings, from, to, loadRows: true);
@@ -7477,6 +7743,11 @@ Future<Map<int, String>> _fetchAndParseM3uPlaylist(
     // 1.3.29 P1-5: the affiliate-guess bucket — kept apart from the
     // certain 'name' bucket so the dialog shows the guess honestly.
     var affiliateGuessMatches = 0;
+    // 1.6.45: the national-guess bucket — kept apart from the
+    // affiliate bucket for the same reason. Before it existed, a
+    // 'name-guess-national' match fell into the switch's default
+    // and was counted as a tvg-id match.
+    var nationalGuessMatches = 0;
     var ambiguousCount = 0;
     var foreignCount = 0;
     var noTvgIdCount = 0;
@@ -7512,6 +7783,8 @@ Future<Map<int, String>> _fetchAndParseM3uPlaylist(
             looseNameMatches++;
           case 'name-guess-affiliate':
             affiliateGuessMatches++;
+          case 'name-guess-national':
+            nationalGuessMatches++;
           default:
             tvgIdMatches++;
         }
@@ -7657,7 +7930,12 @@ Future<Map<int, String>> _fetchAndParseM3uPlaylist(
     // 1.2.20 (b): slide the window for the visible rows (or the first
     // screen) so the guide opens with programmes on it. Best-effort
     // and reported honestly — it never changes the match counts.
-    final windowSlide = await _slideReloadWindow(outcome, channels, mappings);
+    final windowSlide = await _slideReloadWindow(
+      outcome,
+      channels,
+      mappings,
+      coverageWindow: (from: from, to: to),
+    );
     // 1.4.4 F6: snapshot the flag HERE, at result-assembly time — not
     // right after the feed load. The match counts, samples and window
     // slide above take real time, and a refresh that fails (or lands)
@@ -7669,7 +7947,7 @@ Future<Map<int, String>> _fetchAndParseM3uPlaylist(
     final feedRefreshBackground = outcome.loaded.any((e) => _xmltvGuideFutures.containsKey(e.attempt.cacheKey));
     appLogger.i(
       'IPTV EPG reload: ${channels.length} channels, $withGuide with guide '
-      '(manual $manualMatches, tvg-id $tvgIdMatches, name $nameMatches, loose-name $looseNameMatches, affiliate-guess $affiliateGuessMatches; '
+      '(manual $manualMatches, tvg-id $tvgIdMatches, name $nameMatches, loose-name $looseNameMatches, affiliate-guess $affiliateGuessMatches, national-guess $nationalGuessMatches; '
       'no match: ambiguous $ambiguousCount, foreign $foreignCount, no-tvg-id $noTvgIdCount, '
       'tvg-id-not-in-feed $tvgIdNotInFeedCount, matched-but-no-programmes $matchedButNoProgrammesCount, '
       'no-feed $noFeedCount); $epgChannelIdCount carry epg_channel_id; '
@@ -7713,6 +7991,7 @@ Future<Map<int, String>> _fetchAndParseM3uPlaylist(
         name: nameMatches,
         nameLoose: looseNameMatches,
         affiliateGuess: affiliateGuessMatches,
+        nationalGuess: nationalGuessMatches,
         ambiguous: ambiguousCount,
         foreign: foreignCount,
         noTvgId: noTvgIdCount,
@@ -7771,6 +8050,7 @@ Future<Map<int, String>> _fetchAndParseM3uPlaylist(
       outcome,
       _client.fullLiveChannelsFromLastRefresh,
       mappings,
+      coverageWindow: (from: from, to: to),
     );
     // 1.4.4 F6: snapshot the flag HERE, at result-assembly time —
     // same reasoning as reloadTvDetails above: a refresh that fails
@@ -8724,6 +9004,31 @@ class _CachedXmltvGuide {
       if (slots[i] != 0) return true;
     }
     return false;
+  }
+
+  /// How many 30-minute slots in [from, to) [feedId] covers — the
+  /// coverage score the guess tiers rank by (1.6.45). Same bitmap and
+  /// same slot range as [hasProgramsInWindow], so a coverage of 0
+  /// means exactly "no programme in the window", and the row path and
+  /// the bulk path — which read the same bitmap — can never disagree
+  /// about the ranking (the invariant at [_matchInGuide]). The rows
+  /// are deliberately NOT the source here: a candidate the window
+  /// does not hold yet has no rows, so a row-based score would rank
+  /// every not-yet-windowed candidate at 0 and the window would hold
+  /// the wrong id.
+  int coveredSlotCount(String feedId, DateTime from, DateTime to) {
+    final slots = programSlotsByChannel[feedId];
+    if (slots == null) return 0;
+    final fromSlot = _slotIndexFor(from);
+    final toSlot = _slotIndexFor(to);
+    final lo = fromSlot.clamp(0, slots.length - 1);
+    final hi = toSlot.clamp(0, slots.length - 1);
+    if (lo > hi) return 0;
+    var count = 0;
+    for (var i = lo; i <= hi; i++) {
+      if (slots[i] != 0) count++;
+    }
+    return count;
   }
 
   /// The nearest programme start (30-minute granularity) at or after

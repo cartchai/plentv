@@ -4310,7 +4310,7 @@ class Translations$about$en {
 		'New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you',
 	];
 	List<String> get changelog2364 => [
-		'New: if the app dies while starting on a Fire TV Stick, the next debug log can now say which step it died on — the app marks each step after it loads your saved details, gives each step a time limit instead of hanging, and writes down crashes in its own Android code that used to leave no record at all. This update does not fix the Fire Stick launch crash itself; it makes the next crash explain itself. The Fire TV app tile also shows a bigger, brighter TV mark that fills the tile. Nothing else changes, and the beta is still off unless you turn it on.',
+		'New: if the app dies while starting on a Fire TV Stick, the next debug log can now say which step it died on — the app marks each step after it loads your saved details, gives each step a time limit instead of hanging, and writes down crashes in its own Android code that used to leave no record at all. This update does not fix the Fire Stick launch crash itself; it makes the next crash explain itself. The Fire TV app tile also shows a bigger, brighter TV mark that fills the tile. Also new: bare network rows in the guide (ABC, FOX, NBC, CBS and the rest) now fill themselves in from the national feed automatically — the app picks the feed entry with a full evening of programmes instead of one town\'s local station, and keeps the pick until you change it. Nothing else changes, and the beta is still off unless you turn it on.',
 	];
 	List<String> get changelog2363 => [
 		'Fixed: the live TV guides stop re-loading the programme listings every time you come back to them — leaving Live TV and coming back, or going fullscreen and back, no longer makes the listings fill in row by row again. The guides also stop fetching listings for channels you can\'t see while you\'re on another tab, and a row that already shows programmes no longer flashes empty when its listings refresh. Nothing else changes, and the beta is still off unless you turn it on.',
@@ -8154,8 +8154,8 @@ class Translations$iptv$en {
 	/// en: 'Download finished — the new programmes will appear when the guide reloads'
 	String get epgUpdateNowDownloadFinished => 'Download finished — the new programmes will appear when the guide reloads';
 
-	/// en: 'Match breakdown — manual: ${manual}, tvg-id: ${tvgId}, name: ${name}, loose name: ${loose}, affiliate guess: ${affiliate}'
-	String epgReloadMatchBreakdown({required Object manual, required Object tvgId, required Object name, required Object loose, required Object affiliate}) => 'Match breakdown — manual: ${manual}, tvg-id: ${tvgId}, name: ${name}, loose name: ${loose}, affiliate guess: ${affiliate}';
+	/// en: 'Match breakdown — manual: ${manual}, tvg-id: ${tvgId}, name: ${name}, loose name: ${loose}, affiliate guess: ${affiliate}, national guess: ${national}'
+	String epgReloadMatchBreakdown({required Object manual, required Object tvgId, required Object name, required Object loose, required Object affiliate, required Object national}) => 'Match breakdown — manual: ${manual}, tvg-id: ${tvgId}, name: ${name}, loose name: ${loose}, affiliate guess: ${affiliate}, national guess: ${national}';
 
 	/// en: 'No match — ambiguous: ${ambiguous}, foreign: ${foreign}, no tvg-id: ${noTvgId}, tvg-id not in feed: ${tvgIdNotInFeed}, matched but no programmes: ${matchedButNoProgrammes}'
 	String epgReloadUnmatchedBreakdown({required Object ambiguous, required Object foreign, required Object noTvgId, required Object tvgIdNotInFeed, required Object matchedButNoProgrammes}) => 'No match — ambiguous: ${ambiguous}, foreign: ${foreign}, no tvg-id: ${noTvgId}, tvg-id not in feed: ${tvgIdNotInFeed}, matched but no programmes: ${matchedButNoProgrammes}';
@@ -8468,6 +8468,9 @@ class Translations$iptv$en {
 
 	/// en: 'Name guess (affiliate)'
 	String get epgMatchMethodNameGuessAffiliate => 'Name guess (affiliate)';
+
+	/// en: 'Name guess (national feed)'
+	String get epgMatchMethodNameGuessNational => 'Name guess (national feed)';
 
 	/// en: 'Update time'
 	String get epgUpdateTime => 'Update time';
@@ -12407,7 +12410,7 @@ extension on Translations {
 			'about.changelog2329.3' => 'New: movie pages now show Rotten Tomatoes, IMDb, TMDB, Metacritic and Letterboxd scores, like Plex does',
 			'about.changelog2329.4' => 'Fixed: the Discover banner and Continue Watching cards now show the show\'s art instead of a black panel',
 			'about.changelog2343.0' => 'New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you',
-			'about.changelog2364.0' => 'New: if the app dies while starting on a Fire TV Stick, the next debug log can now say which step it died on — the app marks each step after it loads your saved details, gives each step a time limit instead of hanging, and writes down crashes in its own Android code that used to leave no record at all. This update does not fix the Fire Stick launch crash itself; it makes the next crash explain itself. The Fire TV app tile also shows a bigger, brighter TV mark that fills the tile. Nothing else changes, and the beta is still off unless you turn it on.',
+			'about.changelog2364.0' => 'New: if the app dies while starting on a Fire TV Stick, the next debug log can now say which step it died on — the app marks each step after it loads your saved details, gives each step a time limit instead of hanging, and writes down crashes in its own Android code that used to leave no record at all. This update does not fix the Fire Stick launch crash itself; it makes the next crash explain itself. The Fire TV app tile also shows a bigger, brighter TV mark that fills the tile. Also new: bare network rows in the guide (ABC, FOX, NBC, CBS and the rest) now fill themselves in from the national feed automatically — the app picks the feed entry with a full evening of programmes instead of one town\'s local station, and keeps the pick until you change it. Nothing else changes, and the beta is still off unless you turn it on.',
 			'about.changelog2363.0' => 'Fixed: the live TV guides stop re-loading the programme listings every time you come back to them — leaving Live TV and coming back, or going fullscreen and back, no longer makes the listings fill in row by row again. The guides also stop fetching listings for channels you can\'t see while you\'re on another tab, and a row that already shows programmes no longer flashes empty when its listings refresh. Nothing else changes, and the beta is still off unless you turn it on.',
 			'about.changelog2362.0' => 'Fixed: the Search channels button in the beta guide opens a search box that now takes the remote when it opens, so you can actually type and search — before, it sat on top doing nothing while the remote still moved the guide underneath. Leaving Live TV now closes any open pop-up instead of leaving it sitting over the guide when you come back. Nothing else changes, and the beta is still off unless you turn it on.',
 			'about.changelog2361.0' => 'New: the beta cable-box guide is more polished — the preview window shows the picture now instead of sitting black with sound only, and going fullscreen from the guide cuts straight to the picture without the black loading screen, coming back to a playing preview. The programme text is bigger, closer to a regular TV guide. The long-press menu no longer jumps to Settings by mistake, and going back or left from the channel groups takes you to the main side menu like it should — the groups list also scrolls to follow you now, and there is a Search channels button at the top of the groups panel. Nothing else changes, and the beta is still off unless you turn it on.',
@@ -14106,7 +14109,7 @@ extension on Translations {
 			'iptv.epgUpdateNowDownloading' => 'Downloading the latest programmes…',
 			'iptv.epgUpdateNowDownloadingBytes' => ({required Object detail}) => 'Downloading the latest programmes… ${detail}',
 			'iptv.epgUpdateNowDownloadFinished' => 'Download finished — the new programmes will appear when the guide reloads',
-			'iptv.epgReloadMatchBreakdown' => ({required Object manual, required Object tvgId, required Object name, required Object loose, required Object affiliate}) => 'Match breakdown — manual: ${manual}, tvg-id: ${tvgId}, name: ${name}, loose name: ${loose}, affiliate guess: ${affiliate}',
+			'iptv.epgReloadMatchBreakdown' => ({required Object manual, required Object tvgId, required Object name, required Object loose, required Object affiliate, required Object national}) => 'Match breakdown — manual: ${manual}, tvg-id: ${tvgId}, name: ${name}, loose name: ${loose}, affiliate guess: ${affiliate}, national guess: ${national}',
 			'iptv.epgReloadUnmatchedBreakdown' => ({required Object ambiguous, required Object foreign, required Object noTvgId, required Object tvgIdNotInFeed, required Object matchedButNoProgrammes}) => 'No match — ambiguous: ${ambiguous}, foreign: ${foreign}, no tvg-id: ${noTvgId}, tvg-id not in feed: ${tvgIdNotInFeed}, matched but no programmes: ${matchedButNoProgrammes}',
 			'iptv.epgReloadFeedSample' => ({required Object samples}) => 'Feed sample: ${samples}',
 			'iptv.epgReloadUnmatchedSample' => ({required Object samples}) => 'Unmatched sample: ${samples}',
@@ -14210,6 +14213,7 @@ extension on Translations {
 			'iptv.epgMatchMethodNameLoose' => 'Loose name match',
 			'iptv.epgMatchMethodNameGuess' => 'Name (best guess)',
 			'iptv.epgMatchMethodNameGuessAffiliate' => 'Name guess (affiliate)',
+			'iptv.epgMatchMethodNameGuessNational' => 'Name guess (national feed)',
 			'iptv.epgUpdateTime' => 'Update time',
 			'iptv.epgUpdateTimeOff' => 'Off',
 			'iptv.epgUpdateOnPlaylistChange' => 'Update when the channel list changes',
