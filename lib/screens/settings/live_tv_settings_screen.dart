@@ -12,6 +12,7 @@ import '../../widgets/focusable_list_tile.dart';
 import '../../widgets/focused_scroll_scaffold.dart';
 import '../../widgets/setting_tile.dart';
 import '../../widgets/settings_section.dart';
+import 'tivimate_import_screen.dart';
 
 /// Settings → Live TV (build #15, item 1): one switch per live-TV server.
 /// Turning a server off hides its channels from the guide, search, What's
@@ -70,6 +71,19 @@ class LiveTvSettingsScreen extends StatelessWidget {
                             title: Text(t.liveTv.settingsEmpty),
                             subtitle: Text(t.liveTv.settingsEmptyHint),
                           ),
+                          // 1.6.46: TiviMate import stays reachable even
+                          // with no connections yet (the screen explains
+                          // there is nowhere to import into).
+                          FocusableListTile(
+                            leading: const AppIcon(Symbols.upload_rounded),
+                            title: Text(t.settings.tivimateImport),
+                            subtitle: Text(t.settings.tivimateImportDescription),
+                            onTap: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(builder: (_) => const TivimateImportScreen()),
+                              );
+                            },
+                          ),
                         ],
                       )
                     : SettingsGroup(
@@ -82,6 +96,19 @@ class LiveTvSettingsScreen extends StatelessWidget {
                               value: !multiServer.isLiveTvServerHidden(serverId),
                               onChanged: (value) => multiServer.setLiveTvServerHidden(serverId, !value),
                             ),
+                          // 1.6.46: TiviMate favourites import — a
+                          // .tmb backup's live favourites into one of
+                          // the connections above.
+                          FocusableListTile(
+                            leading: const AppIcon(Symbols.upload_rounded),
+                            title: Text(t.settings.tivimateImport),
+                            subtitle: Text(t.settings.tivimateImportDescription),
+                            onTap: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(builder: (_) => const TivimateImportScreen()),
+                              );
+                            },
+                          ),
                         ],
                       );
                 // 1.6.46 S1/S5: the cable-box-guide group — separate

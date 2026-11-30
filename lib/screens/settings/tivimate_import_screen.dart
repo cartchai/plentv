@@ -1,0 +1,414 @@
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
+import 'package:provider/provider.dart';
+
+import '../../connection/connection.dart';
+import '../../connection/connection_registry.dart';
+import '../../i18n/strings.g.dart';
+import '../../media/ids.dart';
+import '../../media/iptv_client.dart';
+import '../../models/livetv_channel.dart';
+import '../../providers/multi_server_provider.dart';
+import '../../services/file_picker_service.dart';
+import '../../services/tivimate/tivimate_backup.dart';
+import '../../services/tivimate/tmb_codec.dart';
+import '../../widgets/app_icon.dart';
+import '../../widgets/focusable_list_tile.dart';
+import '../../widgets/focused_scroll_scaffold.dart';
+import '../../widgets/settings_section.dart';
+
+/// Settings → Live TV → Import favourites from TiviMate (1.6.46).
+///
+/// Flow: pick a `.tmb` backup → list its sources (name, type, counts,
+/// matched PlenTV connection or "no match" / Stalker greyed out) →
+/// pick ONE source → pick the target connection (auto-matched on
+/// host+username first) → merge by default (replace off) → report
+/// naming every unmatched favourite.
+///
+/// LIVE TV only: only `channels.is_favorite = 1` rows are imported,
+/// in TiviMate order; reorder is out of scope for v1. The `.tmb` file
+/// contains the user's provider login — it is read on this device
+/// only, decoded in an isolate, and never uploaded, stored, or logged
+/// (the Xtream password is parsed only to discard it). Matching runs
+/// against the already-synced catalog; the panel is never contacted.
+/// The real-backup check is a manual on-device step, not an automated
+/// test — no copy of the user's backup is ever kept.
+class TivimateImportScreen extends StatefulWidget {
+  const TivimateImportScreen({super.key});
+
+  @override
+  State<TivimateImportScreen> createState() => _TivimateImportScreenState();
+}
+
+enum _ImportStep { pick, sources, report }
+
+class _TivimateImportScreenState extends State<TivimateImportScreen> {
+  _ImportStep _step = _ImportStep.pick;
+  bool _busy = false;
+  String? _error;
+  TivimateBackup? _backup;
+  List<Connection> _iptvConnections = [];
+  TivimateSource? _selectedSource;
+  Connection? _target;
+  bool _replace = false;
+  TivimateImportReport? _report;
+  String _reportSourceName = '';
+  String _reportTargetName = '';
+
+  List<Connection> get _targets =>
+      _iptvConnections.whereType<XtreamConnection>().toList().cast<Connection>() +
+      _iptvConnections.whereType<M3uConnection>().toList().cast<Connection>();
+
+  Future<void> _pickFile() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final result = await FilePickerService.instance.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['tmb'],
+      );
+      final files = result?.files;
+      final path = (files != null && files.isNotEmpty) ? files.first.path : null;
+      if (path == null) return; // Cancelled.
+      final bytes = await File(path).readAsBytes();
+      // PBKDF2 100k is real work — decode + parse off the UI thread.
+      final backup = await Isolate.run(() => decodeAndParseTivimateBackup(bytes));
+      if (!mounted) return;
+      final connections = await context.read<ConnectionRegistry>().list();
+      setState(() {
+        _backup = backup;
+        _iptvConnections = connections;
+        _step = _ImportStep.sources;
+        // Preselect the first importable source with favourites, and
+        // its auto-matched connection when there is one.
+        final importable = backup.sources.where((s) => s.importable && s.favorites.isNotEmpty).toList();
+        final first = importable.isEmpty ? null : importable.first;
+        _selectedSource = first;
+        _target = first == null ? null : matchTivimateSource(first, connections);
+      });
+    } on TmbDecodeException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } on TivimateParseException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _error = t.settings.tivimateImportPickFailed);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _selectSource(TivimateSource source) {
+    if (!source.importable) return;
+    setState(() {
+      _selectedSource = source;
+      _target = matchTivimateSource(source, _iptvConnections) ?? _target;
+    });
+  }
+
+  Future<void> _import() async {
+    final source = _selectedSource;
+    final target = _target;
+    if (source == null || target == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final multiServer = context.read<MultiServerProvider>();
+      final client = multiServer.getClientForServer(ServerId(target.id));
+      final iptvClient = client is IptvClient ? client : null;
+      if (iptvClient == null) {
+        throw StateError('No live client for ${target.displayName}');
+      }
+      final catalog = await iptvClient.iptvChannels();
+      final index = TivimateChannelIndex.fromCatalog(catalog, (channel) => iptvClient.liveUrlForChannelKey(channel.key));
+      final isXtream = source.kind == TivimateSourceKind.xtream;
+      final matched = <LiveTvChannel>[];
+      final skipped = <({TivimateFavorite favorite, String reason})>[];
+      for (final favorite in source.favorites) {
+        final match = matchTivimateFavorite(favorite, index, isXtream: isXtream);
+        if (match.channel != null) {
+          matched.add(match.channel!);
+        } else if (match.reason == 'ambiguous') {
+          skipped.add((favorite: favorite, reason: 'ambiguous:${match.ambiguousCount}'));
+        } else {
+          skipped.add((favorite: favorite, reason: 'not-found'));
+        }
+      }
+      final existing = await iptvClient.liveTv.fetchFavoriteChannels();
+      final report = buildTivimateImport(
+        matched: matched,
+        skipped: skipped,
+        targetSource: 'server://${target.id}/iptv',
+        existing: existing,
+        replace: _replace,
+      );
+      await iptvClient.liveTv.setFavoriteChannels(report.resulting);
+      if (!mounted) return;
+      setState(() {
+        _report = report;
+        _reportSourceName = source.name;
+        _reportTargetName = target.displayName;
+        _step = _ImportStep.report;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _error = t.settings.tivimateImportFailed);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  String _skippedReason(String reason) {
+    if (reason.startsWith('ambiguous:')) {
+      final count = int.tryParse(reason.substring('ambiguous:'.length)) ?? 2;
+      return t.settings.tivimateImportSkippedAmbiguous(count: count);
+    }
+    return t.settings.tivimateImportSkippedNotFound;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return FocusedScrollScaffold(
+      title: Text(t.settings.tivimateImport),
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+          sliver: SliverToBoxAdapter(
+            child: Text(t.settings.tivimateImportDescription, style: theme.textTheme.bodyMedium),
+          ),
+        ),
+        if (_step == _ImportStep.pick) ...[
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            sliver: SliverToBoxAdapter(
+              child: FilledButton.icon(
+                onPressed: _busy ? null : _pickFile,
+                icon: const AppIcon(Symbols.upload_rounded),
+                label: Text(_busy ? t.settings.tivimateImportReading : t.settings.tivimateImportPickFile),
+              ),
+            ),
+          ),
+          if (_busy)
+            const SliverPadding(
+              padding: EdgeInsets.all(16),
+              sliver: SliverToBoxAdapter(child: Center(child: CircularProgressIndicator())),
+            ),
+        ],
+        if (_step == _ImportStep.sources && _backup != null) ...[
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            sliver: SliverToBoxAdapter(
+              child: SettingsGroup(
+                title: t.settings.tivimateImportSources,
+                children: [
+                  if (_backup!.sources.isEmpty)
+                    ListTile(title: Text(t.settings.tivimateImportNoSources))
+                  else
+                    for (final source in _backup!.sources)
+                      _SourceTile(
+                        source: source,
+                        selected: _selectedSource == source,
+                        matchedName: matchTivimateSource(source, _iptvConnections)?.displayName,
+                        onTap: () => _selectSource(source),
+                      ),
+                ],
+              ),
+            ),
+          ),
+          if (_selectedSource != null) ...[
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverToBoxAdapter(
+                child: SettingsGroup(
+                  title: t.settings.tivimateImportTarget,
+                  children: [
+                    if (_targets.isEmpty)
+                      ListTile(title: Text(t.settings.tivimateImportNoConnections))
+                    else
+                      for (final connection in _targets)
+                        FocusableListTile(
+                          leading: AppIcon(
+                            connection is XtreamConnection ? Symbols.live_tv_rounded : Symbols.playlist_play_rounded,
+                          ),
+                          title: Text(connection.displayName),
+                          subtitle: Text(
+                            connection is XtreamConnection
+                                ? connection.serverUrl
+                                : (connection as M3uConnection).playlistUrl,
+                          ),
+                          trailing: _target == connection
+                              ? const AppIcon(Symbols.check_circle_rounded, fill: 1)
+                              : null,
+                          onTap: () => setState(() => _target = connection),
+                        ),
+                  ],
+                ),
+              ),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverToBoxAdapter(
+                // The replace choice is per-import state, not a stored
+                // setting, so this is a plain switch tile — not a
+                // SettingSwitchTile, which reads a SettingsService pref.
+                child: FocusableSwitchListTile(
+                  secondary: const AppIcon(Symbols.swap_horiz_rounded),
+                  title: Text(t.settings.tivimateImportReplace),
+                  subtitle: Text(t.settings.tivimateImportReplaceDescription),
+                  value: _replace,
+                  onChanged: (v) => setState(() => _replace = v),
+                ),
+              ),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.all(16),
+              sliver: SliverToBoxAdapter(
+                child: FilledButton.icon(
+                  onPressed: (_busy || _target == null || _selectedSource!.favorites.isEmpty) ? null : _import,
+                  icon: const AppIcon(Symbols.download_rounded),
+                  label: Text(_busy ? t.settings.tivimateImporting : t.settings.tivimateImportButton),
+                ),
+              ),
+            ),
+            if (_selectedSource!.favorites.isEmpty)
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverToBoxAdapter(
+                  child: Text(t.settings.tivimateImportNoFavourites, style: theme.textTheme.bodyMedium),
+                ),
+              ),
+          ],
+        ],
+        if (_step == _ImportStep.report && _report != null) ...[
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            sliver: SliverToBoxAdapter(
+              child: SettingsGroup(
+                title: t.settings.tivimateImportDoneTitle,
+                children: [
+                  ListTile(
+                    leading: const AppIcon(Symbols.check_circle_rounded, fill: 1),
+                    title: Text(
+                      t.settings.tivimateImportDone(
+                        imported: _report!.imported,
+                        source: _reportSourceName,
+                        target: _reportTargetName,
+                      ),
+                    ),
+                    subtitle: _report!.alreadyPresent > 0
+                        ? Text(
+                            t.settings.tivimateImportAlreadyPresent(count: _report!.alreadyPresent),
+                          )
+                        : null,
+                  ),
+                  if (_report!.skipped.isNotEmpty) ...[
+                    ListTile(
+                      title: Text(t.settings.tivimateImportSkipped(count: _report!.skipped.length)),
+                    ),
+                    for (final skip in _report!.skipped)
+                      ListTile(
+                        leading: const AppIcon(Symbols.warning_rounded),
+                        title: Text(skip.favorite.displayName),
+                        subtitle: Text(_skippedReason(skip.reason)),
+                        dense: true,
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.all(16),
+            sliver: SliverToBoxAdapter(
+              child: FilledButton.icon(
+                onPressed: () {
+                  setState(() {
+                    _step = _ImportStep.pick;
+                    _backup = null;
+                    _selectedSource = null;
+                    _target = null;
+                    _report = null;
+                    _error = null;
+                  });
+                },
+                icon: const AppIcon(Symbols.upload_rounded),
+                label: Text(t.settings.tivimateImportPickFile),
+              ),
+            ),
+          ),
+        ],
+        if (_error != null)
+          SliverPadding(
+            padding: const EdgeInsets.all(16),
+            sliver: SliverToBoxAdapter(
+              child: Text(_error!, style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.error)),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// One source row in the backup's source list. Non-importable sources
+/// (Stalker, unknown) and disabled ones are shown greyed out; a
+/// disabled source is still selectable, a non-importable one is not.
+class _SourceTile extends StatelessWidget {
+  const _SourceTile({
+    required this.source,
+    required this.selected,
+    required this.matchedName,
+    required this.onTap,
+  });
+
+  final TivimateSource source;
+  final bool selected;
+  final String? matchedName;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final kindLabel = switch (source.kind) {
+      TivimateSourceKind.xtream => 'Xtream',
+      TivimateSourceKind.m3u => 'M3U',
+      TivimateSourceKind.stalker => 'Stalker',
+      TivimateSourceKind.unknown => 'Unknown',
+    };
+    final subtitle = source.importable
+        ? [
+            '$kindLabel · ${source.liveChannelCount} channels',
+            if (source.movieCount > 0 || source.seriesCount > 0)
+              '${source.movieCount} movies · ${source.seriesCount} series',
+            if (!source.enabled) t.settings.tivimateImportDisabled,
+            if (matchedName != null)
+              t.settings.tivimateImportMatched(name: matchedName!)
+            else
+              t.settings.tivimateImportNoMatch,
+          ].join(' · ')
+        : source.notImportableReason;
+    return FocusableListTile(
+      leading: AppIcon(
+        source.kind == TivimateSourceKind.xtream ? Symbols.live_tv_rounded : Symbols.playlist_play_rounded,
+      ),
+      title: Text(source.name),
+      subtitle: Text(subtitle),
+      trailing: selected
+          ? const AppIcon(Symbols.check_circle_rounded, fill: 1)
+          : source.importable
+              ? null
+              : const AppIcon(Symbols.block_rounded),
+      enabled: source.importable,
+      selected: selected,
+      onTap: source.importable ? onTap : null,
+      // A disabled source shows its state in the subtitle; the tile
+      // itself stays enabled so it can still be picked.
+      dense: false,
+    );
+  }
+}

@@ -1634,6 +1634,81 @@ class Translations$settings$en {
 	/// en: 'Cable box guide'
 	String get cableBoxGuideGroup => 'Cable box guide';
 
+	/// en: 'Import favourites from TiviMate'
+	String get tivimateImport => 'Import favourites from TiviMate';
+
+	/// en: 'Import your TiviMate favourites from a .tmb backup file into one of your connections. Live TV only — movies and series are not imported.'
+	String get tivimateImportDescription => 'Import your TiviMate favourites from a .tmb backup file into one of your connections. Live TV only — movies and series are not imported.';
+
+	/// en: 'Choose backup file'
+	String get tivimateImportPickFile => 'Choose backup file';
+
+	/// en: 'Pick a TiviMate .tmb backup file (Premium backup). The file contains your provider login — it is read on this device only and never uploaded.'
+	String get tivimateImportPickHint => 'Pick a TiviMate .tmb backup file (Premium backup). The file contains your provider login — it is read on this device only and never uploaded.';
+
+	/// en: 'Reading backup…'
+	String get tivimateImportReading => 'Reading backup…';
+
+	/// en: 'Couldn't open that file.'
+	String get tivimateImportPickFailed => 'Couldn\'t open that file.';
+
+	/// en: 'The import failed. Nothing was changed.'
+	String get tivimateImportFailed => 'The import failed. Nothing was changed.';
+
+	/// en: 'Sources in this backup'
+	String get tivimateImportSources => 'Sources in this backup';
+
+	/// en: 'No sources found in this backup.'
+	String get tivimateImportNoSources => 'No sources found in this backup.';
+
+	/// en: 'Disabled in TiviMate'
+	String get tivimateImportDisabled => 'Disabled in TiviMate';
+
+	/// en: 'Matched: ${name}'
+	String tivimateImportMatched({required Object name}) => 'Matched: ${name}';
+
+	/// en: 'No matching connection'
+	String get tivimateImportNoMatch => 'No matching connection';
+
+	/// en: 'Import into'
+	String get tivimateImportTarget => 'Import into';
+
+	/// en: 'Add an Xtream or M3U connection first — there is nowhere to import into.'
+	String get tivimateImportNoConnections => 'Add an Xtream or M3U connection first — there is nowhere to import into.';
+
+	/// en: 'Replace existing favourites'
+	String get tivimateImportReplace => 'Replace existing favourites';
+
+	/// en: 'Off: add to your existing favourites. On: replace them with the imported ones.'
+	String get tivimateImportReplaceDescription => 'Off: add to your existing favourites. On: replace them with the imported ones.';
+
+	/// en: 'Import favourites'
+	String get tivimateImportButton => 'Import favourites';
+
+	/// en: 'Importing…'
+	String get tivimateImporting => 'Importing…';
+
+	/// en: 'This source has no favourite channels.'
+	String get tivimateImportNoFavourites => 'This source has no favourite channels.';
+
+	/// en: 'Import done'
+	String get tivimateImportDoneTitle => 'Import done';
+
+	/// en: 'Imported ${imported} favourites from ${source} into ${target}.'
+	String tivimateImportDone({required Object imported, required Object source, required Object target}) => 'Imported ${imported} favourites from ${source} into ${target}.';
+
+	/// en: '${count} were already favourites.'
+	String tivimateImportAlreadyPresent({required Object count}) => '${count} were already favourites.';
+
+	/// en: '${count} skipped:'
+	String tivimateImportSkipped({required Object count}) => '${count} skipped:';
+
+	/// en: 'name matched ${count} channels'
+	String tivimateImportSkippedAmbiguous({required Object count}) => 'name matched ${count} channels';
+
+	/// en: 'no match in this connection'
+	String get tivimateImportSkippedNotFound => 'no match in this connection';
+
 	/// en: 'Guide size'
 	String get guideSize => 'Guide size';
 
@@ -11411,6 +11486,31 @@ extension on Translations {
 			'settings.cableBoxGuideBeta' => 'Cable box guide (beta)',
 			'settings.cableBoxGuideBetaDescription' => 'Switch the Live TV tab to a cable-box style guide, with channel groups, a preview window and programme details on one screen. TV, tablet and Quest only — the phone keeps the usual guide. Turn it off to go back.',
 			'settings.cableBoxGuideGroup' => 'Cable box guide',
+			'settings.tivimateImport' => 'Import favourites from TiviMate',
+			'settings.tivimateImportDescription' => 'Import your TiviMate favourites from a .tmb backup file into one of your connections. Live TV only — movies and series are not imported.',
+			'settings.tivimateImportPickFile' => 'Choose backup file',
+			'settings.tivimateImportPickHint' => 'Pick a TiviMate .tmb backup file (Premium backup). The file contains your provider login — it is read on this device only and never uploaded.',
+			'settings.tivimateImportReading' => 'Reading backup…',
+			'settings.tivimateImportPickFailed' => 'Couldn\'t open that file.',
+			'settings.tivimateImportFailed' => 'The import failed. Nothing was changed.',
+			'settings.tivimateImportSources' => 'Sources in this backup',
+			'settings.tivimateImportNoSources' => 'No sources found in this backup.',
+			'settings.tivimateImportDisabled' => 'Disabled in TiviMate',
+			'settings.tivimateImportMatched' => ({required Object name}) => 'Matched: ${name}',
+			'settings.tivimateImportNoMatch' => 'No matching connection',
+			'settings.tivimateImportTarget' => 'Import into',
+			'settings.tivimateImportNoConnections' => 'Add an Xtream or M3U connection first — there is nowhere to import into.',
+			'settings.tivimateImportReplace' => 'Replace existing favourites',
+			'settings.tivimateImportReplaceDescription' => 'Off: add to your existing favourites. On: replace them with the imported ones.',
+			'settings.tivimateImportButton' => 'Import favourites',
+			'settings.tivimateImporting' => 'Importing…',
+			'settings.tivimateImportNoFavourites' => 'This source has no favourite channels.',
+			'settings.tivimateImportDoneTitle' => 'Import done',
+			'settings.tivimateImportDone' => ({required Object imported, required Object source, required Object target}) => 'Imported ${imported} favourites from ${source} into ${target}.',
+			'settings.tivimateImportAlreadyPresent' => ({required Object count}) => '${count} were already favourites.',
+			'settings.tivimateImportSkipped' => ({required Object count}) => '${count} skipped:',
+			'settings.tivimateImportSkippedAmbiguous' => ({required Object count}) => 'name matched ${count} channels',
+			'settings.tivimateImportSkippedNotFound' => 'no match in this connection',
 			'settings.guideSize' => 'Guide size',
 			'settings.guideSizeCompact' => 'Compact',
 			'settings.guideSizeStandard' => 'Standard',
@@ -11876,6 +11976,8 @@ extension on Translations {
 			'stereo3d.spatialAudioDescription' => 'Sound comes from where the screen is.',
 			'stereo3d.handTracking' => 'Hand tracking',
 			'stereo3d.handTrackingDescription' => 'Pinch to play or pause, grab the screen to move it.',
+			_ => null,
+		} ?? switch (path) {
 			'stereo3d.cooperativeOverlay' => 'Controls over the movie',
 			'stereo3d.cooperativeOverlayDescription' => 'Show the controls panel floating over the VR scene instead of leaving VR to change a setting.',
 			'stereo3d.autoDim' => 'Dim the room while playing',
@@ -11901,8 +12003,6 @@ extension on Translations {
 			'messages.markedAsWatched' => 'Marked as watched',
 			'messages.markedAsUnwatched' => 'Marked as unwatched',
 			'messages.markedAsWatchedOffline' => 'Marked as watched (will sync when online)',
-			_ => null,
-		} ?? switch (path) {
 			'messages.markedAsUnwatchedOffline' => 'Marked as unwatched (will sync when online)',
 			'messages.autoRemovedWatchedDownload' => ({required Object title}) => 'Auto-removed: ${title}',
 			'messages.autoRemovedWatchedDownloads' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(n, one: 'Auto-removed ${n} watched download', other: 'Auto-removed ${n} watched downloads', ), 
@@ -12390,6 +12490,8 @@ extension on Translations {
 			'about.changelog2305.12' => 'Starting up now shows how long each server has been connecting, instead of a silent spinner, and a slow server no longer holds the app on the loading screen for twice as long',
 			'about.changelog2305.13' => 'Searching and scrolling no longer freeze while a catalog sync is running',
 			'about.changelog2305.14' => 'Searching on a slow device no longer lags behind your typing',
+			_ => null,
+		} ?? switch (path) {
 			'about.changelog2305.15' => 'Posters now show a small preview first instead of staying blank until the full picture loads',
 			'about.changelog2305.16' => 'A new one-tap \'Low-end mode\' in IPTV settings applies the low-end defaults at once, and restores your old settings when you tap it again',
 			'about.changelog2305.17' => 'If the TV service cannot be reached on your Wi-Fi, IPTV settings now says so and offers a Retry button instead of silently trying again on every launch',
@@ -12415,8 +12517,6 @@ extension on Translations {
 			'about.changelog2327.8' => 'New: the preview pictures you see while dragging the seek bar now only download when you actually drag — opening a video no longer downloads them for viewers who never scrub',
 			'about.changelog2327.9' => 'Fixed: on low-memory devices the player now caps how far ahead it caches a stream by time as well as size',
 			'about.changelog2327.10' => 'Cleanup: removed leftover unused code from the 2.26.0 update',
-			_ => null,
-		} ?? switch (path) {
 			'about.changelog2328.0' => 'New: PlenTV is the new name — same app, new name and icon',
 			'about.changelog2328.1' => 'New: this is a fresh install as a new app — back up from the old app, install PlenTV, restore the backup. Your old backups still restore, and old links still open',
 			'about.changelog2328.2' => 'New: Quest headsets are now detected, so the controller thumbstick scrolls the right way',
@@ -12904,6 +13004,8 @@ extension on Translations {
 			'explore.checkingLibrary' => 'Checking your library...',
 			'explore.libraryCheckFailed' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(n, one: 'Couldn\'t check ${n} server', other: 'Couldn\'t check ${n} servers', ), 
 			'explore.emptyTitle' => 'Nothing here yet',
+			_ => null,
+		} ?? switch (path) {
 			'explore.emptyMessage' => ({required Object source}) => 'Rows from ${source} will appear here once they have content.',
 			'explore.searchHint' => ({required Object source}) => 'Search ${source}',
 			'explore.searchEmpty' => ({required Object query}) => 'No results for "${query}"',
@@ -12929,8 +13031,6 @@ extension on Translations {
 			'explore.badge.nextAiringIn' => ({required Object duration}) => 'Next in ${duration}',
 			'explore.badge.episodesShort' => ({required Object n}) => '${n} eps',
 			'explore.badge.minutesPerEpisode' => ({required Object n}) => '${n} min/ep',
-			_ => null,
-		} ?? switch (path) {
 			'explore.badge.adult' => '18+',
 			'explore.stats.listed' => ({required Object n}) => '${n} listed',
 			'explore.stats.viewersDay' => ({required Object n}) => '${n} watched today',
@@ -13418,6 +13518,8 @@ extension on Translations {
 			'downloads.storageFull' => 'Downloads stopped to protect available storage. Free some space or choose another download location, then retry.',
 			'downloads.storageUnavailable' => 'Downloads stopped because available storage could not be checked. Check the download location, then retry.',
 			'downloads.episodesQueued' => ({required Object count}) => '${count} episodes queued for download',
+			_ => null,
+		} ?? switch (path) {
 			'downloads.downloadDeleted' => 'Download deleted',
 			'downloads.deleteConfirm' => ({required Object title}) => 'Delete "${title}" from this device?',
 			'downloads.deleteCollectionDownloads' => 'Delete downloads',
@@ -13443,8 +13545,6 @@ extension on Translations {
 			'downloads.retryAll' => 'Retry all',
 			'downloads.retryFailed' => 'Retry failed downloads',
 			'downloads.retryServerGone' => 'That server is no longer connected — re-add it to retry this download.',
-			_ => null,
-		} ?? switch (path) {
 			'downloads.resumeServerGone' => 'That server is no longer connected — re-add it to resume this download.',
 			'downloads.retrySkippedNoServer' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(n, one: '1 download couldn\'t be retried — its server is no longer connected. Re-add the server to retry it.', other: '${n} downloads couldn\'t be retried — their servers are no longer connected. Re-add the servers to retry them.', ), 
 			'downloads.deleteAll' => 'Delete all',
@@ -13932,6 +14032,8 @@ extension on Translations {
 			'addServer.redirectInsecure' => 'The server redirected from HTTPS to an insecure URL',
 			'addServer.redirectUnsupportedEnterFinal' => ({required Object product}) => 'The server redirected to an unsupported URL. Enter the final ${product} URL directly.',
 			'addServer.addM3uTitle' => 'Add M3U playlist',
+			_ => null,
+		} ?? switch (path) {
 			'addServer.addXtreamTitle' => 'Add Xtream Codes',
 			'addServer.connectToM3uCard' => 'Connect to M3U',
 			'addServer.connectToM3uCardSubtitle' => 'Import a playlist URL.',
@@ -13957,8 +14059,6 @@ extension on Translations {
 			'deepLinks.serverUnavailable' => 'Couldn\'t reach the server for this link.',
 			'deepLinks.notFound' => 'Couldn\'t find this title in your libraries.',
 			'deepLinks.unsupportedItem' => 'This link can\'t be played.',
-			_ => null,
-		} ?? switch (path) {
 			'deepLinks.noLiveTv' => 'No Live TV server is available for this link.',
 			'deepLinks.channelNotFound' => ({required Object channel}) => 'Couldn\'t find channel "${channel}".',
 			'deepLinks.showLink' => 'Show link',
