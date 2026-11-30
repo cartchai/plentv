@@ -181,13 +181,24 @@ abstract final class AndroidExitDiagnostics {
   /// The pre-read report main() took before the saver decision. Held
   /// here so [logPreviousExit] — which runs much later, in normal
   /// startup — can log the SAME record instead of re-reading
-  /// the channel (which would return null). Consumed once: the first
-  /// [logPreviousExit] call clears it.
+  /// the channel (which would return null). 1.6.45 I2: the report stays
+  /// held for the whole session (it is NOT cleared after logging any
+  /// more) so the Logs screen can still read the dead run's
+  /// process-state summary and ANR trace path when the user submits —
+  /// the native one-shot already prevents a second read, and
+  /// [logPreviousExit] runs once per startup, so clearing bought
+  /// nothing and hid the evidence (the #21/#23 gap).
   static Map<String, Object?>? _heldPreviousExitReport;
 
   static void holdPreviousExitReport(Map<String, Object?>? report) {
     _heldPreviousExitReport = report;
   }
+
+  /// 1.6.45 I2: the held previous-exit report WITHOUT consuming it —
+  /// for the Logs screen's submit header, which needs the dead run's
+  /// `processStateSummary` and `tracePath` long after startup logged
+  /// the same record.
+  static Map<String, Object?>? get heldPreviousExitReportForDiagnostics => _heldPreviousExitReport;
 
   /// Records a native-sanitized previous-exit report in local logs.
   /// 1.2.22 §66 (U4): nothing is sent anywhere any more — the Sentry send
@@ -202,8 +213,9 @@ abstract final class AndroidExitDiagnostics {
     try {
       // 1.2.22 §63.6: prefer the report main() read before the saver
       // decision — re-reading the channel here returns null (one-shot).
+      // 1.6.45 I2: the held report is NOT cleared — the Logs screen
+      // reads it later for the submit header.
       final report = _heldPreviousExitReport ?? await readPreviousExitReport();
-      _heldPreviousExitReport = null;
       if (report == null) return;
 
       appLogger.w(
@@ -221,7 +233,12 @@ abstract final class AndroidExitDiagnostics {
         'passthrough=${report['passthroughEnabled'] ?? 'omitted'} '
         'downmix=${report['downmixEnabled'] ?? 'omitted'} '
         'normalization=${report['normalizationEnabled'] ?? 'omitted'} '
-        'uiState=${report['uiState'] ?? 'omitted'}',
+        'uiState=${report['uiState'] ?? 'omitted'} '
+        // 1.6.45: the dead run's op label and the ANR trace's fate, so
+        // the log scan can recover them even when the held report is
+        // gone (and so an old submitted log still names the step).
+        'processStateSummary=${report['processStateSummary'] ?? 'omitted'} '
+        'traceStatus=${report['traceStatus'] ?? 'omitted'}',
       );
     } catch (e) {
       // Historical diagnostics are best-effort and must never escape startup.
@@ -301,6 +318,17 @@ abstract final class AndroidExitDiagnostics {
             processStateSummary.runes.any(_isControlCharacter))) {
       return null;
     }
+    // 1.6.45: why the ANR trace is or isn't there — the native side
+    // knows (stream null vs persist failed) and the Dart side cannot
+    // tell them apart. 'kept' (a trace file was written),
+    // 'no-trace' (the system kept no trace for this exit),
+    // 'persist-failed' (the stream existed but could not be saved).
+    // Anything else fails the whole report, never just the field.
+    const allowedTraceStatuses = {'kept', 'no-trace', 'persist-failed'};
+    final traceStatus = raw['traceStatus'];
+    if (traceStatus != null && (traceStatus is! String || !allowedTraceStatuses.contains(traceStatus))) {
+      return null;
+    }
     return <String, Object?>{
       'reason': reason,
       'status': status,
@@ -325,6 +353,7 @@ abstract final class AndroidExitDiagnostics {
       if (uiState case final String safeUiState) 'uiState': safeUiState,
       if (tracePath case final String safeTracePath) 'tracePath': safeTracePath,
       if (processStateSummary case final String safeProcessStateSummary) 'processStateSummary': safeProcessStateSummary,
+      if (traceStatus case final String safeTraceStatus) 'traceStatus': safeTraceStatus,
     };
   }
 

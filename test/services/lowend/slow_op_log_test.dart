@@ -1,4 +1,6 @@
 // L-52 — slow-op log: 7 named operations with thresholds, in the dump (T4-3).
+// 1.6.45: 15 named operations — the guide/search/assign/preview probes
+// join the original seven.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:plezy/services/lowend/slow_op_log.dart';
 
@@ -42,7 +44,16 @@ void main() {
       expect(SlowOpLog.thresholdsMs['image-decode-burst'], 1000);
       expect(SlowOpLog.thresholdsMs['bind'], 5000);
       expect(SlowOpLog.thresholdsMs['updater-chunk-gap'], 120000);
-      expect(SlowOpLog.thresholdsMs.length, 7);
+      // 1.6.45: the guide/search/assign/preview probes (paper I8/I10).
+      expect(SlowOpLog.thresholdsMs['guide-materialize'], 5000);
+      expect(SlowOpLog.thresholdsMs['guide-materialize-fallback'], 5000);
+      expect(SlowOpLog.thresholdsMs['epg-sweep-pass'], 100);
+      expect(SlowOpLog.thresholdsMs['search-filter'], 100);
+      expect(SlowOpLog.thresholdsMs['preview-tune'], 5000);
+      expect(SlowOpLog.thresholdsMs['assign-candidates'], 100);
+      expect(SlowOpLog.thresholdsMs['guide-reindex'], 500);
+      expect(SlowOpLog.thresholdsMs['epg-completion-scan'], 100);
+      expect(SlowOpLog.thresholdsMs.length, 15);
     });
 
     test('boundary: exactly at threshold logs, one below does not', () {

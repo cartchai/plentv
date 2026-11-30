@@ -16,6 +16,8 @@ import '../../providers/multi_server_provider.dart';
 import '../../services/decoder_failure_memo.dart';
 import '../../services/iptv/iptv_playback_activity.dart';
 import '../../services/iptv/iptv_refusal_log.dart';
+import '../../services/lowend/slow_op_log.dart';
+import '../../services/main_thread_watchdog.dart';
 import '../../services/pip_service.dart';
 import '../../services/playback_coordinator.dart';
 import '../../services/settings_service.dart';
@@ -388,7 +390,25 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     hasFirstFrame.value = true;
     _firstFrameWatchdog?.cancel();
     _firstFrameWatchdog = null;
+    // 1.6.45: the preview's first frame (or the lack of one) — the
+    // tune's end, with its duration. The watchdog reveal is NOT a
+    // frame (no frame rendered), so it gets its own label.
+    final startedAt = _tuneStartedAt;
+    if (method == LiveTvMiniPlayerReveal.watchdog) {
+      MainThreadWatchdog.instance.note('preview-no-frame');
+    } else {
+      MainThreadWatchdog.instance.note('preview-first-frame');
+      if (startedAt != null) {
+        SlowOpLog.instance.record(
+          'preview-tune',
+          DateTime.now().difference(startedAt).inMilliseconds,
+        );
+      }
+    }
     _recordDiagnostic();
+    // The tune ended — clear the start so a later failure cannot be
+    // timed against this tune.
+    _tuneStartedAt = null;
   }
 
   /// The latched state is the backstop for an event the subscription could
@@ -466,6 +486,10 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       // it fails visibly at the deadline and Retry (memo-aware since
       // this build) starts it on the GL vo directly.
       if (!_voFormatRejectedForTune && player != null && player.state.hasRenderedFrame) return;
+      // 1.6.45 I11: the tune deadline already exists (10 s) — log when
+      // it fires, so a dead tune names itself in the submitted log
+      // instead of only showing as a failed card.
+      appLogger.w('LiveTvMiniPlayer: open deadline fired — no first frame in ${openDeadline.inSeconds}s');
       _fail('no first frame in ${openDeadline.inSeconds}s');
     });
   }
@@ -600,6 +624,10 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     _isBuffering = true;
     // Re-cover the surface for the new tune before any await (build #15).
     _resetFirstFrame();
+    // 1.6.45 I4: the preview tune started — synchronous, before any
+    // await, so the note lands even if the tune stalls at its first
+    // await. The first-frame / fail notes below close the tune out.
+    MainThreadWatchdog.instance.note('preview-tune');
     // 1.6.42: attribute any format rejection this tune earns to the
     // channel (the fullscreen does the same at open), so preview tunes
     // teach the memo instead of paying the failed plane attempt on
@@ -1084,6 +1112,16 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   }
 
   void _fail([String? reason, LiveTvMiniPlayerFailureKind kind = LiveTvMiniPlayerFailureKind.generic]) {
+    // 1.6.45: the preview tune failed — name it, with the tune's
+    // duration, so a dead preview names its step.
+    MainThreadWatchdog.instance.note('preview-tune-failed');
+    final tuneStartedAt = _tuneStartedAt;
+    if (tuneStartedAt != null) {
+      SlowOpLog.instance.record(
+        'preview-tune',
+        DateTime.now().difference(tuneStartedAt).inMilliseconds,
+      );
+    }
     _failureKind = kind;
     // Build #17: the diagnostic carries the missing-recording / line-busy
     // state distinctly from a generic load failure, naming the programme
@@ -1134,6 +1172,9 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     _firstFrameWatchdog = null;
     _cancelOpenDeadline();
     _recordDiagnostic();
+    // The tune ended — clear the start so a later failure cannot be
+    // timed against this tune.
+    _tuneStartedAt = null;
     // The failed card replaces the video: release the player so a stale
     // stream does not keep playing behind it.
     unawaited(_disposePlayer());

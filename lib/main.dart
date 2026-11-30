@@ -193,6 +193,14 @@ class _AppExitObserver extends WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.detached) LastCrashStore.markCleanExit();
+    // 1.6.45 I7: the ring file is written at most once per beat — flush
+    // it when the app backgrounds so the latest breadcrumbs survive a
+    // kill while backgrounded.
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      MainThreadWatchdog.instance.flushRing();
+    }
   }
 }
 
@@ -247,6 +255,13 @@ Future<void> _bootstrapApp() async {
   final watchdogSnapshot = await MainThreadWatchdog.readSnapshot();
   final watchdogRing = watchdogSnapshot.ring;
   final watchdogLastOp = watchdogSnapshot.lastOp;
+  // 1.6.45 I1: hold the dead run's ring in memory AND persist it to
+  // the prev file — the new run's beats overwrite the live ring file
+  // within ~2 s of startup, and without this the evidence is gone
+  // before anyone looks at it (the #21/#23 gap: the early-read ring
+  // was dropped on a normal restart).
+  MainThreadWatchdog.holdPreviousSnapshot(watchdogSnapshot);
+  unawaited(MainThreadWatchdog.persistPreviousSnapshot(watchdogSnapshot));
   final previousExitReason = previousExitReport?['reason'];
   final failedStarts = await _recordLaunchAndCountFailedStarts(
     previousExitReason: previousExitReason is String ? previousExitReason : null,
@@ -273,6 +288,9 @@ void _runNormalStartup() {
   // startup — never on a saver launch, so the previous run's ring
   // survives for the dump to read.
   MainThreadWatchdog.instance.start();
+  // 1.6.45 I6: the frame-jank probe rides the watchdog's lastOp, so a
+  // slow frame names the step it happened in.
+  MainThreadWatchdog.instance.startFrameJankProbe();
   WidgetsBinding.instance.addObserver(_AppExitObserver());
 
   // Off the critical path: the version label only decorates a diagnostic.

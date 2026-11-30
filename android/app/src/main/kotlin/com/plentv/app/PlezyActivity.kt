@@ -590,14 +590,29 @@ class PlezyActivity : FlutterActivity() {
     // dump builder can find the file from the path in this map.
     val mutable = accepted.toMutableMap()
     if (report.reason == "anr") {
-      val traceFile = runCatching {
-        AnrTraceStore.persistTrace(
-          exitInfo.traceInputStream,
-          exitInfo.timestamp,
-          java.io.File(filesDir, "flutter")
-        )
-      }.getOrNull()
-      traceFile?.let { mutable["tracePath"] = it.absolutePath }
+      // 1.6.45: record WHY the trace is or isn't there — the Dart side
+      // cannot tell "the system kept no trace" from "the save failed",
+      // and the export must say which instead of silently omitting the
+      // section (the #21/#23 gap: the trace section came back empty
+      // with no reason). 'kept' also carries the trace path, as before.
+      val traceStream = runCatching { exitInfo.traceInputStream }.getOrNull()
+      if (traceStream == null) {
+        mutable["traceStatus"] = "no-trace"
+      } else {
+        val traceFile = runCatching {
+          AnrTraceStore.persistTrace(
+            traceStream,
+            exitInfo.timestamp,
+            java.io.File(filesDir, "flutter")
+          )
+        }.getOrNull()
+        if (traceFile == null) {
+          mutable["traceStatus"] = "persist-failed"
+        } else {
+          mutable["traceStatus"] = "kept"
+          mutable["tracePath"] = traceFile.absolutePath
+        }
+      }
     }
     // The op label the dead process pushed via setProcessStateSummary —
     // what the main thread was doing when it died, in one line. The

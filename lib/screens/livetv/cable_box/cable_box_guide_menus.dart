@@ -29,6 +29,8 @@ import '../../../media/media_server_client.dart';
 import '../../../models/livetv_channel.dart';
 import '../../../models/livetv_program.dart';
 import '../../../providers/multi_server_provider.dart';
+import '../../../services/lowend/slow_op_log.dart';
+import '../../../services/main_thread_watchdog.dart';
 import '../../../services/settings_service.dart';
 import '../../../widgets/app_icon.dart';
 import '../../../widgets/optimized_media_image.dart';
@@ -1128,6 +1130,12 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
   List<String> _history = [];
   Map<String, LiveTvChannel> _channelByScopeKey = const {};
 
+  /// 1.6.45 I8: how many times the filter getters ran during the
+  /// current build — the count that proves or kills the "7 scans per
+  /// press" claim on-device. Reset per build, logged with the slow-op
+  /// line only when the filter is over threshold.
+  int _filterEvaluations = 0;
+
   /// Which shelf holds the D-pad focus, or null when the text field
   /// holds it.
   _SearchShelf? _focusedShelf;
@@ -1163,6 +1171,8 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
 
   @override
   void dispose() {
+    // 1.6.45: the search overlay closed.
+    MainThreadWatchdog.instance.note('search-close');
     _searchController.dispose();
     _searchFocusNode.dispose();
     _overlayFocusNode.dispose();
@@ -1170,6 +1180,7 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
   }
 
   List<LiveTvChannel> get _matchedChannels {
+    _filterEvaluations++;
     final query = _query.trim().toLowerCase();
     if (query.isEmpty) return const [];
     final matches = <LiveTvChannel>[];
@@ -1181,6 +1192,7 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
   }
 
   List<({LiveTvChannel channel, LiveTvProgram program})> get _matchedPrograms {
+    _filterEvaluations++;
     final query = _query.trim().toLowerCase();
     if (query.isEmpty) return const [];
     final matches = <({LiveTvChannel channel, LiveTvProgram program})>[];
@@ -1229,6 +1241,11 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
   }
 
   void _applyQuery(String value) {
+    // 1.6.45 I4: the query changed — the #21 freeze happened after
+    // search use, with no note for the filter work. Per-keystroke
+    // notes are affordable only because of I7 (the ring-file write is
+    // debounced; this is a memory update + a deduped channel push).
+    MainThreadWatchdog.instance.note('search-filter');
     setState(() {
       _query = value;
       _focusedShelf = null;
@@ -1322,6 +1339,10 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
         } else {
           _focusField();
         }
+        // 1.6.45 I4: D-pad navigation in the results — the #21 freeze
+        // mechanism is a scan storm per press, so each handled press
+        // names itself.
+        MainThreadWatchdog.instance.note('search-navigate');
         return KeyEventResult.handled;
       }
       if (key.isDownKey) {
@@ -1333,6 +1354,8 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
             _focusedIndex = 0;
           });
         }
+        // 1.6.45 I4: see the Up branch.
+        MainThreadWatchdog.instance.note('search-navigate');
         return KeyEventResult.handled;
       }
       if (key.isSelectKey && event is KeyDownEvent) {
@@ -1348,9 +1371,21 @@ class _CableBoxSearchOverlayState extends State<CableBoxSearchOverlay> {
     final wScale = _wScale(context);
     final hScale = _hScale(context);
     final queryEmpty = _query.trim().isEmpty;
+    // 1.6.45 I8: time the filter evaluation (threshold 100 ms) and
+    // count how many times the getters ran in this build — the
+    // on-device proof of the "7 scans per press" claim. Logs only
+    // over threshold; the Stopwatch + counter are the whole cost.
+    final filterWatch = Stopwatch()..start();
+    _filterEvaluations = 0;
     final channels = _matchedChannels;
     final programs = _matchedPrograms;
     final shelves = _activeShelves;
+    filterWatch.stop();
+    SlowOpLog.instance.record(
+      'search-filter',
+      filterWatch.elapsedMilliseconds,
+      detail: 'scanned=${widget.channels.length} evals=$_filterEvaluations',
+    );
 
     // The focused result's detail card: the focused programme, or the
     // focused channel's currently-airing programme.

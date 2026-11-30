@@ -7,6 +7,7 @@ import '../../i18n/strings.g.dart';
 import '../../media/iptv_live_tv.dart';
 import '../../models/livetv_channel.dart';
 import '../../services/iptv/iptv_epg_sources.dart';
+import '../../services/main_thread_watchdog.dart';
 import '../../utils/formatters.dart';
 import '../../utils/snackbar_helper.dart';
 import '../../widgets/app_icon.dart';
@@ -21,6 +22,9 @@ Future<void> showEpgChannelDetailSheet(
   required IptvLiveTvSupport support,
   required LiveTvChannel channel,
 }) {
+  // 1.6.45: the EPG detail sheet opened — the funnel for both guides
+  // (beta + old), and the second entry into the Assign path (#23).
+  MainThreadWatchdog.instance.note('epg-detail-open');
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -53,6 +57,9 @@ class _EpgChannelDetailSheetState extends State<_EpgChannelDetailSheet> {
     final detail = await widget.support.channelEpgDetail(widget.channel.key);
     final assignment = await widget.support.epgAssignmentFor(widget.channel.key);
     if (!mounted) return;
+    // 1.6.45: the detail loaded — the note that proves the sheet's
+    // load returned (its absence after `epg-detail-open` is the freeze).
+    MainThreadWatchdog.instance.note('epg-detail-loaded');
     setState(() {
       _detail = detail;
       _assignment = assignment;
@@ -99,6 +106,9 @@ class _EpgChannelDetailSheetState extends State<_EpgChannelDetailSheet> {
   }
 
   Future<void> _assign() async {
+    // 1.6.45 I4: Assign EPG opened from the detail sheet — the same
+    // label as the menu path, one vocabulary for the Assign open.
+    MainThreadWatchdog.instance.note('assign-open');
     final assigned = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => IptvEpgAssignScreen(

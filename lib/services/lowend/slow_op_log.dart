@@ -5,7 +5,7 @@ import '../device_performance.dart';
 
 /// Slow-operation log (L-52 / T4-3): the *runtime* slow-op record.
 ///
-/// Seven named operations with thresholds. An operation that exceeds its
+/// Fifteen named operations with thresholds. An operation that exceeds its
 /// threshold logs exactly one line — silence is the pass signal, so log
 /// volume stays bounded on a slow device:
 ///
@@ -19,6 +19,14 @@ import '../device_performance.dart';
 /// Thresholds are the task's list, not T4-3's (which named a different
 /// set: index seed / guide open / search 200 ms / zap / M3U). Where they
 /// overlap, the task's number governs.
+///
+/// 1.6.45 adds the diagnostics ops: guide materialize (the #18 step),
+/// the EPG sweep pass, the beta search filter, the preview tune, the
+/// Assign-EPG candidate build (the #23 suspect), the guide re-index,
+/// and the fetch-completion programme scan. The search/sweep/assign/
+/// completion thresholds (100 ms) come from the freeze paper's §8
+/// (I8/I10) — these are the scans that must never approach the ANR
+/// line, so they log early.
 class SlowOpLog {
   SlowOpLog({this.onLine});
 
@@ -34,6 +42,14 @@ class SlowOpLog {
     'image-decode-burst': 1000,
     'bind': 5000,
     'updater-chunk-gap': 120000,
+    'guide-materialize': 5000,
+    'epg-sweep-pass': 100,
+    'search-filter': 100,
+    'preview-tune': 5000,
+    'assign-candidates': 100,
+    'guide-reindex': 500,
+    'epg-completion-scan': 100,
+    'guide-materialize-fallback': 5000,
   };
 
   final void Function(String line)? onLine;
@@ -43,7 +59,7 @@ class SlowOpLog {
 
   /// Record one completed operation. Returns true when the operation
   /// exceeded its threshold (and a `SLOW` line was emitted). Unknown
-  /// operation names are recorded but never logged — the seven named
+  /// operation names are recorded but never logged — the named
   /// operations are the contract.
   bool record(
     String op,

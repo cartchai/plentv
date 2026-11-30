@@ -6,6 +6,8 @@ import 'package:material_symbols_icons/symbols.dart';
 import '../../i18n/strings.g.dart';
 import '../../media/iptv_live_tv.dart';
 import '../../services/iptv/iptv_epg_sources.dart';
+import '../../services/lowend/slow_op_log.dart';
+import '../../services/main_thread_watchdog.dart';
 import '../../utils/snackbar_helper.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/focused_scroll_scaffold.dart';
@@ -57,9 +59,25 @@ class _IptvEpgAssignScreenState extends State<IptvEpgAssignScreen> {
     // 1.3.26 §69: the candidate list is relevance-ranked for this
     // channel, not alphabetical — the owner opened Assign for a US
     // FOX 2 and saw NL/AU/ISR/PL/FR channels first.
+    // 1.6.45 I10: the candidate build is the #23 suspect — two
+    // whole-list sorts on the UI thread, the ranking sort recomputing
+    // every candidate's scores inside the comparator. Time it
+    // (threshold 100 ms) with the entry count, so the next log says
+    // how big the list was that took that long. The fix (score once,
+    // sort by tuple, move off-thread) is a separate job; this probe
+    // measures it.
+    final rankWatch = Stopwatch()..start();
     final entries = await widget.support.rankedEpgFeedChannelsFor(widget.channelKey, widget.channelName);
+    SlowOpLog.instance.record(
+      'assign-candidates',
+      rankWatch.elapsedMilliseconds,
+      detail: 'entries=${entries.length}',
+    );
     final current = await widget.support.epgAssignmentFor(widget.channelKey);
     if (!mounted) return;
+    // 1.6.45 I4: the candidates loaded — the note that proves the
+    // build returned. Its absence after `assign-open` is the freeze.
+    MainThreadWatchdog.instance.note('assign-loaded');
     setState(() {
       _entries = entries;
       _current = current;
@@ -81,12 +99,16 @@ class _IptvEpgAssignScreenState extends State<IptvEpgAssignScreen> {
   }
 
   Future<void> _assign(IptvEpgFeedChannel entry) async {
+    // 1.6.45: a candidate was picked — the save that follows is the
+    // last step of the Assign path.
+    MainThreadWatchdog.instance.note('assign-picked');
     await widget.support.assignEpg(
       widget.channelKey,
       xmltvId: entry.xmltvId,
       sourceId: entry.sourceId,
     );
     if (!mounted) return;
+    MainThreadWatchdog.instance.note('assign-saved');
     showSuccessSnackBar(context, t.iptv.epgAssigned);
     Navigator.of(context).pop(true);
   }
@@ -94,6 +116,7 @@ class _IptvEpgAssignScreenState extends State<IptvEpgAssignScreen> {
   Future<void> _clear() async {
     await widget.support.clearEpgAssignment(widget.channelKey);
     if (!mounted) return;
+    MainThreadWatchdog.instance.note('assign-cleared');
     showSuccessSnackBar(context, t.iptv.epgAssignmentCleared);
     Navigator.of(context).pop(true);
   }

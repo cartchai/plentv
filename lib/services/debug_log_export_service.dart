@@ -332,6 +332,14 @@ class DebugLogExportService {
     ({DateTime at, String label})? watchdogLastOp,
   }) async {
     final previousExitReason = await LastCrashStore.readPreviousExitReason();
+    // 1.6.45 I1: when the caller passes no ring (manual export), fall
+    // back to the held previous-run snapshot main() took at startup —
+    // the live ring file belongs to the current run, not the dead one.
+    // The saver passes the same snapshot explicitly; the held one is
+    // identical there, so the fallback never disagrees with it.
+    final heldSnapshot = MainThreadWatchdog.heldPreviousSnapshot;
+    final ring = watchdogRing ?? heldSnapshot?.ring ?? const [];
+    final lastOp = watchdogLastOp ?? heldSnapshot?.lastOp;
     final lines = <String>[
       '== Summary ==',
       await buildDeviceLine(),
@@ -345,8 +353,16 @@ class DebugLogExportService {
         baseLogsText,
         previousExitReport: previousExitReport,
       ),
-      buildProcessStateSummaryLine(previousExitReport),
-      MainThreadWatchdog.summaryLine(watchdogRing ?? const [], lastOp: watchdogLastOp),
+      buildProcessStateSummaryLine(previousExitReport, baseLogsText: baseLogsText),
+      MainThreadWatchdog.summaryLine(
+        ring,
+        lastOp: lastOp,
+        worstGapMs: heldSnapshot?.worstGapMs,
+        worstGapOp: heldSnapshot?.worstGapOp,
+      ),
+      // 1.6.45 I5: the UI-thread blocks the live run survived, counted
+      // from the `WATCHDOG long-task gap=` lines in the full log.
+      MainThreadWatchdog.summarizeGapLines(baseLogsText),
       await buildLastCrashSummaryLine(),
       await buildRefusalSummaryLine(),
       'Failed starts: $failedStarts — $dumpReason${previousExitReason == null ? '' : ' (last exit: $previousExitReason)'}',
@@ -356,11 +372,34 @@ class DebugLogExportService {
 
   /// One line for the op label the dead process pushed via
   /// ActivityManager.setProcessStateSummary (1.6.39, Option 3): what the
-  /// main thread was doing when it died, in its own words.
-  static String buildProcessStateSummaryLine(Map<String, Object?>? previousExitReport) {
+  /// main thread was doing when it died, in its own words. Falls back
+  /// to the `processStateSummary=` field of the previous-exit log line
+  /// (1.6.45) when the held report is gone — the line carries it now.
+  static String buildProcessStateSummaryLine(Map<String, Object?>? previousExitReport, {String? baseLogsText}) {
     final summary = previousExitReport?['processStateSummary'];
     if (summary is String && summary.isNotEmpty) return 'Process state at exit: $summary';
+    if (baseLogsText != null) {
+      final fromLog = _processStateSummaryFromLog(baseLogsText);
+      if (fromLog != null) return 'Process state at exit: $fromLog';
+    }
     return 'Process state at exit: none recorded';
+  }
+
+  /// The dead run's op label as the previous-exit log line sees it (the
+  /// last 'Previous Android application exit:' line), or null when the
+  /// log carries no such line or the field says 'omitted'.
+  static String? _processStateSummaryFromLog(String baseLogsText) {
+    const prefix = 'Previous Android application exit: ';
+    String? last;
+    for (final line in baseLogsText.split('\n')) {
+      final index = line.indexOf(prefix);
+      if (index != -1) last = line.substring(index + prefix.length).trim();
+    }
+    if (last == null) return null;
+    final match = RegExp(r'processStateSummary=([A-Za-z0-9_:.\-]+)').firstMatch(last);
+    final value = match?.group(1);
+    if (value == null || value == 'omitted') return null;
+    return value;
   }
 
   /// The ANR trace section (1.6.39): the system trace for the previous
@@ -371,10 +410,14 @@ class DebugLogExportService {
   /// the 60 KiB submit trimmer keeps it. The trace file is consumed
   /// (read + deleted) so the same trace is never attached twice; a
   /// corrupt or missing file reports itself as unavailable and never
-  /// breaks the dump.
+  /// breaks the dump. 1.6.45: the unavailable line now says WHY there
+  /// is no trace (the native `traceStatus`), instead of silently
+  /// omitting the section — the #21/#23 gap. [maxTraceChars] caps the
+  /// render (32 KiB for the file, 8 KiB for a submitted issue).
   static Future<String> buildAnrTraceSection({
     Map<String, Object?>? previousExitReport,
     required String baseLogsText,
+    int maxTraceChars = 32 * 1024,
   }) async {
     final reportReason = previousExitReport?['reason'];
     final isAnr =
@@ -382,8 +425,47 @@ class DebugLogExportService {
     if (!isAnr) return '== ANR trace ==\nANR trace: none recorded';
     final tracePath = previousExitReport?['tracePath'];
     final trace = await readAndConsumeAnrTrace(tracePath is String ? tracePath : null);
-    if (trace == null) return '== ANR trace ==\nANR trace: unavailable';
-    return '== ANR trace ==\n${_renderAnrTrace(trace)}';
+    if (trace == null) {
+      final reason = switch (previousExitReport?['traceStatus']) {
+        'no-trace' => 'the system kept no trace for this exit',
+        'persist-failed' => 'the trace existed but could not be saved',
+        'kept' => 'the trace file was already consumed or deleted',
+        _ => 'no trace file found',
+      };
+      return '== ANR trace ==\nANR trace: unavailable — $reason';
+    }
+    return '== ANR trace ==\n${_renderAnrTrace(trace, maxTraceChars: maxTraceChars)}';
+  }
+
+  /// 1.6.45 I3: the log text the submit path sends — the formatted logs
+  /// with the evidence sections spliced into the protected header
+  /// (before the first `\n---\n`), so a submitted GitHub issue carries
+  /// the same evidence as the exported file: the ANR trace section and
+  /// the JVM crash section. Before this, a manual submit after an ANR
+  /// could never carry the trace (the #21/#23 gap) or a JVM crash. The
+  /// ANR section is capped at 8 KiB here so the 60 KiB submit budget
+  /// still holds — the trimmer keeps the header, not the tail. The
+  /// trace is consumed on read: the first submit after an ANR gets it.
+  static Future<String> buildSubmitLogText({
+    required String formattedLogs,
+    Map<String, Object?>? previousExitReport,
+  }) async {
+    final sections = <String>[
+      await buildAnrTraceSection(
+        previousExitReport: previousExitReport,
+        baseLogsText: formattedLogs,
+        maxTraceChars: 8 * 1024,
+      ),
+      '== JVM crash ==\n${await buildJvmCrashSection()}',
+    ];
+    final separator = '\n---\n';
+    final index = formattedLogs.indexOf(separator);
+    if (index == -1) {
+      return '${sections.join('\n\n')}\n$separator$formattedLogs';
+    }
+    final header = formattedLogs.substring(0, index);
+    final rest = formattedLogs.substring(index + separator.length);
+    return '$header\n\n${sections.join('\n\n')}\n$separator$rest';
   }
 
   /// Read the persisted ANR trace and delete it (1.6.39). The path from
@@ -453,9 +535,8 @@ class DebugLogExportService {
   /// holding that lock (when one is named), and — when the main thread
   /// is parked in `nativePollOnce` — that it looked idle at capture,
   /// which names no root cause. Pure and testable.
-  static String _renderAnrTrace(String trace) {
-    const maxRenderChars = 32 * 1024;
-    final text = trace.length > maxRenderChars ? trace.substring(0, maxRenderChars) : trace;
+  static String _renderAnrTrace(String trace, {int maxTraceChars = 32 * 1024}) {
+    final text = trace.length > maxTraceChars ? trace.substring(0, maxTraceChars) : trace;
     final blocks = <({String name, List<String> lines})>[];
     for (final line in text.split('\n')) {
       if (line.startsWith('"')) {

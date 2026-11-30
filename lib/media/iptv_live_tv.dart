@@ -5728,14 +5728,17 @@ class IptvLiveTvSupport implements LiveTvSupport {
         onStart: onStart,
       );
       parseWatch.stop();
+      // 1.6.45: the parse finished — name the end, with the feed size
+      // on the slow-op line, so the next log can say how big the feed
+      // was that took that long.
+      MainThreadWatchdog.instance.note('feed-parse-end:$caller');
       SlowOpLog.instance.record(
         'feed-parse',
         parseWatch.elapsedMilliseconds,
         rssBeforeMb: parseRssBeforeMb,
         rssAfterMb: ProcessInfo.currentRss >> 20,
-        detail: 'caller=$caller',
+        detail: 'caller=$caller${storeXmlSizeBytes == null ? '' : ' bytes=$storeXmlSizeBytes'}',
       );
-      // 1.2.20 (a): the store-build cost, next to the feed-parse slow
       // op — the budget gate (<= 5 s added to the download parse on
       // the Fold) is judged from this line in the debug log.
       if (guide.feedStoreBuildMs != null) {
@@ -5750,12 +5753,13 @@ class IptvLiveTvSupport implements LiveTvSupport {
       return guide;
     } catch (e) {
       parseWatch.stop();
+      MainThreadWatchdog.instance.note('feed-parse-end:$caller');
       SlowOpLog.instance.record(
         'feed-parse',
         parseWatch.elapsedMilliseconds,
         rssBeforeMb: parseRssBeforeMb,
         rssAfterMb: ProcessInfo.currentRss >> 20,
-        detail: 'caller=$caller',
+        detail: 'caller=$caller${storeXmlSizeBytes == null ? '' : ' bytes=$storeXmlSizeBytes'}',
       );
       unawaited(ThermalProbe.snapshot('feed-parse-end'));
       rethrow;

@@ -7860,6 +7860,7 @@ class IptvClient implements MediaServerClient {
         // fallback are the two paths that can hold the UI thread while
         // the guide rebuilds.
         MainThreadWatchdog.instance.note('guide-materialize');
+        final materializeWatch = Stopwatch()..start();
         try {
           final materialized = await index.materializeLiveGuideAsync(
             connection.id,
@@ -7869,6 +7870,14 @@ class IptvClient implements MediaServerClient {
             serverName: _name,
             computeFingerprint: computeFingerprint,
           );
+          materializeWatch.stop();
+          SlowOpLog.instance.record('guide-materialize', materializeWatch.elapsedMilliseconds);
+          // 1.6.45: the isolate returned — the stream-map fill and the
+          // key→index cache build below still run on the UI thread over
+          // the whole catalogue, so they get their own step instead of
+          // hiding behind the single `guide-materialize` note (#18's
+          // label only ever said the isolate path was entered).
+          MainThreadWatchdog.instance.note('guide-materialize-cache');
           for (final stream in materialized.streams) {
             _xtreamChannelByKey['${stream.streamId}'] = stream;
           }
@@ -7889,6 +7898,7 @@ class IptvClient implements MediaServerClient {
           };
           _cachedGuideIndexLastSync = lastSync;
           _cachedGuideIndexRowCount = rowCount;
+          MainThreadWatchdog.instance.note('guide-materialize-done');
           return materialized.channels;
         } catch (e) {
           appLogger.w('IPTV: guide isolate materialization failed, falling back to the synchronous path', error: e);
@@ -7898,11 +7908,16 @@ class IptvClient implements MediaServerClient {
         }
         // Synchronous fallback (the pre-1.6.32 path): read + materialize
         // on the UI thread. Only reached when the isolate fails.
+        // 1.6.45: the read and the row loop are separate steps — a
+        // freeze in the fallback must name which one it died in.
+        MainThreadWatchdog.instance.note('guide-materialize-fallback-read');
+        final fallbackWatch = Stopwatch()..start();
         final liveCategoryNames = await _liveCategoryNames();
         final rows = await _indexAllRows(IptvSearchIndex.typeLive);
         // The index could have gone cold between the warm check and the
         // read (close/teardown): fall through to the memo path then.
         if (rows != null) {
+          MainThreadWatchdog.instance.note('guide-materialize-fallback-rows');
           final channels = <LiveTvChannel>[];
           for (final stream in rows.map((r) => r.toLiveStream())) {
             if (_isHiddenCategory(stream.categoryId, liveCategoryNames[stream.categoryId])) continue;
@@ -7928,6 +7943,9 @@ class IptvClient implements MediaServerClient {
           };
           _cachedGuideIndexLastSync = lastSync;
           _cachedGuideIndexRowCount = rowCount;
+          fallbackWatch.stop();
+          SlowOpLog.instance.record('guide-materialize-fallback', fallbackWatch.elapsedMilliseconds);
+          MainThreadWatchdog.instance.note('guide-materialize-fallback-done');
           return channels;
         }
       }

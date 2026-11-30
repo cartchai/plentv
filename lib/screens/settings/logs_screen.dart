@@ -31,6 +31,7 @@ import '../../services/main_thread_watchdog.dart';
 import '../../services/settings_service.dart';
 import '../../services/startup_diagnostics.dart';
 import '../../services/video_decode_capabilities.dart';
+import '../../utils/android_exit_diagnostics.dart';
 import '../../utils/app_logger.dart';
 import '../../utils/formatters.dart';
 import '../../utils/platform_detector.dart';
@@ -129,7 +130,12 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
   // platform-channel read must never be awaited on the submit path:
   // it never resolves inside a widget test's fake-async zone, and a
   // stalled submit is worse than a seconds-old snapshot).
-  WatchdogSnapshot _watchdogSnapshot = (ring: const [], lastOp: null);
+  // 1.6.45 I1: this is the PREVIOUS run's snapshot — the held one
+  // main() took at startup wins, else the prev file. The live run
+  // gets its own snapshot below, so the header names the dead run
+  // instead of describing the run doing the submitting (#21/#23).
+  WatchdogSnapshot _watchdogSnapshot = (ring: const [], lastOp: null, worstGapMs: null, worstGapOp: null);
+  WatchdogSnapshot _liveWatchdogSnapshot = (ring: const [], lastOp: null, worstGapMs: null, worstGapOp: null);
   final ScrollController _scrollController = ScrollController();
   // skipTraversal: selection is pointer-driven; the region must not become a
   // D-pad/Tab stop between the action bar and the scrollable body.
@@ -154,8 +160,15 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
   /// Read the watchdog ring + last operation for the submit header.
   /// Never throws (the read tolerates a missing file) and never calls
   /// setState — the snapshot is only consumed when formatting.
+  /// 1.6.45 I1: the previous run's snapshot is the held one main()
+  /// took at startup (else the prev file) — re-reading the live ring
+  /// here is exactly how #21/#23's header ended up describing the run
+  /// doing the submitting. The live snapshot is still read for the
+  /// "is the app alive now" line.
   Future<void> _refreshWatchdogSnapshot() async {
-    _watchdogSnapshot = await MainThreadWatchdog.readSnapshot();
+    _watchdogSnapshot =
+        MainThreadWatchdog.heldPreviousSnapshot ?? await MainThreadWatchdog.readPreviousSnapshot();
+    _liveWatchdogSnapshot = await MainThreadWatchdog.readSnapshot();
   }
 
   Future<void> _loadAutoDump() async {
@@ -274,14 +287,29 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
     // submit trimmer keeps everything before the first '\n---\n', so
     // the previous exit and the watchdog verdict survive a 60 KiB log
     // (issue #15 lost its summary to that trim). The previous exit is
-    // read from the log scan here: the screen never sees main()'s
-    // one-shot early read, and the log line is the same evidence.
+    // read from the held report when main() took one (1.6.45 I2 — the
+    // report is no longer consumed by logPreviousExit), else from the
+    // log scan, as before.
+    final heldReport = AndroidExitDiagnostics.heldPreviousExitReportForDiagnostics;
     final summaryLines = <String>[
-      DebugLogExportService.buildPreviousExitSummaryLine(logText),
+      DebugLogExportService.buildPreviousExitSummaryLine(logText, previousExitReport: heldReport),
+      // 1.6.45 I2: the dead run's op label — the line that named
+      // `guide-materialize` in #18, missing from #21/#23.
+      DebugLogExportService.buildProcessStateSummaryLine(heldReport, baseLogsText: logText),
+      // 1.6.45 I1: the previous run's watchdog line, when there is a
+      // previous run to describe — then the live run's line, so the
+      // header says both what the dead run was doing and that this run
+      // is alive now.
+      if (_watchdogSnapshot.ring.isNotEmpty || _watchdogSnapshot.lastOp != null)
+        MainThreadWatchdog.summaryLineForSnapshot(_watchdogSnapshot, label: 'Previous run main thread'),
       MainThreadWatchdog.summaryLine(
-        _watchdogSnapshot.ring,
-        lastOp: _watchdogSnapshot.lastOp,
+        _liveWatchdogSnapshot.ring,
+        lastOp: _liveWatchdogSnapshot.lastOp,
+        worstGapMs: _liveWatchdogSnapshot.worstGapMs,
+        worstGapOp: _liveWatchdogSnapshot.worstGapOp,
       ),
+      // 1.6.45 I5: the UI-thread blocks this run survived.
+      MainThreadWatchdog.summarizeGapLines(logText),
     ];
     final sections = <String>[
       if (_deviceInfo.isNotEmpty) _deviceInfo,
@@ -369,7 +397,14 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
       // Best effort: pattern redaction still applies.
     }
     if (!mounted) return;
-    final logText = _formatAllLogs();
+    // 1.6.45 I3: the submitted issue carries the ANR trace and JVM
+    // crash sections, spliced into the protected header — a manual
+    // submit after an ANR could never carry the trace before (#21/#23).
+    final logText = await DebugLogExportService.buildSubmitLogText(
+      formattedLogs: _formatAllLogs(),
+      previousExitReport: AndroidExitDiagnostics.heldPreviousExitReportForDiagnostics,
+    );
+    if (!mounted) return;
 
     showLoadingDialog(context);
 

@@ -6,6 +6,9 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('startup phase vocabulary is fixed and elapsed logging is monotonic', () async {
+    // 1.6.45: the Fire Stick death-window steps (91a042d85) added four
+    // phases between credentials_loaded and binding_started — the
+    // vocabulary test still listed the pre-1.6.45 ten.
     expect(AndroidStartupPhase.values.map((phase) => phase.id), [
       'native_on_create',
       'dart_main',
@@ -14,6 +17,10 @@ void main() {
       'database_open_started',
       'database_ready',
       'credentials_loaded',
+      'profile_reload_done',
+      'anchor_migration_done',
+      'deep_link_done',
+      'startup_profile_claimed',
       'binding_started',
       'binding_settled',
       'main_screen',

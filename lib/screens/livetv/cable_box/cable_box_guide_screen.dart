@@ -46,6 +46,7 @@ import '../../../services/iptv/iptv_epg_sources.dart';
 import '../../../services/iptv/iptv_playback_activity.dart';
 import '../../../services/external_player_service.dart';
 import '../../../services/lowend/epg_cadence_log.dart';
+import '../../../services/lowend/slow_op_log.dart';
 import '../../../services/main_thread_watchdog.dart';
 import '../../../services/settings_service.dart';
 import '../../../utils/app_logger.dart';
@@ -308,6 +309,14 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   /// window, so the diagnostic fires once per channel per window.
   final Set<String> _epgProvenanceLogged = {};
   Object? _iptvEpgLastError;
+
+  /// 1.6.45 I9: fetch-completion burst probe — the completion times of
+  /// the last second, so a burst of completions landing together (the
+  /// #18 pile-up hypothesis: one setState + full-list scan per
+  /// completion) logs one line instead of staying invisible. Counts
+  /// only; the list is pruned on every completion.
+  final List<DateTime> _epgCompletionTimes = [];
+  bool _epgCompletionBurstLogged = false;
   DateTime? _staleGuideUpdatedAt;
   DateTime? _staleGuideStampCheckedAt;
   final Map<String, int> _iptvEpgVersionByServer = {};
@@ -467,6 +476,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   @override
   void initState() {
     super.initState();
+    // 1.6.45 I4: the guide mounted — the step #18's freeze happened
+    // in, with no note before it.
+    MainThreadWatchdog.instance.note('guide-open');
     _groupsSlideController = AnimationController(vsync: this, duration: const Duration(milliseconds: 225));
     _groupsSlide = CurvedAnimation(parent: _groupsSlideController, curve: Curves.easeOut);
     _miniPlayer = LiveTvMiniPlayerController(playerFactory: widget.debugPlayerFactory);
@@ -560,7 +572,14 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     // parent memoizes, so identity is usually stable anyway. Either
     // way, only a content change pays the full-catalog re-index.
     if (!_sameChannelList(oldWidget.channels, widget.channels)) {
+      // 1.6.45 I4/I10: the re-index is the S4 amplifier — name it, and
+      // time it (threshold 500 ms). The note fires before the work, so
+      // a freeze inside the index names this step, not the last
+      // unrelated breadcrumb.
+      MainThreadWatchdog.instance.note('guide-reindex');
+      final reindexWatch = Stopwatch()..start();
       _programsByChannelScope = _indexProgramsByChannel(_programs, widget.channels);
+      SlowOpLog.instance.record('guide-reindex', reindexWatch.elapsedMilliseconds);
       _epgSweepPassesDone = 0;
       _scheduleEpgSweep();
       // 1.6.44 F8: name the trigger in the debug log — a re-index here
@@ -716,7 +735,14 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
         isCurrent: () => _isCurrentProgramLoad(loadGeneration),
         body: (client, serverInfo) async {
           if (client.liveTv is IptvLiveTvSupport) return;
-          final programs = await client.liveTv.fetchSchedule(from: from, to: to);
+          // 1.6.45 I11: a schedule fetch with no timeout can hang the
+          // whole guide load — 30 s, then the per-server onError below
+          // logs it and the other servers still load. A timeout guard
+          // cannot interrupt a synchronous block; this only bounds an
+          // async fetch that never answers.
+          final programs = await client.liveTv
+              .fetchSchedule(from: from, to: to)
+              .timeout(const Duration(seconds: 30));
           if (!_isCurrentProgramLoad(loadGeneration)) return;
           allPrograms.addAll(programs);
           await _addScheduledRecordingKeysForServer(
@@ -894,6 +920,25 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   /// window. Called from the row builder, so only rows the grid actually
   /// builds — the visible ones plus cache extent — ever fetch. A fetch
   /// in flight is never duplicated.
+  /// 1.6.45 I9: count fetch completions in a rolling 1 s window; log
+  /// one line when more than 8 land together (the #18 pile-up
+  /// hypothesis: one setState + full-list scan per completion).
+  /// Counters only — no per-completion logging.
+  void _noteEpgCompletionBurst() {
+    final now = DateTime.now();
+    _epgCompletionTimes.removeWhere((t) => now.difference(t).inSeconds >= 1);
+    _epgCompletionTimes.add(now);
+    if (_epgCompletionTimes.length > 8) {
+      if (!_epgCompletionBurstLogged) {
+        _epgCompletionBurstLogged = true;
+        final windowMs = now.difference(_epgCompletionTimes.first).inMilliseconds;
+        appLogger.w('EPG-CADENCE completion-burst n=${_epgCompletionTimes.length} windowMs=$windowMs');
+      }
+    } else {
+      _epgCompletionBurstLogged = false;
+    }
+  }
+
   void _ensureIptvEpg(LiveTvChannel channel, {bool force = false}) {
     final support = _iptvSupportFor(channel);
     if (support == null) return;
@@ -928,8 +973,17 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     unawaited(
       support
           .fetchEpgForChannel(channel.key, from: requestStart, to: requestEnd, force: force)
+          // 1.6.45 I11: a per-row fetch with no timeout can hang the row
+          // forever — 10 s, then the catchError below marks it failed
+          // and says so. A timeout guard cannot interrupt a synchronous
+          // block; this only bounds an async fetch that never answers.
+          .timeout(const Duration(seconds: 10))
           .then((programs) {
             if (!mounted) return;
+            // 1.6.45 I4: a fetch completed — the #18 burst's unit, with
+            // no note before this build.
+            MainThreadWatchdog.instance.note('epg-fetch-done');
+            _noteEpgCompletionBurst();
             final superseded = _gridStart != requestStart || _gridEnd != requestEnd;
             var rearmSweep = false;
             // 1.6.44 F4: this re-fetch landed empty but the row already
@@ -948,6 +1002,23 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                 (_programsByChannelScope[scopeKey]?.isNotEmpty ?? false) &&
                 !support.isEpgCleared &&
                 (deferredEmpty || !_iptvEpgStaleKept.contains(scopeKey));
+            // 1.6.45 I10: the `_programs` rebuild below scans the whole
+            // flat list (~260k programmes at Trex scale) on every
+            // completion — time it, hoisted out of setState so the
+            // timing is clean. It only runs on the path that actually
+            // rebuilds (!superseded && !keepOld); the early-return
+            // paths never touch `_programs`.
+            List<LiveTvProgram>? rebuiltPrograms;
+            if (!superseded && !keepOld) {
+              final scanWatch = Stopwatch()..start();
+              rebuiltPrograms = [
+                ..._programs.where(
+                  (p) => !(p.channelIdentifier == channel.key && (p.key?.startsWith('epg:') ?? false)),
+                ),
+                ...programs,
+              ];
+              SlowOpLog.instance.record('epg-completion-scan', scanWatch.elapsedMilliseconds);
+            }
             setState(() {
               _iptvEpgInFlight.remove(scopeKey);
               if (superseded) return;
@@ -976,12 +1047,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
               }
               _iptvEpgLastError = null;
               _programsByChannelScope = {..._programsByChannelScope, scopeKey: programs};
-              _programs = [
-                ..._programs.where(
-                  (p) => !(p.channelIdentifier == channel.key && (p.key?.startsWith('epg:') ?? false)),
-                ),
-                ...programs,
-              ];
+              if (rebuiltPrograms != null) _programs = rebuiltPrograms;
             });
             if (rearmSweep) _scheduleEpgSweep();
             // A row's programmes landed (or its settled-empty state):
@@ -1011,6 +1077,12 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
           })
           .catchError((Object e) async {
             if (!mounted) return;
+            // 1.6.45 I11: a fetch that hit the 10 s timeout lands here
+            // as a TimeoutException — say so, then let the existing
+            // failed-marking below run (the row fails, it never hangs).
+            if (e is TimeoutException) {
+              appLogger.w('CableBox guide: EPG fetch timed out after 10s');
+            }
             final refused =
                 MediaServerHttpException.from(e).statusCode == 403 || await _isAnyIptvSupportIn403Cooldown();
             if (!mounted) return;
@@ -1141,6 +1213,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     _epgSweepIdleTimer = null;
     if (!mounted) return;
     if (_epgSweepPassesDone >= _epgSweepMaxPasses) return;
+    // 1.6.45 I4: the sweep pass started — #18 froze seconds after
+    // sweep pass 1 with no note for it.
+    MainThreadWatchdog.instance.note('epg-sweep-pass');
     // 1.6.44 F3: the guide is hidden (tab switched away, fullscreen
     // covering it, app backgrounded) — fetch nothing. No pass is spent:
     // re-arm the idle timer and try again later. The pass is logged so
@@ -1186,6 +1261,10 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       return;
     }
     if (!mounted) return;
+    // 1.6.45 I10: time the pass's synchronous section (the scan over
+    // the filtered channels + the per-row fetch starts). Threshold
+    // 100 ms — a pass that approaches the ANR line must name itself.
+    final sweepWatch = Stopwatch()..start();
     var started = 0;
     var skippedLoaded = 0;
     var skippedFailed = 0;
@@ -1231,6 +1310,8 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       _ensureIptvEpg(channel);
       started++;
     }
+    sweepWatch.stop();
+    SlowOpLog.instance.record('epg-sweep-pass', sweepWatch.elapsedMilliseconds, detail: 'started=$started');
     _epgSweepPassesDone++;
     EpgCadenceLog.recordSweepPass(
       pass: _epgSweepPassesDone,
@@ -2121,6 +2202,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   void _openContextMenuForFocused() {
     final target = _focusedTarget();
     if (target == null) return;
+    // 1.6.45: the long-OK channel menu opened — the first step of the
+    // Assign EPG path (#23 froze after opening Assign from this menu).
+    MainThreadWatchdog.instance.note('channel-menu-open');
     setState(() {
       _menuTarget = target;
       _menuChannelOptionsPage = false;
@@ -2133,6 +2217,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   }
 
   void _openSearch() {
+    // 1.6.45 I4: the search overlay opened — the #21 freeze happened
+    // minutes after search use, with no note for it.
+    MainThreadWatchdog.instance.note('search-open');
     setState(() => _overlay = _CableBoxOverlay.search);
   }
 
@@ -2946,6 +3033,12 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   Future<void> _assignEpgForMenu(LiveTvChannel channel) async {
     final support = _iptvSupportFor(channel);
     if (support == null) return;
+    // 1.6.45 I4: Assign EPG opened from the menu — #23 froze here,
+    // twice, with no note for it. The candidate build that follows
+    // runs two whole-list sorts on the UI thread (see the freeze
+    // paper §5 S1); the `assign-loaded` note in the Assign screen
+    // proves whether it ever returned.
+    MainThreadWatchdog.instance.note('assign-open');
     await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) =>
