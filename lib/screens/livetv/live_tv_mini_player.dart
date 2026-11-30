@@ -267,6 +267,31 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   StreamSubscription<void>? _voFormatRejectedSubscription;
   bool _voFormatRejectedForTune = false;
 
+  /// 1.6.46 M1: the decoder-failure memo, awaited once per controller
+  /// lifetime and cached — the first tune pays one disk read, later
+  /// tunes reuse the future. A memo that cannot initialise resolves to
+  /// null ("no memo"), never an error, so the tune never stalls on it.
+  Future<DecoderFailureMemo?>? _decoderMemoFuture;
+  Future<DecoderFailureMemo?> get _decoderMemo {
+    return _decoderMemoFuture ??= () async {
+      try {
+        return await DecoderFailureMemo.getInstance();
+      } catch (_) {
+        return null;
+      }
+    }();
+  }
+
+  /// 1.6.46 M3: the vo-rejection auto-retry already fired for the
+  /// current tune — at most one fresh-player GL-vo retry per tune.
+  /// Reset by a fresh (non-retry) tune; the retry tune itself keeps it
+  /// set, so a second rejection on the GL vo does not loop.
+  bool _voRetryAttemptedForTune = false;
+
+  /// 1.6.46 M3: the provider the last tune used, kept so the
+  /// vo-rejection auto-retry can re-tune without a caller in the loop.
+  MultiServerProvider? _lastMultiServer;
+
   /// Whether the current tune's format was rejected by the hardware
   /// plane. The fullscreen handoff gates on this: a preview that only
   /// has audio (rejected restart, no frame) must fall back to the cold
@@ -601,16 +626,25 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   /// the one player. [catchUpStartEpoch] starts the archive at the
   /// programme's own start time (guide catch-up entry points);
   /// [catchUpProgrammeTitle] names that programme for the
-  /// missing-recording card (build #17).
+  /// missing-recording card (build #17). [forceGlVo] starts on the GL vo
+  /// directly (1.6.46 M3: the vo-rejection auto-retry); [forceFreshPlayer]
+  /// disposes the current player first, so the retry opens on a core
+  /// the plane never stranded.
   Future<void> tune({
     required LiveTvChannel channel,
     required MultiServerProvider multiServer,
     int? catchUpStartEpoch,
     String? catchUpProgrammeTitle,
+    bool forceGlVo = false,
+    bool forceFreshPlayer = false,
   }) async {
     final generation = ++_generation;
     final previousSession = _session;
     _session = null;
+    _lastMultiServer = multiServer;
+    // 1.6.46 M3: a fresh tune gets a fresh auto-retry budget; the GL-vo
+    // retry tune keeps the flag set (no second retry on the GL vo).
+    if (!forceGlVo) _voRetryAttemptedForTune = false;
     // A new tune invalidates any outstanding detached record: the
     // fullscreen screen can no longer hand back a session for the
     // channel this slot was showing.
@@ -651,6 +685,14 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     // final surface once removes that race instead of hardening it.
     // Players without rect support (fakes, non-Android backends) skip
     // the wait — there is no rect to wait for.
+    // 1.6.46 M3: a fresh player for the GL-vo retry — the stranded core
+    // is disposed before a new one is created, never alongside it
+    // (one panel stream at a time; the tune's session discard above
+    // already released the old slot).
+    if (forceFreshPlayer) {
+      await _disposePlayer();
+      if (generation != _generation) return;
+    }
     final player = _ensurePlayer();
     _notify();
     if (player is VideoRectSupport) {
@@ -729,25 +771,15 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       // 1.6.22: the client's own backend decides IPTV-ness — m3u/xtream
       // go through the tunnel proxy, Plex/Jellyfin never do. The session
       // only exists when the client did, so a null client reads as direct.
-      // 1.6.42: memo'd channels start on the GL vo directly, exactly
-      // like the fullscreen does — no plane attempt, no broken rebuild,
-      // picture in the preview. Consulted synchronously off the cached
-      // instance when one exists (the fullscreen open initializes it);
-      // before then there is no memo to consult, and the tune must never
-      // stall on a disk read — the hardware plane is today's behaviour
-      // anyway. The lookup is kicked off in the background so a later
-      // tune sees it.
-      final memo = DecoderFailureMemo.instanceOrNull;
-      // 1.6.42: best-effort warm-up only — the sync read above is the
-      // load-bearing path. Prefs may not be initialised in every
-      // harness (the controller unit test never sets the mock up), so
-      // a warm-up failure must never surface as an uncaught error.
-      if (memo == null) {
-        unawaited(
-          DecoderFailureMemo.getInstance().then((_) {}).catchError((_) {}),
-        );
-      }
-      final startOnGlVo = memo?.shouldStartOnGlVo(channel.key) ?? false;
+      // 1.6.46 M1: the memo is awaited once per controller lifetime
+      // (cached future) before opening — a channel with 2 recorded
+      // rejections starts on the GL vo in the preview too, exactly
+      // like fullscreen. The first tune pays one disk read; a memo
+      // that cannot initialise reads as "no memo", never an error,
+      // and a retune during the read invalidates this tune.
+      final memo = await _decoderMemo;
+      if (generation != _generation) return;
+      final startOnGlVo = forceGlVo || (memo?.shouldStartOnGlVo(channel.key) ?? false);
       await player.open(
         Media(url, headers: session.streamHeaders),
         play: true,
@@ -793,6 +825,12 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       multiServer: multiServer,
       catchUpStartEpoch: _catchUpStartEpoch,
       catchUpProgrammeTitle: _catchUpProgrammeTitle,
+      // 1.6.46 M3: the failed tune was rejected by the hardware plane —
+      // its memo count is only 1 (below the GL-vo threshold of 2), so
+      // a plain retry would strand on the plane again. Force the GL vo
+      // on a fresh player for this retry.
+      forceGlVo: _voFormatRejectedForTune,
+      forceFreshPlayer: _voFormatRejectedForTune,
     );
   }
 
@@ -1034,6 +1072,28 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     // causes — the restart handler above consults this flag.
     _voFormatRejectedSubscription = player.streams.voFormatRejected.listen((_) {
       _voFormatRejectedForTune = true;
+      // 1.6.46 M3: the reused player is stranded after a vo rejection —
+      // the mpv vo-switch restart cannot complete on live, so no frame
+      // ever follows it. Retry once on a FRESH player starting on the
+      // GL vo, instead of reopening on the same core. Once per tune;
+      // only while a tune is live (tuning or active), never after the
+      // user stopped or the tune already failed.
+      if (_voRetryAttemptedForTune) return;
+      if (_status != LiveTvMiniPlayerStatus.tuning && _status != LiveTvMiniPlayerStatus.active) return;
+      final channel = _channel;
+      final multiServer = _lastMultiServer;
+      if (channel == null || multiServer == null) return;
+      _voRetryAttemptedForTune = true;
+      unawaited(
+        tune(
+          channel: channel,
+          multiServer: multiServer,
+          catchUpStartEpoch: _catchUpStartEpoch,
+          catchUpProgrammeTitle: _catchUpProgrammeTitle,
+          forceGlVo: true,
+          forceFreshPlayer: true,
+        ),
+      );
     });
   }
 

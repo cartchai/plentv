@@ -51,6 +51,21 @@ class DecoderFailureMemo extends BaseSharedPreferencesService {
   /// as "no memo", never as an error.
   static DecoderFailureMemo? get instanceOrNull => _cachedInstance;
 
+  /// 1.6.46 M2: record a rejection even when the memo has never been
+  /// initialised. The player base used to write through `instanceOrNull`
+  /// and drop the event entirely on a cold start — exactly the preview's
+  /// first tune, when no fullscreen open has warmed the memo yet. This
+  /// awaits initialisation, then records; it never throws, so a memo
+  /// that cannot initialise is a lost note, never a playback failure.
+  static Future<void> recordRejectionFor(String channelKey) async {
+    try {
+      final memo = await getInstance();
+      await memo.recordRejection(channelKey);
+    } catch (_) {
+      // Never take playback down for a bookkeeping write.
+    }
+  }
+
   /// The channel currently playing live (or the VOD item — 1.2.22
   /// §63.3 keys VOD by `vod:<serverId>:<itemId>`), set by the player
   /// screen at open and cleared when it disposes. The rejection event

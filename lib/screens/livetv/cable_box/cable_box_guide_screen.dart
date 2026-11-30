@@ -173,7 +173,7 @@ final class _GroupServerHeaderRow extends _GroupRow {
   final bool expanded;
 }
 
-enum _CableBoxZone { groups, grid }
+enum _CableBoxZone { groups, grid, preview }
 
 /// Memoization keys for the focus-move rebuild scope (1.6.40 item 13).
 /// Records have value equality, and the programmes list itself is
@@ -453,6 +453,40 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   int _focusedCell = -1;
   LiveTvProgram? _focusedProgram;
   bool _hasFocus = false;
+
+  /// 1.6.46 M5: which preview-pane action has D-pad focus (index into
+  /// [_previewActions]) while [_focusZone] is `preview`. Entered by Up
+  /// from grid row 0; Down or BACK returns to the grid.
+  int _focusedPreviewAction = 0;
+
+  /// 1.6.46 M5: the preview pane's D-pad-reachable actions, in the
+  /// order they are shown — the failed card's buttons, or the stopped
+  /// card's single resume. Empty while the preview is tuning, playing,
+  /// or idle: there is nothing to focus, so Up from row 0 keeps
+  /// wrapping to the bottom as before. The card builders render from
+  /// this same list, so the keys and the buttons can never disagree.
+  List<({String label, VoidCallback onPressed})> get _previewActions {
+    final status = _miniPlayer.status;
+    if (status == LiveTvMiniPlayerStatus.failed) {
+      final isMissingRecording =
+          _miniPlayer.failureKind == LiveTvMiniPlayerFailureKind.missingRecording;
+      return [
+        if (isMissingRecording)
+          (label: t.iptv.miniPlayerWatchLive, onPressed: _watchPreviewLive),
+        (label: t.common.retry, onPressed: _resumePreview),
+        (
+          label: t.liveTv.cableBox.watchFullscreen,
+          onPressed: () => unawaited(_openFullscreen()),
+        ),
+      ];
+    }
+    if (status == LiveTvMiniPlayerStatus.stopped) {
+      return [
+        (label: t.common.play, onPressed: () => unawaited(_resumePreview())),
+      ];
+    }
+    return const [];
+  }
 
   // Groups column.
   bool _groupsOpen = false;
@@ -2016,6 +2050,14 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
           _closeOverlay();
           return KeyEventResult.handled;
         }
+        // 1.6.46 M5: BACK in the preview focus zone returns to the
+        // grid (row 0, where the user came from) — it does not open
+        // the groups column or leave the guide.
+        if (_focusZone == _CableBoxZone.preview) {
+          setState(() => _focusZone = _CableBoxZone.grid);
+          _focusVersionNotifier.value++;
+          return KeyEventResult.handled;
+        }
         if (!_groupsOpen) {
           setState(() {
             _focusZone = _CableBoxZone.groups;
@@ -2093,7 +2135,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
 
     if (!event.isActionable) return KeyEventResult.ignored;
 
-    return _focusZone == _CableBoxZone.groups ? _handleGroupsKey(key) : _handleGridKey(key);
+    if (_focusZone == _CableBoxZone.groups) return _handleGroupsKey(key);
+    if (_focusZone == _CableBoxZone.preview) return _handlePreviewKey(key);
+    return _handleGridKey(key);
   }
 
   KeyEventResult _handleFocusedSelectKey(KeyEvent event) {
@@ -2181,11 +2225,61 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     return KeyEventResult.ignored;
   }
 
+  /// 1.6.46 M5: keys while the preview pane has D-pad focus. Left/Right
+  /// cycle the card's actions, Down returns to grid row 0, Up stays
+  /// put (nothing above the preview), Select activates the focused
+  /// action. BACK is handled earlier (preview → grid).
+  KeyEventResult _handlePreviewKey(LogicalKeyboardKey key) {
+    final actions = _previewActions;
+    if (actions.isEmpty) {
+      // The card went away (status changed under focus) — fall back
+      // to the grid instead of stranding focus in an empty zone.
+      setState(() => _focusZone = _CableBoxZone.grid);
+      _focusVersionNotifier.value++;
+      return KeyEventResult.handled;
+    }
+    if (key.isLeftKey || key.isRightKey) {
+      setState(() {
+        _focusedPreviewAction =
+            (_focusedPreviewAction + (key.isRightKey ? 1 : -1)) % actions.length;
+      });
+      _focusVersionNotifier.value++;
+      return KeyEventResult.handled;
+    }
+    if (key.isDownKey) {
+      setState(() => _focusZone = _CableBoxZone.grid);
+      _focusVersionNotifier.value++;
+      return KeyEventResult.handled;
+    }
+    if (key.isUpKey) {
+      return KeyEventResult.handled;
+    }
+    if (key.isSelectKey) {
+      actions[_focusedPreviewAction].onPressed();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   KeyEventResult _handleGridKey(LogicalKeyboardKey key) {
     final filtered = _filteredChannels;
     if (filtered.isEmpty) return KeyEventResult.ignored;
 
     if (key.isUpKey || key.isDownKey) {
+      if (key.isUpKey && _focusedRow == 0 && _previewActions.isNotEmpty) {
+        // 1.6.46 M5: Up from grid row 0 enters the preview focus zone
+        // (the failed card's Retry / Watch fullscreen, or the stopped
+        // card's resume) instead of wrapping to the bottom row. The
+        // failed card's buttons were plain OutlinedButtons with no
+        // focus path at all — unreachable by D-pad, so a failed tune
+        // could only be retried by clicking the channel again.
+        setState(() {
+          _focusZone = _CableBoxZone.preview;
+          _focusedPreviewAction = 0;
+        });
+        _focusVersionNotifier.value++;
+        return KeyEventResult.handled;
+      }
       _moveRow(key.isUpKey ? -1 : 1);
       return KeyEventResult.handled;
     }
@@ -2868,7 +2962,17 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                   if (player != null)
                     widget.debugVideoBuilder != null
                         ? widget.debugVideoBuilder!(context, player)
-                        : Video(player: player, hasFirstFrame: _miniPlayer.hasFirstFrame),
+                        // 1.6.46 M4: the guide's preview Video never
+                        // passed onVideoRectSent, so the controller's
+                        // 500 ms rect wait always timed out and the
+                        // open attached to a surface that resized
+                        // underneath it. The sibling LiveTvMiniPlayer
+                        // widget passes this; the guide must too.
+                        : Video(
+                            player: player,
+                            hasFirstFrame: _miniPlayer.hasFirstFrame,
+                            onVideoRectSent: _miniPlayer.noteVideoRectSent,
+                          ),
                   if (status == LiveTvMiniPlayerStatus.tuning)
                     const Center(child: CircularProgressIndicator(color: _accent)),
                   if (status == LiveTvMiniPlayerStatus.failed) _buildPreviewFailedCard(),
@@ -2899,37 +3003,46 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
         : isLineBusy
             ? t.iptv.miniPlayerLineBusy
             : t.liveTv.failedToStartChannel;
-    return Container(
-      color: Colors.black,
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(message, style: const TextStyle(color: Colors.white, fontSize: 15)),
-          if (httpStatus != null) ...[
-            const SizedBox(height: 4),
-            Text(
-              t.liveTv.cableBox.failedHttpStatus(status: httpStatus),
-              style: const TextStyle(color: Color(0xFF9AA0A6), fontSize: 14),
-            ),
-          ],
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
+    // 1.6.46 M5: the buttons render from _previewActions (the same list
+    // the preview-zone keys act on) and repaint on focus moves — the
+    // outer builders listen to the mini-player, not the focus version.
+    final actions = _previewActions;
+    return ListenableBuilder(
+      listenable: _focusVersionNotifier,
+      builder: (context, _) {
+        return Container(
+          color: Colors.black,
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (isMissingRecording)
-                _PreviewPaneButton(label: t.iptv.miniPlayerWatchLive, onPressed: _watchPreviewLive),
-              _PreviewPaneButton(label: t.common.retry, onPressed: _resumePreview),
-              _PreviewPaneButton(
-                label: t.liveTv.cableBox.watchFullscreen,
-                onPressed: () => unawaited(_openFullscreen()),
+              Text(message, style: const TextStyle(color: Colors.white, fontSize: 15)),
+              if (httpStatus != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  t.liveTv.cableBox.failedHttpStatus(status: httpStatus),
+                  style: const TextStyle(color: Color(0xFF9AA0A6), fontSize: 14),
+                ),
+              ],
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (var i = 0; i < actions.length; i++)
+                    _PreviewPaneButton(
+                      label: actions[i].label,
+                      onPressed: actions[i].onPressed,
+                      focused:
+                          _focusZone == _CableBoxZone.preview && _focusedPreviewAction == i,
+                    ),
+                ],
               ),
             ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -2937,13 +3050,31 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     return Container(
       color: Colors.black,
       child: Center(
-        child: IconButton(
-          key: const Key('cable-box-preview-resume'),
-          tooltip: t.common.play,
-          iconSize: 48,
-          color: Colors.white,
-          icon: const Icon(Symbols.play_arrow_rounded),
-          onPressed: () => unawaited(_resumePreview()),
+        // 1.6.46 M5: the stopped card's resume is the preview zone's
+        // single action — it gets the same accent ring as the failed
+        // card's buttons when focused.
+        child: ListenableBuilder(
+          listenable: _focusVersionNotifier,
+          builder: (context, _) {
+            final focused =
+                _focusZone == _CableBoxZone.preview && _focusedPreviewAction == 0;
+            return Container(
+              decoration: focused
+                  ? BoxDecoration(
+                      border: Border.all(color: _accent, width: 2),
+                      borderRadius: BorderRadius.circular(8),
+                    )
+                  : null,
+              child: IconButton(
+                key: const Key('cable-box-preview-resume'),
+                tooltip: t.common.play,
+                iconSize: 48,
+                color: Colors.white,
+                icon: const Icon(Symbols.play_arrow_rounded),
+                onPressed: () => unawaited(_resumePreview()),
+              ),
+            );
+          },
         ),
       ),
     );
@@ -4172,10 +4303,15 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
 
 /// Small outlined button on the preview's failed card.
 class _PreviewPaneButton extends StatelessWidget {
-  const _PreviewPaneButton({required this.label, required this.onPressed});
+  const _PreviewPaneButton({required this.label, required this.onPressed, this.focused = false});
 
   final String label;
   final VoidCallback onPressed;
+
+  /// 1.6.46 M5: D-pad focus — the focused action gets the accent border
+  /// (the guide's `_accent`, 0xFF2196F3) so the preview zone is
+  /// navigable without touch.
+  final bool focused;
 
   @override
   Widget build(BuildContext context) {
@@ -4183,7 +4319,10 @@ class _PreviewPaneButton extends StatelessWidget {
       onPressed: onPressed,
       style: OutlinedButton.styleFrom(
         foregroundColor: Colors.white,
-        side: const BorderSide(color: Colors.white54),
+        side: BorderSide(
+          color: focused ? const Color(0xFF2196F3) : Colors.white54,
+          width: focused ? 2 : 1,
+        ),
       ),
       child: Text(label),
     );

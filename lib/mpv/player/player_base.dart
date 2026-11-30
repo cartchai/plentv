@@ -759,7 +759,11 @@ abstract class PlayerBase with PlayerStreamControllersMixin implements Player {
         // on dispose, so a rejection can never land on a stale key.
         final memoKey = DecoderFailureMemo.currentChannelKey;
         if (memoKey != null) {
-          unawaited(DecoderFailureMemo.instanceOrNull?.recordRejection(memoKey));
+          // 1.6.46 M2: record through the memo's own async entry point
+          // — `instanceOrNull` drops the event when the memo was never
+          // initialised (the preview's first tune), so a rejection on
+          // a cold start used to leave no trace for the next open.
+          unawaited(DecoderFailureMemo.recordRejectionFor(memoKey));
         }
         // 1.6.42: surface the rejection itself, so a caller can tell a
         // vo-switch restart (no frame ever follows it on live) from a
