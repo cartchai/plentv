@@ -33,6 +33,7 @@ import 'package:plezy/screens/settings/settings_screen.dart';
 import 'package:plezy/screens/livetv/tabs/guide_tab.dart';
 import 'package:plezy/screens/settings/iptv_refusals_screen.dart';
 import 'package:plezy/services/iptv/iptv_catalog_cache.dart';
+import 'package:plezy/services/iptv/iptv_heavy_work_gate.dart';
 import 'package:plezy/services/iptv/iptv_refusal_log.dart';
 import 'package:plezy/services/iptv/xtream_api.dart';
 import 'package:plezy/services/multi_server_manager.dart';
@@ -455,6 +456,16 @@ final class _CableBoxHarness {
   /// test needs 30 (15 s of fake time) so all five 2 s-apart sweep
   /// passes fire and settle. Ends by pumping the screen away, which
   /// cancels its periodic now-ticker and sweep timer in dispose.
+  ///
+  /// 1.6.49 (g)-E: the drain also waits out a feed parse the drained
+  /// fetch triggered. Completing a pending short-EPG call with [] falls
+  /// back to the xmltv feed, whose parse holds the process-global
+  /// heavy-work gate — and the drain's early break fires the moment the
+  /// last Completer is answered, before the parse has had a runAsync
+  /// window. Ending the test there leaves the gate wedged for the rest
+  /// of the process, so the next test's parse queues behind a job that
+  /// never runs (1.6.40 item 6 failed exactly this way). The gate is
+  /// idle in every other drain, so this costs nothing elsewhere.
   Future<void> drainPendingEpg(WidgetTester tester, {int iterations = 12}) async {
     for (var i = 0; i < iterations; i++) {
       await tester.pump(const Duration(milliseconds: 250));
@@ -466,9 +477,10 @@ final class _CableBoxHarness {
       });
       await tester.pump(const Duration(milliseconds: 250));
       bool hasUnanswered() => api.pending.values.any((c) => !c.isCompleted);
-      if (!hasUnanswered()) {
+      bool gateBusy() => IptvHeavyWorkGate.instance.isBusy;
+      if (!hasUnanswered() && !gateBusy()) {
         await tester.pump(const Duration(milliseconds: 250));
-        if (!hasUnanswered()) break;
+        if (!hasUnanswered() && !gateBusy()) break;
       }
     }
     await tester.pumpWidget(const SizedBox.shrink());
