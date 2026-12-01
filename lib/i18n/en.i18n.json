@@ -565,6 +565,7 @@
     "tivimateImportPickHint": "Pick a TiviMate .tmb backup file (Premium backup). The file contains your provider login — it is read on this device only and never uploaded.",
     "tivimateImportReading": "Reading backup…",
     "tivimateImportPickFailed": "Couldn't open that file.",
+    "tivimateImportReadFailed": "PlenTV couldn't read that file from where it sits. Move it to the Downloads folder and pick it again.",
     "tivimateImportFailed": "The import failed. Nothing was changed.",
     "tivimateImportSources": "Sources in this backup",
     "tivimateImportNoSources": "No sources found in this backup.",
@@ -1726,6 +1727,9 @@
     ],
     "changelog2343": [
       "New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you"
+    ],
+    "changelog2366": [
+      "Fixed: importing your TiviMate favourites no longer fails with just \"Couldn't open that file.\" when the backup can't be read — the app now says what went wrong instead. If it can't reach the file where it sits, it tells you to move it to the Downloads folder and pick it again; a backup whose channel list is stored in an older form, or whose file inside can't be opened, now gets its own plain message too. The file is also read straight from the picker now, so it works even when the picker can't hand over a file path. And if anything still goes wrong, the debug log records what happened instead of staying silent. Nothing else changes."
     ],
     "changelog2365": [
       "New: you can now import your TiviMate favourites from a TiviMate backup file (.tmb) — pick the file, pick which of your TiviMate lists to take favourites from, and the app matches each favourite to the same channel on your connected service and adds it to your PlenTV favourites, telling you about any it could not match instead of guessing. Your TiviMate login inside the file is never saved or sent anywhere, and the unlocked backup is deleted straight after the import. Also new: the Live TV settings now have their own cable-box-guide section holding the beta switch, a Compact, Standard or Large guide size that applies straight away while the preview keeps playing, and the Default tab choice, which moved there from the main Live TV options. Also fixed: the TV guide now fills in its programme listings while the preview is playing instead of waiting for it to stop — it warms up from your saved listings when it opens and fetches the rows you scroll to first — and pressing BACK now leaves the guide search box and Assign EPG instead of getting stuck there. The mini player also waits for the decoder to be ready before it starts a channel, retries on a fresh player if the picture format is rejected, and its Retry and Watch in full screen buttons can now be reached with the remote. Nothing else changes, and the beta is still off unless you turn it on."

@@ -285,4 +285,59 @@ void main() {
     expect(report.resulting.map((f) => f.id), ['101', '102']);
     expect(report.imported, 2);
   });
+
+  // 1.6.47 (issue #26): the 1.6.46 phone failure showed the generic
+  // "Couldn't open that file." with nothing in the debug log — the
+  // picker had handed a file over fine, so the failure was inside
+  // decode/parse, in throws that escaped as untyped errors. Every
+  // failure class below must surface as a typed parse error with its
+  // own message, never the generic one — and the shapes a real
+  // TiviMate backup takes must parse at all.
+
+  test('parse reads a Java-style ZIP with data descriptors', () {
+    // Real TiviMate backups are written by Java's ZipOutputStream:
+    // flag bit 3 set, CRC/sizes in a data descriptor after each entry.
+    // The 1.6.46 fixtures were Python-built without descriptors, so
+    // this shape was never exercised.
+    final bytes = File('test/fixtures/tivimate/fake_backup_data_descriptors.tmb').readAsBytesSync();
+    final parsed = decodeAndParseTivimateBackup(bytes);
+    expect(parsed.sources.length, 4);
+    expect(parsed.sources[0].favorites[0].xcId, 101);
+  });
+
+  test('parse reads TEXT-typed ids as numbers', () {
+    // An older TiviMate that kept xc_id / channel_count as TEXT stores
+    // '101' / '4' — the importer reads them as numbers instead of
+    // dying on the cast.
+    final bytes = File('test/fixtures/tivimate/fake_backup_text_ids.tmb').readAsBytesSync();
+    final parsed = decodeAndParseTivimateBackup(bytes);
+    expect(parsed.sources[0].favorites[0].xcId, 101);
+    expect(parsed.sources[0].liveChannelCount, 4);
+  });
+
+  test('parse rejects a non-numeric TEXT id with a typed error', () {
+    // A value that is TEXT and not a number at all is a corrupt
+    // database, not a crash: typed parse error, never TypeError.
+    final bytes = File('test/fixtures/tivimate/fake_backup_bad_id.tmb').readAsBytesSync();
+    expect(
+      () => decodeAndParseTivimateBackup(bytes),
+      throwsA(
+        isA<TivimateParseException>().having(
+          (e) => e.message,
+          'message',
+          contains("channel database couldn't be read"),
+        ),
+      ),
+    );
+  });
+
+  test('parse rejects garbage inside the envelope with a typed error', () {
+    // Valid envelope, garbage where the ZIP should be: the ZIP decoder
+    // throws ArchiveException — wrapped into a typed parse error.
+    final bytes = File('test/fixtures/tivimate/fake_backup_bad_zip.tmb').readAsBytesSync();
+    expect(
+      () => decodeAndParseTivimateBackup(bytes),
+      throwsA(isA<TivimateParseException>()),
+    );
+  });
 }

@@ -59,6 +59,7 @@ class AboutScreen extends StatelessWidget {
                     margin: EdgeInsets.zero,
                     title: t.about.changelogTitle,
                     children: [
+                      _ChangelogEntry(version: '1.6.47-2.26.0', changes: t.about.changelog2366),
                       _ChangelogEntry(version: '1.6.46-2.26.0', changes: t.about.changelog2365),
                       _ChangelogEntry(version: '1.6.45-2.26.0', changes: t.about.changelog2364),
                       _ChangelogEntry(version: '1.6.44-2.26.0', changes: t.about.changelog2363),

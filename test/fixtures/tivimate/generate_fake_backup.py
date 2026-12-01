@@ -27,6 +27,21 @@ Outputs (next to this script):
   fake_backup.tmb           — schema 60, two importable sources + Stalker + disabled
   fake_backup_no_db.tmb     — valid envelope, ZIP without TvPlayer.db
   fake_backup_old_schema.tmb — schema user_version 59 (rejected)
+  fake_backup_text_ids.tmb  — schema 60, but xc_id / channel_count stored
+                              as TEXT ('101', '4') — the shape an older
+                              TiviMate that kept those columns TEXT would
+                              produce; the importer must read them as numbers
+  fake_backup_bad_id.tmb    — schema 60, one favourite's xc_id is the
+                              non-numeric TEXT 'not-a-number' (SQLite keeps
+                              it TEXT even in an INTEGER column); the
+                              importer must reject it with a typed error,
+                              not a crash
+  fake_backup_data_descriptors.tmb — schema 60, ZIP written the way Java's
+                              ZipOutputStream writes it (flag bit 3, data
+                              descriptors after each entry) — the shape a
+                              real TiviMate backup has; Python's zipfile
+                              only emits descriptors to a non-seekable stream
+  fake_backup_bad_zip.tmb   — valid envelope, garbage bytes instead of a ZIP
 
 Re-run: `python3 generate_fake_backup.py` from this directory.
 """
@@ -79,32 +94,39 @@ def build_envelope(zip_bytes: bytes, salt: bytes, counter: bytes) -> bytes:
     return body + trailer
 
 
-def build_db(path: str, user_version: int) -> None:
+def build_db(path: str, user_version: int, text_ids: bool = False,
+             bad_xc_id: bool = False) -> None:
     if os.path.exists(path):
         os.remove(path)
     db = sqlite3.connect(path)
     try:
         db.execute("PRAGMA user_version = %d" % user_version)
+        # text_ids: an older TiviMate that declared xc_id / channel_count
+        # TEXT keeps numeric values as TEXT ('101', '4'). SQLite's TEXT
+        # affinity converts inserted ints to text, so the same tuples work.
+        xc_type = "TEXT" if text_ids else "INTEGER"
+        count_type = "TEXT" if text_ids else "INTEGER"
         db.execute(
             """CREATE TABLE playlists (
                 id INTEGER PRIMARY KEY, name TEXT, url TEXT,
                 is_enabled INTEGER, is_vod INTEGER,
                 include_tv_channels INTEGER, include_vod INTEGER,
-                channel_count INTEGER, movie_count INTEGER,
+                channel_count %s, movie_count INTEGER,
                 series_count INTEGER,
                 is_visible_in_all_channels INTEGER,
                 is_visible_in_all_favorites INTEGER,
                 expiration_date TEXT, max_connections INTEGER,
-                stalker_token TEXT)"""
+                stalker_token TEXT)""" % count_type
         )
         db.execute(
             """CREATE TABLE channels (
                 id INTEGER PRIMARY KEY, playlist_id INTEGER,
-                xc_id INTEGER, stalker_id TEXT, name TEXT,
+                xc_id %s, stalker_id TEXT, name TEXT,
                 custom_name TEXT, url TEXT, logo TEXT,
                 original_group_id INTEGER, tvg_id TEXT, tvg_name TEXT,
                 position_in_playlist INTEGER, position_in_group INTEGER,
                 is_visible INTEGER, is_blocked INTEGER, is_favorite INTEGER)"""
+            % xc_type
         )
         playlists = [
             # Trex — Xtream. Password is the fake literal; the importer
@@ -129,7 +151,9 @@ def build_db(path: str, user_version: int) -> None:
         )
         channels = [
             # Trex favourites (playlist 1). Order = TiviMate order.
-            (1, 1, 101, None, "News Channel", None,
+            # bad_xc_id: the first favourite's xc_id is non-numeric TEXT —
+            # SQLite keeps it TEXT even in an INTEGER column.
+            (1, 1, "not-a-number" if bad_xc_id else 101, None, "News Channel", None,
              "https://panel.example.invalid:8080/live/testuser/fakepassword/101.ts",
              None, 10, "news1", "News Channel", 0, 0, 1, 0, 1),
             (2, 1, 102, None, "Sports One", "My Sports",
@@ -170,6 +194,39 @@ def build_db(path: str, user_version: int) -> None:
         db.commit()
     finally:
         db.close()
+
+
+def zip_bytes_with_db_descriptors(db_path: str) -> bytes:
+    """Same contents as [zip_bytes_with_db], but written the Java way:
+    to a non-seekable stream, so zipfile sets flag bit 3 and writes a
+    data descriptor (CRC + sizes) after each entry instead of in the
+    local header — exactly what ZipOutputStream (and TiviMate) emit."""
+    import io
+
+    class NonSeekable(io.RawIOBase):
+        def __init__(self) -> None:
+            self._buf = io.BytesIO()
+
+        def writable(self) -> bool:
+            return True
+
+        def seekable(self) -> bool:
+            return False
+
+        def write(self, b: bytes) -> int:
+            return self._buf.write(b)
+
+        def getvalue(self) -> bytes:
+            return self._buf.getvalue()
+
+    stream = NonSeekable()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(db_path, "TvPlayer.db")
+        zf.writestr(
+            "shared_prefs/fake.xml",
+            '<?xml version="1.0" encoding="utf-8"?><map></map>',
+        )
+    return stream.getvalue()
 
 
 def zip_bytes_with_db(db_path: str) -> bytes:
@@ -220,9 +277,40 @@ def main() -> int:
             salt=bytes(range(64, 80)),
             counter=bytes(range(80, 96)),
         ))
+    # 1.6.47: the shapes a real backup can take that the 1.6.46 fixtures
+    # never exercised.
+    build_db(db_path, user_version=60, text_ids=True)
+    with open(os.path.join(HERE, "fake_backup_text_ids.tmb"), "wb") as f:
+        f.write(build_envelope(
+            zip_bytes_with_db(db_path),
+            salt=bytes(range(96, 112)),
+            counter=bytes(range(112, 128)),
+        ))
+    build_db(db_path, user_version=60, bad_xc_id=True)
+    with open(os.path.join(HERE, "fake_backup_bad_id.tmb"), "wb") as f:
+        f.write(build_envelope(
+            zip_bytes_with_db(db_path),
+            salt=bytes(range(128, 144)),
+            counter=bytes(range(144, 160)),
+        ))
+    build_db(db_path, user_version=60)
+    with open(os.path.join(HERE, "fake_backup_data_descriptors.tmb"), "wb") as f:
+        f.write(build_envelope(
+            zip_bytes_with_db_descriptors(db_path),
+            salt=bytes(range(160, 176)),
+            counter=bytes(range(176, 192)),
+        ))
+    with open(os.path.join(HERE, "fake_backup_bad_zip.tmb"), "wb") as f:
+        f.write(build_envelope(
+            b"not a zip at all, just garbage bytes where a ZIP should be",
+            salt=bytes(range(192, 208)),
+            counter=bytes(range(208, 224)),
+        ))
     os.remove(db_path)
     print("Wrote fake_backup.tmb, fake_backup_no_db.tmb, "
-          "fake_backup_old_schema.tmb")
+          "fake_backup_old_schema.tmb, fake_backup_text_ids.tmb, "
+          "fake_backup_bad_id.tmb, fake_backup_data_descriptors.tmb, "
+          "fake_backup_bad_zip.tmb")
     return 0
 
 

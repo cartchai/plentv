@@ -145,14 +145,37 @@ const int kTivimateSupportedUserVersion = 60;
 /// thrown ([TmbDecodeException] / [TivimateParseException]).
 TivimateBackup decodeAndParseTivimateBackup(Uint8List tmbBytes) {
   final zipBytes = TmbCodec.decode(tmbBytes);
-  final archive = ZipDecoder().decodeBytes(zipBytes);
+  // 1.6.47 (issue #26): the ZIP decode used to throw ArchiveException /
+  // RangeError straight out of here — untyped, so the screen showed the
+  // generic "Couldn't open that file." and the debug log recorded
+  // nothing. A backup whose inner file can't be opened is a typed
+  // parse error with its own message.
+  late final Archive archive;
+  try {
+    archive = ZipDecoder().decodeBytes(zipBytes);
+  } on ArchiveException {
+    throw const TivimateParseException(
+      "That doesn't look like a TiviMate backup — the file inside couldn't be opened.",
+    );
+  } on RangeError {
+    throw const TivimateParseException(
+      "That doesn't look like a TiviMate backup — the file inside couldn't be opened.",
+    );
+  }
   final dbFile = archive.files.where((f) => f.isFile).firstWhere(
     (f) => f.name == 'TvPlayer.db' || f.name.endsWith('/TvPlayer.db'),
     orElse: () => throw const TivimateParseException(
       "That doesn't look like a TiviMate backup — no channel database inside.",
     ),
   );
-  final dbBytes = Uint8List.fromList(dbFile.content as List<int>);
+  final Uint8List dbBytes;
+  try {
+    dbBytes = Uint8List.fromList(dbFile.content as List<int>);
+  } on TypeError {
+    throw const TivimateParseException(
+      "That doesn't look like a TiviMate backup — the file inside couldn't be opened.",
+    );
+  }
 
   Directory? tmpDir;
   try {
@@ -160,6 +183,12 @@ TivimateBackup decodeAndParseTivimateBackup(Uint8List tmbBytes) {
     final dbPath = '${tmpDir.path}/TvPlayer.db';
     File(dbPath).writeAsBytesSync(dbBytes);
     return _parseDatabase(dbPath);
+  } on FileSystemException {
+    // Writing the decrypted database failed (e.g. no room) — a typed
+    // parse error, not the generic one.
+    throw const TivimateParseException(
+      "That doesn't look like a TiviMate backup — the channel database couldn't be read.",
+    );
   } finally {
     // The decrypted database never outlives the import.
     try {
@@ -170,11 +199,50 @@ TivimateBackup decodeAndParseTivimateBackup(Uint8List tmbBytes) {
   }
 }
 
+/// Read an INTEGER column leniently (1.6.47, issue #26): an `int` passes
+/// through, a numeric TEXT value ('101') parses — an older TiviMate can
+/// store ids and counts as TEXT — and anything else is a corrupt
+/// database, a typed parse error instead of a TypeError escaping to the
+/// generic "Couldn't open that file."
+int? _asInt(Object? value) {
+  if (value == null) return null;
+  if (value is int) return value;
+  if (value is String) {
+    final parsed = int.tryParse(value.trim());
+    if (parsed != null) return parsed;
+  }
+  throw const TivimateParseException(
+    "That doesn't look like a TiviMate backup — the channel database couldn't be read.",
+  );
+}
+
+/// Read a TEXT column leniently: a `String` passes through, anything
+/// else stored in the column is a corrupt database, a typed parse error
+/// instead of a TypeError.
+String? _asString(Object? value) {
+  if (value == null) return null;
+  if (value is String) return value;
+  throw const TivimateParseException(
+    "That doesn't look like a TiviMate backup — the channel database couldn't be read.",
+  );
+}
+
 TivimateBackup _parseDatabase(String dbPath) {
-  final db = sqlite3.open(dbPath, mode: OpenMode.readOnly);
+  // 1.6.47 (issue #26): the open used to sit OUTSIDE the try below, so
+  // a SqliteException from the open itself escaped untyped. It opens
+  // here, inside its own guard, and the row parsing below has the same
+  // typed guard as a backstop for any cast the helpers miss.
+  late final Database db;
+  try {
+    db = sqlite3.open(dbPath, mode: OpenMode.readOnly);
+  } on SqliteException {
+    throw const TivimateParseException(
+      "That doesn't look like a TiviMate backup — the channel database couldn't be read.",
+    );
+  }
   try {
     final versionRows = db.select('PRAGMA user_version');
-    final userVersion = versionRows.isEmpty ? 0 : (versionRows.first['user_version'] as int? ?? 0);
+    final userVersion = versionRows.isEmpty ? 0 : (_asInt(versionRows.first['user_version']) ?? 0);
     if (userVersion != kTivimateSupportedUserVersion) {
       throw const TivimateParseException(
         'Unsupported TiviMate backup version — the channel database is a newer or older format than this importer understands.',
@@ -192,19 +260,19 @@ TivimateBackup _parseDatabase(String dbPath) {
     );
     final favoritesByPlaylist = <int, List<TivimateFavorite>>{};
     for (final row in favoriteRows) {
-      final playlistId = row['playlist_id'] as int? ?? 0;
-      final name = row['name'] as String? ?? '';
-      final customName = row['custom_name'] as String?;
+      final playlistId = _asInt(row['playlist_id']) ?? 0;
+      final name = _asString(row['name']) ?? '';
+      final customName = _asString(row['custom_name']);
       final displayName = (customName != null && customName.isNotEmpty) ? customName : name;
       final favorite = TivimateFavorite(
         playlistId: playlistId,
         displayName: displayName,
-        xcId: row['xc_id'] as int?,
-        streamUrl: row['url'] as String?,
-        tvgId: row['tvg_id'] as String?,
+        xcId: _asInt(row['xc_id']),
+        streamUrl: _asString(row['url']),
+        tvgId: _asString(row['tvg_id']),
         groupId: (row['original_group_id'] as Object?)?.toString(),
-        positionInPlaylist: row['position_in_playlist'] as int? ?? 0,
-        positionInGroup: row['position_in_group'] as int? ?? 0,
+        positionInPlaylist: _asInt(row['position_in_playlist']) ?? 0,
+        positionInGroup: _asInt(row['position_in_group']) ?? 0,
       );
       favoritesByPlaylist.putIfAbsent(playlistId, () => []).add(favorite);
     }
@@ -215,9 +283,9 @@ TivimateBackup _parseDatabase(String dbPath) {
     );
     final sources = <TivimateSource>[];
     for (final row in playlistRows) {
-      final id = row['id'] as int? ?? 0;
-      final url = row['url'] as String? ?? '';
-      final stalkerToken = row['stalker_token'] as String?;
+      final id = _asInt(row['id']) ?? 0;
+      final url = _asString(row['url']) ?? '';
+      final stalkerToken = _asString(row['stalker_token']);
       final kind = _classifySource(url, stalkerToken);
       String host = url;
       String? username;
@@ -236,20 +304,30 @@ TivimateBackup _parseDatabase(String dbPath) {
       sources.add(
         TivimateSource(
           playlistId: id,
-          name: row['name'] as String? ?? '',
+          name: _asString(row['name']) ?? '',
           kind: kind,
           host: host,
           username: username,
-          liveChannelCount: row['channel_count'] as int? ?? 0,
-          movieCount: row['movie_count'] as int? ?? 0,
-          seriesCount: row['series_count'] as int? ?? 0,
-          enabled: (row['is_enabled'] as int? ?? 1) != 0,
+          liveChannelCount: _asInt(row['channel_count']) ?? 0,
+          movieCount: _asInt(row['movie_count']) ?? 0,
+          seriesCount: _asInt(row['series_count']) ?? 0,
+          enabled: (_asInt(row['is_enabled']) ?? 1) != 0,
           favorites: favoritesByPlaylist[id] ?? const [],
         ),
       );
     }
     return TivimateBackup(sources: sources);
+  } on TivimateParseException {
+    rethrow;
   } on SqliteException {
+    throw const TivimateParseException(
+      "That doesn't look like a TiviMate backup — the channel database couldn't be read.",
+    );
+  } on TypeError {
+    throw const TivimateParseException(
+      "That doesn't look like a TiviMate backup — the channel database couldn't be read.",
+    );
+  } on ArgumentError {
     throw const TivimateParseException(
       "That doesn't look like a TiviMate backup — the channel database couldn't be read.",
     );

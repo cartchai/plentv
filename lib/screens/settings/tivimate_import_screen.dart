@@ -3,6 +3,7 @@ import 'dart:isolate';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
 
@@ -16,6 +17,7 @@ import '../../providers/multi_server_provider.dart';
 import '../../services/file_picker_service.dart';
 import '../../services/tivimate/tivimate_backup.dart';
 import '../../services/tivimate/tmb_codec.dart';
+import '../../utils/app_logger.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/focusable_list_tile.dart';
 import '../../widgets/focused_scroll_scaffold.dart';
@@ -69,14 +71,38 @@ class _TivimateImportScreenState extends State<TivimateImportScreen> {
       _error = null;
     });
     try {
+      // 1.6.47 (issue #26): withData reads the bytes straight from the
+      // picker, so the file is usable even when the picker can't hand
+      // over a readable path (e.g. a Drive file that isn't downloaded
+      // locally). The path stays as the fallback.
       final result = await FilePickerService.instance.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['tmb'],
+        withData: true,
       );
-      final files = result?.files;
-      final path = (files != null && files.isNotEmpty) ? files.first.path : null;
-      if (path == null) return; // Cancelled.
-      final bytes = await File(path).readAsBytes();
+      if (result == null) return; // Cancelled (or picker already active).
+      final files = result.files;
+      if (files.isEmpty) {
+        // The picker answered but handed nothing over — a failed read,
+        // not a cancel.
+        appLogger.e('TiviMate import: picker returned no file');
+        if (mounted) setState(() => _error = t.settings.tivimateImportReadFailed);
+        return;
+      }
+      final file = files.first;
+      final Uint8List bytes;
+      if (file.bytes != null) {
+        bytes = file.bytes!;
+      } else {
+        final path = file.path;
+        if (path == null) {
+          // Neither bytes nor a path: the picker couldn't serve the file.
+          appLogger.e('TiviMate import: picked file has neither bytes nor a path');
+          if (mounted) setState(() => _error = t.settings.tivimateImportReadFailed);
+          return;
+        }
+        bytes = await File(path).readAsBytes();
+      }
       // PBKDF2 100k is real work — decode + parse off the UI thread.
       final backup = await Isolate.run(() => decodeAndParseTivimateBackup(bytes));
       if (!mounted) return;
@@ -92,11 +118,25 @@ class _TivimateImportScreenState extends State<TivimateImportScreen> {
         _selectedSource = first;
         _target = first == null ? null : matchTivimateSource(first, connections);
       });
+    } on PlatformException catch (e, st) {
+      // 1.6.47 (issue #26): the picker failing (e.g. unknown_path for a
+      // file the provider can't serve) used to fall through to the
+      // catch-all below with no log line at all — the 1.6.46 debug log
+      // carried nothing about the failure. Log it, and say plainly the
+      // file couldn't be read from where it sits.
+      appLogger.e('TiviMate import: picking the backup file failed', error: e, stackTrace: st);
+      if (mounted) setState(() => _error = t.settings.tivimateImportReadFailed);
+    } on FileSystemException catch (e, st) {
+      appLogger.e('TiviMate import: reading the backup file failed', error: e, stackTrace: st);
+      if (mounted) setState(() => _error = t.settings.tivimateImportReadFailed);
     } on TmbDecodeException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } on TivimateParseException catch (e) {
       if (mounted) setState(() => _error = e.message);
-    } catch (_) {
+    } catch (e, st) {
+      // Truly unknown: log it so the next debug file says what happened,
+      // and keep the generic message only for this last-resort case.
+      appLogger.e('TiviMate import: reading the backup failed', error: e, stackTrace: st);
       if (mounted) setState(() => _error = t.settings.tivimateImportPickFailed);
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -157,7 +197,10 @@ class _TivimateImportScreenState extends State<TivimateImportScreen> {
         _reportTargetName = target.displayName;
         _step = _ImportStep.report;
       });
-    } catch (_) {
+    } catch (e, st) {
+      // 1.6.47: log it — the 1.6.46 catch-all swallowed the failure
+      // silently, so a failed import left nothing in the debug log.
+      appLogger.e('TiviMate import failed', error: e, stackTrace: st);
       if (mounted) setState(() => _error = t.settings.tivimateImportFailed);
     } finally {
       if (mounted) setState(() => _busy = false);
