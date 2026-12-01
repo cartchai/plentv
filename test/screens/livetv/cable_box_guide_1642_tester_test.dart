@@ -184,6 +184,7 @@ final class _T1642FakePlayer implements Player {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     openCount++;
     openStartOnGlVo.add(startOnGlVo);
@@ -553,7 +554,7 @@ void main() {
     await harness.drainPendingEpg(tester);
   });
 
-  testWidgets('T2 channel names are 18px and time labels 16px at 1080p', (tester) async {
+  testWidgets('T2 channel names are 28px and time labels 28px at 1080p (1.6.49 sizing)', (tester) async {
     final harness = _T1642Harness();
     addTearDown(harness.dispose);
     await harness.init();
@@ -563,8 +564,10 @@ void main() {
     await harness.settle(tester);
 
     // At 1920x1080 both scales are exactly 1, so sizes are exact.
+    // 1.6.49 sizing: channel names 28px (was 18), time labels 28px
+    // (was 16), programme titles 28px (was 20).
     final channelSizes = tester.widgetList<Text>(find.text('North News')).map((w) => w.style?.fontSize).toList();
-    expect(channelSizes, contains(18));
+    expect(channelSizes, contains(28));
 
     final timeLabels = tester
         .widgetList<Text>(
@@ -573,11 +576,11 @@ void main() {
         .map((w) => w.style?.fontSize)
         .toList();
     expect(timeLabels, isNotEmpty);
-    expect(timeLabels.every((s) => s == 16), isTrue);
+    expect(timeLabels.every((s) => s == 28), isTrue);
 
-    // Programme title: 20px in the grid cell (34px in the info pane).
+    // Programme title: 28px in the grid cell (34px in the info pane).
     final titleSizes = tester.widgetList<Text>(find.text('Early Headlines')).map((w) => w.style?.fontSize).toList();
-    expect(titleSizes, contains(20));
+    expect(titleSizes, contains(28));
     expect(titleSizes, contains(34));
 
     await harness.drainPendingEpg(tester);

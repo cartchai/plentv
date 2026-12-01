@@ -518,6 +518,8 @@ class _LiveTvScreenState extends State<LiveTvScreen>
     // it needs no call here. Any overlay left open was dismissed by
     // onTabHidden.
     _betaGuideKey.currentState?.resumeEpgSweep();
+    // 1.6.49 (g)-A: the guide slides in from the right on tab return.
+    _betaGuideKey.currentState?.playEnterSlide();
   }
 
   @override

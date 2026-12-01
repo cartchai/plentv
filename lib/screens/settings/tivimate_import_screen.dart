@@ -17,6 +17,8 @@ import '../../services/file_picker_service.dart';
 import '../../services/tivimate/tivimate_backup.dart';
 import '../../services/tivimate/tmb_codec.dart';
 import '../../utils/app_logger.dart';
+import '../../utils/platform_detector.dart';
+import 'tivimate_backup_picker_screen.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/focusable_list_tile.dart';
 import '../../widgets/focused_scroll_scaffold.dart';
@@ -70,58 +72,9 @@ class _TivimateImportScreenState extends State<TivimateImportScreen> {
       _error = null;
     });
     try {
-      // 1.6.47 (issue #26): withData reads the bytes straight from the
-      // picker, so the file is usable even when the picker can't hand
-      // over a readable path (e.g. a Drive file that isn't downloaded
-      // locally). The path stays as the fallback.
-      final result = await FilePickerService.instance.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['tmb'],
-        withData: true,
-      );
-      if (result == null) return; // Cancelled (or picker already active).
-      final files = result.files;
-      if (files.isEmpty) {
-        // The picker answered but handed nothing over — a failed read,
-        // not a cancel.
-        appLogger.e('TiviMate import: picker returned no file');
-        if (mounted) setState(() => _error = t.settings.tivimateImportReadFailed);
-        return;
-      }
-      final file = files.first;
-      final Uint8List bytes;
-      if (file.bytes != null) {
-        bytes = file.bytes!;
-      } else {
-        final path = file.path;
-        if (path == null) {
-          // Neither bytes nor a path: the picker couldn't serve the file.
-          appLogger.e('TiviMate import: picked file has neither bytes nor a path');
-          if (mounted) setState(() => _error = t.settings.tivimateImportReadFailed);
-          return;
-        }
-        bytes = await File(path).readAsBytes();
-      }
-      // PBKDF2 100k is real work — decode + parse off the UI thread.
-      // 1.6.48 (issue #27): this MUST go through the top-level
-      // decodeTivimateBackupInIsolate, never an inline Isolate.run
-      // closure here — a closure made in this State carries the whole
-      // widget tree into the isolate message and Isolate.run throws
-      // "object is unsendable" before the file is even looked at.
-      final backup = await decodeTivimateBackupInIsolate(bytes);
-      if (!mounted) return;
-      final connections = await context.read<ConnectionRegistry>().list();
-      setState(() {
-        _backup = backup;
-        _iptvConnections = connections;
-        _step = _ImportStep.sources;
-        // Preselect the first importable source with favourites, and
-        // its auto-matched connection when there is one.
-        final importable = backup.sources.where((s) => s.importable && s.favorites.isNotEmpty).toList();
-        final first = importable.isEmpty ? null : importable.first;
-        _selectedSource = first;
-        _target = first == null ? null : matchTivimateSource(first, connections);
-      });
+      final bytes = await _readBackupBytes();
+      if (bytes == null) return; // Cancelled / backed out of the picker.
+      await _decodeAndShowSources(bytes);
     } on PlatformException catch (e, st) {
       // 1.6.47 (issue #26): the picker failing (e.g. unknown_path for a
       // file the provider can't serve) used to fall through to the
@@ -145,6 +98,102 @@ class _TivimateImportScreenState extends State<TivimateImportScreen> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// Reads the backup's bytes for [_pickFile]. On TV the in-app picker
+  /// runs directly (1.6.49 (b): the Streamer has no DocumentsUI, so the
+  /// system picker has nothing to handle it). Elsewhere the system
+  /// picker runs, falling back to the in-app picker when the device has
+  /// no app to handle it (`invalid_format_type`) instead of erroring.
+  /// Returns null when the user cancels or backs out.
+  Future<Uint8List?> _readBackupBytes() async {
+    bool isTv = false;
+    try {
+      isTv = (await TvDetectionService.getInstance()).isTV;
+    } catch (_) {
+      isTv = false;
+    }
+    if (isTv) return _readBackupBytesInApp();
+    try {
+      // 1.6.47 (issue #26): withData reads the bytes straight from the
+      // picker, so the file is usable even when the picker can't hand
+      // over a readable path (e.g. a Drive file that isn't downloaded
+      // locally). The path stays as the fallback.
+      final result = await FilePickerService.instance.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['tmb'],
+        withData: true,
+      );
+      if (result == null) return null; // Cancelled (or picker already active).
+      final files = result.files;
+      if (files.isEmpty) {
+        // The picker answered but handed nothing over — a failed read,
+        // not a cancel.
+        appLogger.e('TiviMate import: picker returned no file');
+        if (mounted) setState(() => _error = t.settings.tivimateImportReadFailed);
+        return null;
+      }
+      final file = files.first;
+      final Uint8List bytes;
+      if (file.bytes != null) {
+        bytes = file.bytes!;
+      } else {
+        final path = file.path;
+        if (path == null) {
+          // Neither bytes nor a path: the picker couldn't serve the file.
+          appLogger.e('TiviMate import: picked file has neither bytes nor a path');
+          if (mounted) setState(() => _error = t.settings.tivimateImportReadFailed);
+          return null;
+        }
+        bytes = await File(path).readAsBytes();
+      }
+      return bytes;
+    } on PlatformException catch (e) {
+      if (e.code == 'invalid_format_type') {
+        // No app can handle the system picker (no DocumentsUI) —
+        // fall back to the in-app browser instead of erroring.
+        appLogger.w('TiviMate import: no system picker available, falling back to the in-app browser');
+        return _readBackupBytesInApp();
+      }
+      rethrow;
+    }
+  }
+
+  /// The in-app picker step: pushes [TivimateBackupPickerScreen] and
+  /// reads the picked file's bytes. Null when the user backs out.
+  /// Sync read: a `.tmb` backup is small (tens of KB), and an async
+  /// read stalls the pick flow — the bytes must be in hand before the
+  /// isolate decode starts.
+  Future<Uint8List?> _readBackupBytesInApp() async {
+    final path = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => const TivimateBackupPickerScreen()),
+    );
+    if (path == null) return null;
+    return File(path).readAsBytesSync();
+  }
+
+  /// Decodes the backup's bytes and moves to the sources step
+  /// (1.6.48 (issue #27): this MUST go through the top-level
+  /// decodeTivimateBackupInIsolate, never an inline Isolate.run
+  /// closure here — a closure made in this State carries the whole
+  /// widget tree into the isolate message and Isolate.run throws
+  /// "object is unsendable" before the file is even looked at).
+  Future<void> _decodeAndShowSources(Uint8List bytes) async {
+    // PBKDF2 100k is real work — decode + parse off the UI thread.
+    final backup = await decodeTivimateBackupInIsolate(bytes);
+    if (!mounted) return;
+    final connections = await context.read<ConnectionRegistry>().list();
+    setState(() {
+      _backup = backup;
+      _iptvConnections = connections;
+      _step = _ImportStep.sources;
+      // Preselect the first importable source with favourites, and
+      // its auto-matched connection when there is one.
+      final importable = backup.sources.where((s) => s.importable && s.favorites.isNotEmpty).toList();
+      final first = importable.isEmpty ? null : importable.first;
+      _selectedSource = first;
+      _target = first == null ? null : matchTivimateSource(first, connections);
+    });
   }
 
   void _selectSource(TivimateSource source) {

@@ -164,6 +164,7 @@ final class _T1642FakePlayer implements Player {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     openCount++;
     openStartOnGlVo.add(startOnGlVo);

@@ -95,6 +95,7 @@ class _FakePlayer with PlayerStreamControllersMixin implements Player {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     openedMedia.add(media);
   }

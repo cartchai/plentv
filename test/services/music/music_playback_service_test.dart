@@ -272,6 +272,7 @@ class FakePlayer implements Player {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     final gate = _openGates.isEmpty ? null : _openGates.removeAt(0);
     if (gate != null) await gate.block();

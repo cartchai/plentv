@@ -1793,11 +1793,27 @@ class GuideTabState extends State<GuideTab>
     // State. The blocked branches above check mounted inside their
     // own blocks; this covers the open-breaker path.
     if (!mounted) return;
+    // 1.6.49: favourites first — the sweep starts the favourite rows'
+    // fetches before any non-favourite's, so the rows the user cares
+    // about fill in first. Stable within each half: the existing list
+    // order is kept, only the partition changes. With no favourites
+    // callback the order is unchanged (all fall in the second half).
+    final favoriteChannels = <LiveTvChannel>[];
+    final otherChannels = <LiveTvChannel>[];
+    for (final channel in widget.channels) {
+      if (widget.isFavoriteChannel?.call(channel) ?? false) {
+        favoriteChannels.add(channel);
+      } else {
+        otherChannels.add(channel);
+      }
+    }
+    final sweepChannels = [...favoriteChannels, ...otherChannels];
     var started = 0;
+    final startedKeys = <String>[];
     var skippedLoaded = 0;
     var skippedFailed = 0;
     var skippedInFlight = 0;
-    for (final channel in widget.channels) {
+    for (final channel in sweepChannels) {
       if (started >= _epgSweepChannelsPerPass) break;
       final scopeKey = liveTvChannelScopeKey(channel);
       if (_iptvEpgLoaded.contains(scopeKey)) {
@@ -1829,6 +1845,7 @@ class GuideTabState extends State<GuideTab>
           _mergedProgramsCache.remove(scopeKey);
           _ensureIptvEpg(channel, force: true);
           started++;
+          startedKeys.add(scopeKey);
           continue;
         }
         skippedLoaded++;
@@ -1845,6 +1862,7 @@ class GuideTabState extends State<GuideTab>
       if (_iptvSupportFor(channel) == null) continue;
       _ensureIptvEpg(channel);
       started++;
+      startedKeys.add(scopeKey);
     }
     _epgSweepPassesDone++;
     // 1.3.24 §67 F5: every pass logs — a pass that finds nothing to
@@ -1856,6 +1874,7 @@ class GuideTabState extends State<GuideTab>
       skippedFailed: skippedFailed,
       skippedInFlight: skippedInFlight,
       blockedByPlayback: false,
+      startedKeys: startedKeys,
     );
     if (_epgSweepPassesDone < _epgSweepMaxPasses && _hasUnfetchedEpgChannels()) {
       _scheduleEpgSweep();

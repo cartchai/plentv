@@ -244,6 +244,7 @@ class _RecordingLivePlayer implements Player {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {}
 
   @override

@@ -64,6 +64,7 @@ import '../live_tv_mini_player.dart';
 import '../live_tv_server_iteration.dart';
 import '../livetv_recording_actions.dart';
 import '../tabs/recordings_tab.dart';
+import 'cable_box_channel_programs_screen.dart';
 import 'cable_box_guide_menus.dart';
 import 'epg_completion_batcher.dart';
 
@@ -263,7 +264,7 @@ class _EpgCompletionRecord {
 }
 
 class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
-    with MountedSetStateMixin, WidgetsBindingObserver, SingleTickerProviderStateMixin {
+    with MountedSetStateMixin, WidgetsBindingObserver, TickerProviderStateMixin {
   // TiviMate 5.x measured palette / geometry (spec §2.2, §4.1): the
   // reference is 1920×1080; everything scales linearly from there.
   static const _background = Color(0xFF131619);
@@ -277,14 +278,18 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   /// Programme cells: 320 px per 30 min at 1920 wide.
   static const _slotWidthAt1920 = 320.0;
 
-  /// Channel rows: 64 px pitch at 1080 high.
-  static const _rowHeightAt1080 = 64.0;
+  /// Channel rows: 76 px pitch at 1080 high (1.6.49 F1: TiviMate's
+  /// pitch is ~75 px; the 64 px pitch packed ~2 extra rows in).
+  static const _rowHeightAt1080 = 76.0;
 
-  /// Channel column: number + logo tile + name.
-  static const _channelColumnWidthAt1920 = 360.0;
+  /// Channel column: number + logo tile + name (1.6.49 F4: 500 px at
+  /// 1920 wide — TiviMate's column is ~509 px; 360 px truncated
+  /// names ~45% earlier).
+  static const _channelColumnWidthAt1920 = 500.0;
 
-  /// Groups column width at 1920 wide.
-  static const _groupsWidthAt1920 = 480.0;
+  /// Groups column width at 1920 wide (1.6.49 F7: TiviMate's is
+  /// ~346 px; 480 px ate ~134 px more of the screen).
+  static const _groupsWidthAt1920 = 350.0;
 
   /// Preview window: 638×360 at 1920×1080 (~⅓ screen wide).
   static const _previewWidthAt1920 = 638.0;
@@ -511,6 +516,12 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   /// column leaves the tree in the same frame and the controller jumps
   /// back to 0, so there is no slide-out.
   late final AnimationController _groupsSlideController;
+  // 1.6.49 (g)-A: the tab open/close slide — the whole guide as one
+  // unit. Enter: from the right (~125 ms); exit: to the left
+  // (~250 ms). The tween is swapped per direction; the controller
+  // starts at the enter tween's begin (off-screen right).
+  late final AnimationController _slideController;
+  Tween<Offset> _slideTween = Tween(begin: const Offset(1, 0), end: Offset.zero);
   late final Animation<double> _groupsSlide;
   CableBoxGroup _selectedGroup = const CableBoxAllChannelsGroup();
   String? _expandedServerId;
@@ -576,7 +587,10 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   double get _guideSizeFactor => cableBoxGuideSizeFactor();
   double get _slotWidth => _slotWidthAt1920 * _wScale;
   double get _rowHeight => _rowHeightAt1080 * _guideSizeFactor * _hScale;
-  double get _channelColumnWidth => _channelColumnWidthAt1920 * _wScale;
+  // 1.6.49 F8: the size factor reaches the channel column too — on
+  // 1.6.48 it applied only to rows/logo/info-title/programme-text/
+  // groups-rows/menu-rows, so no size option could widen the column.
+  double get _channelColumnWidth => _channelColumnWidthAt1920 * _guideSizeFactor * _wScale;
   double get _groupsWidth => _groupsWidthAt1920 * _wScale;
   double get _previewWidth => _previewWidthAt1920 * _wScale;
   double get _previewHeight => _previewHeightAt1080 * _hScale;
@@ -620,6 +634,15 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     _selectedGroup = widget.initialFavorites ? const CableBoxFavoritesGroup() : const CableBoxAllChannelsGroup();
     _initTimeRange();
     _loadPrograms();
+    // 1.6.49 (g)-A: the guide slides in from the right when it
+    // becomes active (first mount here; tab return and fullscreen
+    // return replay it). The controller starts at the enter tween's
+    // begin (off-screen right) so the first frame already sits at
+    // the slide's start.
+    _slideController = AnimationController(vsync: this, duration: const Duration(milliseconds: 125));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) playEnterSlide();
+    });
     // 1.6.46 L2: bulk-warm the first ~40 rows from the persisted cache
     // (async, off the row builder) — servable rows appear on first
     // paint instead of trickling in one by one.
@@ -704,6 +727,32 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     _onEpgSweepShown();
   }
 
+  /// 1.6.49 (g)-A: slide the whole guide in from the right (~125 ms,
+  /// TiviMate's open) when the tab becomes active. Called on first
+  /// mount, on tab return (via the screen's onTabShown), and on
+  /// return from fullscreen. The guide always travels leftward on
+  /// exit — see [playExitSlide].
+  void playEnterSlide() {
+    if (!mounted) return;
+    _slideTween = Tween(begin: const Offset(1, 0), end: Offset.zero);
+    _slideController.duration = const Duration(milliseconds: 125);
+    _slideController.forward(from: 0);
+  }
+
+  /// 1.6.49 (g)-A: slide the whole guide out to the left (~250 ms,
+  /// TiviMate's close) as fullscreen opens. Runs concurrently with
+  /// the route push — the guide slides out under the entering
+  /// fullscreen page; the adopted player is not re-tuned (1.6.42
+  /// handoff). There is no exit slide on tab hide: the IndexedStack
+  /// hides the subtree the moment the tab goes inactive, so a slide
+  /// there would never be seen without delaying the tab switch.
+  void playExitSlide() {
+    if (!mounted) return;
+    _slideTween = Tween(begin: Offset.zero, end: const Offset(-1, 0));
+    _slideController.duration = const Duration(milliseconds: 250);
+    _slideController.forward(from: 0);
+  }
+
   @override
   void didUpdateWidget(CableBoxGuideScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -778,6 +827,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     _selectLongPressController.dispose();
     _longLeftTimer?.cancel();
     _groupsSlideController.dispose();
+    _slideController.dispose();
     _guideFocusNode.dispose();
     _gridVerticalController.dispose();
     _gridHorizontalController.removeListener(_syncGridToHeader);
@@ -851,6 +901,21 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   }
 
   bool _nowInWindow(DateTime now) => !now.isBefore(_gridStart) && now.isBefore(_gridEnd);
+
+  /// 1.6.49 (d): the guide is "off now" when the now-line is not
+  /// visible in the programme area — either now fell outside the 6 h
+  /// window entirely (the line is unmounted, [_nowLineX] null) or the
+  /// grid scrolled it out of the viewport. A controller with no
+  /// clients yet has no viewport to be off — that reads as "at now",
+  /// so BACK is never swallowed before first layout.
+  bool get _isOffNow {
+    final nowX = _nowLineX;
+    if (nowX == null) return true;
+    if (!_gridHorizontalController.hasClients) return false;
+    final offset = _gridHorizontalController.offset;
+    final viewport = _gridHorizontalController.position.viewportDimension;
+    return nowX < offset || nowX > offset + viewport;
+  }
 
   void _onNowTick() {
     if (!mounted) return;
@@ -989,10 +1054,13 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   }
 
   /// The programmes for a channel in the current window. REAL programmes
-  /// when there are any; for a settled-empty row, titled one-hour "No
-  /// information" blocks (TiviMate shows the same) instead of a blank
-  /// row. Failed/refused rows keep their notice and get no placeholders,
-  /// and a row still loading stays blank.
+  /// when there are any; otherwise titled one-hour "No information"
+  /// blocks (TiviMate shows the same) instead of a blank row — a row
+  /// whose fetch has not landed yet shows the blocks from the first
+  /// frame and fills in when it lands (1.6.49 (g)-B). Failed/refused
+  /// rows keep their notice and get no placeholders. A row that
+  /// already shows programmes keeps them: the transient-empty guard
+  /// lives in the completion flush (keepOld), not here.
   List<LiveTvProgram> _getProgramsForChannel(LiveTvChannel channel) {
     final programs = _programsByChannelScope[liveTvChannelScopeKey(channel)] ?? const <LiveTvProgram>[];
     if (programs.isNotEmpty) return programs;
@@ -1000,10 +1068,6 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     if (_iptvEpgFailed.contains(scopeKey) || _iptvEpgRefused.contains(scopeKey)) {
       return programs;
     }
-    final settledEmpty = _iptvSupportFor(channel) != null
-        ? _iptvEpgLoadedEmpty.contains(scopeKey)
-        : (_hasLoadedOnce && !widget.isLoading);
-    if (!settledEmpty) return programs;
     return _noInfoPlaceholders(channel, scopeKey);
   }
 
@@ -1584,6 +1648,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     // 100 ms — a pass that approaches the ANR line must name itself.
     final sweepWatch = Stopwatch()..start();
     var started = 0;
+    final startedKeys = <String>[];
     var skippedLoaded = 0;
     var skippedFailed = 0;
     var skippedInFlight = 0;
@@ -1592,9 +1657,25 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     // after the tail, instead of from index 0 every pass.
     final channels = _filteredChannels;
     final startIndex = _sweepStartIndex(channels.length);
-    for (var i = 0; i < channels.length; i++) {
+    final rotated = [
+      for (var i = 0; i < channels.length; i++) channels[(startIndex + i) % channels.length],
+    ];
+    // 1.6.49: favourites first — the rotated order above is partitioned
+    // so favourite rows start before any non-favourite, keeping the
+    // existing order inside each half. With no favourites callback the
+    // order is unchanged (all fall in the second half).
+    final favoriteChannels = <LiveTvChannel>[];
+    final otherChannels = <LiveTvChannel>[];
+    for (final channel in rotated) {
+      if (widget.isFavoriteChannel?.call(channel) ?? false) {
+        favoriteChannels.add(channel);
+      } else {
+        otherChannels.add(channel);
+      }
+    }
+    final sweepChannels = [...favoriteChannels, ...otherChannels];
+    for (final channel in sweepChannels) {
       if (started >= _epgSweepChannelsPerPass) break;
-      final channel = channels[(startIndex + i) % channels.length];
       final scopeKey = liveTvChannelScopeKey(channel);
       if (_iptvEpgLoaded.contains(scopeKey)) {
         if (_iptvEpgLoadedEmpty.contains(scopeKey) && !_iptvEpgLoadedEmptyRetried.contains(scopeKey)) {
@@ -1634,6 +1715,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
             _iptvEpgLoadedEmpty.remove(scopeKey);
             _ensureIptvEpg(channel);
             started++;
+            startedKeys.add(scopeKey);
             continue;
           }
           _iptvEpgLoadedEmptyRetried.add(scopeKey);
@@ -1641,6 +1723,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
           _iptvEpgLoadedEmpty.remove(scopeKey);
           _ensureIptvEpg(channel, force: true);
           started++;
+          startedKeys.add(scopeKey);
           continue;
         }
         skippedLoaded++;
@@ -1674,6 +1757,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       }
       _ensureIptvEpg(channel);
       started++;
+      startedKeys.add(scopeKey);
     }
     sweepWatch.stop();
     SlowOpLog.instance.record('epg-sweep-pass', sweepWatch.elapsedMilliseconds, detail: 'started=$started');
@@ -1686,6 +1770,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       skippedInFlight: skippedInFlight,
       blockedByPlayback: false,
       cacheOnly: cacheOnly,
+      startedKeys: startedKeys,
     );
     if (_epgSweepPassesDone < _epgSweepMaxPasses && _hasUnfetchedEpgChannels()) {
       // 1.6.46 L4: while playing, a cache-only pass that started
@@ -2082,6 +2167,15 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
         if (_focusZone == _CableBoxZone.preview) {
           setState(() => _focusZone = _CableBoxZone.grid);
           _focusVersionNotifier.value++;
+          return KeyEventResult.handled;
+        }
+        // 1.6.49 (d): BACK first returns to the current time when the
+        // guide is scrolled away from now — it does not back out yet.
+        // The jump reuses [_jumpToNow] (the same go-to-now the
+        // now-tick and long-LEFT use); a second BACK, already at now,
+        // continues the chain below (groups, then rail).
+        if (_isOffNow) {
+          _jumpToNow();
           return KeyEventResult.handled;
         }
         if (!_groupsOpen) {
@@ -2598,6 +2692,10 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       await _miniPlayer.stopForFullscreen();
       if (!mounted) return;
     }
+    // 1.6.49 (g)-A: the guide slides out to the left as fullscreen
+    // opens (concurrently with the push); the enter slide replays
+    // when the fullscreen route pops below.
+    playExitSlide();
     final handler = widget.debugFullscreenHandler;
     if (handler != null) {
       // Test seam: the handler stands in for the fullscreen screen —
@@ -2605,6 +2703,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       // player comes straight back, as if the screen had popped.
       await handler(channel, adopted);
       if (adopted != null) _miniPlayer.readoptPlayer(adopted.player, adopted.session);
+      playEnterSlide();
       return;
     }
     await navigateToLiveTv(
@@ -2627,6 +2726,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
               }
             },
     );
+    playEnterSlide();
   }
 
   Future<void> _resumePreview() async {
@@ -2762,7 +2862,16 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       // as the phone mini-player — a black root would cover the video).
       // Every section below paints its own #131619, so only the
       // preview rect itself is transparent while a channel plays.
-      child: Stack(
+      // 1.6.49 (g)-A: the whole guide slides as one unit (enter from
+      // the right, exit to the left) around the groups column's own
+      // 225 ms slide — Transform only, no layout.
+      child: AnimatedBuilder(
+        animation: _slideController,
+        builder: (context, child) {
+          final dx = _slideTween.evaluate(_slideController).dx * MediaQuery.sizeOf(context).width;
+          return Transform.translate(offset: Offset(dx, 0), child: child);
+        },
+        child: Stack(
         children: [
           // The whole guide shifts right as the groups column slides
           // in (TiviMate behaviour — the column never covers a static
@@ -2803,6 +2912,10 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                 dvrApplies: _dropdownTarget!.program == null
                     ? false
                     : _dvrApplies(_dropdownTarget!.channel, _dropdownTarget!.program!),
+                onWatchFromStart: _dropdownTarget!.program != null &&
+                        _canWatchFromStart(_dropdownTarget!.channel, _dropdownTarget!.program!)
+                    ? _onDropdownWatchFromStart
+                    : null,
                 onRecord: _onDropdownRecord,
                 onDescription: () {
                   final target = _dropdownTarget!;
@@ -2865,6 +2978,10 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                       widget.onHideChannel != null && _iptvSupportFor(_menuTarget!.channel) != null,
                   canAssignEpg: _iptvSupportFor(_menuTarget!.channel) != null,
                   onRecord: _onMenuRecord,
+                  onWatchFromStart: _menuTarget!.program != null &&
+                          _canWatchFromStart(_menuTarget!.channel, _menuTarget!.program!)
+                      ? _onMenuWatchFromStart
+                      : null,
                   onDescription: _onMenuDescription,
                   channelOptionsPage: _menuChannelOptionsPage,
                   onChannelOptionsPage: (page) => setState(() => _menuChannelOptionsPage = page),
@@ -2893,6 +3010,11 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                     _openExternalPlayerForMenu(channel);
                   },
                   canOpenExternalPlayer: _iptvSupportFor(_menuTarget!.channel) != null,
+                  onOpenChannelPrograms: () {
+                    final target = _menuTarget!;
+                    _closeOverlay();
+                    _openChannelPrograms(target.channel, target.program);
+                  },
                   onOpenSettings: () {
                     _closeOverlay();
                     _openSettingsForMenu();
@@ -2927,6 +3049,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
               onClose: _closeOverlay,
             ),
         ],
+      ),
       ),
     );
   }
@@ -3283,7 +3406,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                     '${DateFormat('EEEE, MMMM d').format(now)}  •  ${DateFormat('h:mm a').format(now)}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: _headerText, fontSize: 16 * _hScale, fontWeight: FontWeight.w600),
+                    style: TextStyle(color: _headerText, fontSize: 28 * _guideSizeFactor * _hScale, fontWeight: FontWeight.w600),
                   ),
                 );
               },
@@ -3307,7 +3430,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                               padding: EdgeInsets.only(left: 4 * _wScale, top: 12 * _hScale),
                               child: Text(
                                 DateFormat('h:mm a').format(_gridStart.add(Duration(minutes: _minutesPerSlot * i))),
-                                style: TextStyle(color: _headerText, fontSize: 16 * _hScale),
+                                style: TextStyle(color: _headerText, fontSize: 28 * _guideSizeFactor * _hScale),
                               ),
                             ),
                           ),
@@ -3438,6 +3561,39 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     );
   }
 
+  /// Watch from start applies when the programme has started and the
+  /// channel offers catch-up from its start — the same rule as the
+  /// detail popup. A future programme has nothing to catch up on yet.
+  bool _canWatchFromStart(LiveTvChannel channel, LiveTvProgram program) {
+    final beginsAt = program.beginsAt;
+    if (beginsAt == null) return false;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (beginsAt > now) return false;
+    return channel.offersCatchUpForProgramStart(beginsAt);
+  }
+
+  void _onDropdownWatchFromStart() {
+    final target = _dropdownTarget;
+    if (target == null || target.program?.beginsAt == null) return;
+    final channel = target.channel;
+    final program = target.program!;
+    _closeOverlay();
+    unawaited(
+      _tunePreview(channel, catchUpStartEpoch: program.beginsAt, catchUpProgrammeTitle: program.displayTitle),
+    );
+  }
+
+  void _onMenuWatchFromStart() {
+    final target = _menuTarget;
+    if (target == null || target.program?.beginsAt == null) return;
+    final channel = target.channel;
+    final program = target.program!;
+    _closeOverlay();
+    unawaited(
+      _tunePreview(channel, catchUpStartEpoch: program.beginsAt, catchUpProgrammeTitle: program.displayTitle),
+    );
+  }
+
   Future<void> _onDetailRecord() async {
     final target = _detailTarget;
     if (target == null || target.program == null) return;
@@ -3505,7 +3661,13 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     final target = _dropdownTarget;
     final showRecord =
         target?.program != null && _dvrApplies(target!.channel, target.program!);
-    final height = CableBoxProgramDropdown.estimatedHeight(showRecord: showRecord, hScale: _hScale);
+    final showWatchFromStart =
+        target?.program != null && _canWatchFromStart(target!.channel, target.program!);
+    final height = CableBoxProgramDropdown.estimatedHeight(
+      showRecord: showRecord,
+      showWatchFromStart: showWatchFromStart,
+      hScale: _hScale,
+    );
     final vOffset = _gridVerticalController.hasClients ? _gridVerticalController.offset : 0;
     final cellTop =
         _topBandHeight + _headerHeight + _statusStripHeight + _focusedRow * _rowHeight - vOffset;
@@ -3559,6 +3721,61 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       await ExternalPlayerService.launch(context: context, videoUrl: url);
     } finally {
       await session.discard();
+    }
+  }
+
+  /// 1.6.49 (g)-E: push the channel programme-list view for [channel],
+  /// focused on [initialProgram] (the menu's programme, if any).
+  void _openChannelPrograms(LiveTvChannel channel, LiveTvProgram? initialProgram) {
+    if (!mounted) return;
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => CableBoxChannelProgramsScreen(
+            channel: channel,
+            initialProgram: initialProgram,
+            loadPrograms: (from, to) => _loadChannelPrograms(channel, from, to),
+            onActivateProgram: (program) => _activateChannelProgram(channel, program),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Programmes for one channel over [from]..[to]: the IPTV per-channel
+  /// EPG fetch when the channel is IPTV, otherwise the server schedule
+  /// filtered to the channel.
+  Future<List<LiveTvProgram>> _loadChannelPrograms(LiveTvChannel channel, DateTime from, DateTime to) async {
+    final support = _iptvSupportFor(channel);
+    if (support != null) {
+      return support.fetchEpgForChannel(channel.key, from: from, to: to);
+    }
+    final client = _clientForChannel(channel);
+    if (client == null) return const [];
+    final programs = await client.liveTv.fetchSchedule(from: from, to: to).timeout(const Duration(seconds: 30));
+    final matching = programs.where((p) => liveTvProgramMatchesChannel(p, channel)).toList()
+      ..sort((a, b) => (a.beginsAt ?? 0).compareTo(b.beginsAt ?? 0));
+    return matching;
+  }
+
+  /// ENTER on a programme in the channel-list view: the guide's
+  /// activation — airing tunes live, a started programme with catch-up
+  /// tunes from its start. Future programmes have no action here (the
+  /// detail card already shows them); the view pops first so the tune
+  /// lands on the visible preview.
+  void _activateChannelProgram(LiveTvChannel channel, LiveTvProgram program) {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (program.isCurrentlyAiring) {
+      Navigator.of(context).maybePop();
+      _tuneOrFullscreen(channel);
+      return;
+    }
+    final beginsAt = program.beginsAt;
+    if (beginsAt != null && beginsAt <= now && channel.offersCatchUpForProgramStart(beginsAt)) {
+      Navigator.of(context).maybePop();
+      unawaited(
+        _tunePreview(channel, catchUpStartEpoch: beginsAt, catchUpProgrammeTitle: program.displayTitle),
+      );
     }
   }
 
@@ -3891,7 +4108,11 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                       '${row + 1}',
                       style: TextStyle(
                         color: isFocused ? Colors.black : Colors.white,
-                        fontSize: 16 * _hScale,
+                        // 1.6.49 F6: 24 px (paper: no source gives
+                        // TiviMate's number size; 24 is the
+                        // conservative step, confirm on device). The
+                        // 44 px number slot fits 2 digits at 24 px.
+                        fontSize: 24 * _guideSizeFactor * _hScale,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -3903,7 +4124,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                       channel.displayName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: isFocused ? Colors.black : Colors.white, fontSize: 18 * _hScale),
+                      style: TextStyle(color: isFocused ? Colors.black : Colors.white, fontSize: 28 * _guideSizeFactor * _hScale),
                     ),
                   ),
                   if (isFavorite)
@@ -4090,7 +4311,6 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     final width = math.max(8.0, right - left - 4 * _wScale);
     final isFocused = _focusZone == _CableBoxZone.grid && _hasFocus && _focusedRow == row && _focusedCell == cell;
     final isPast = end <= DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final isCurrent = program.isCurrentlyAiring;
     final showText = width > 60 * _wScale;
     return Positioned(
       left: left,
@@ -4127,14 +4347,22 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: isFocused ? Colors.black : Colors.white,
-                              fontSize: 20 * _guideSizeFactor * _hScale,
+                              fontSize: 28 * _guideSizeFactor * _hScale,
                               // 1.6.42: the line height is pinned, not the
-                              // font's natural one — at 20/15 px the two
-                              // lines must fit the 64 px row's 44 px
+                              // font's natural one — at 28/15 px the two
+                              // lines must fit the 76 px row's 56 px
                               // content box in every font (the test font
                               // runs taller than Roboto and overflowed).
+                              // 1.6.49 F3: 28 px title (×1.15 ≈ 32) +
+                              // 15 px summary (≈ 17) ≈ 49 px, fits the
+                              // 56 px box; it did NOT fit the old 44 px
+                              // box, which is why the title was 20 px.
                               height: 1.15,
-                              fontWeight: isCurrent ? FontWeight.w600 : FontWeight.w400,
+                              // 1.6.49 (g)-F: the now-airing title has
+                              // the same weight as every other programme
+                              // (w400) — TiviMate marks "now" only with
+                              // the now-line, not a semibold title.
+                              fontWeight: FontWeight.w400,
                             ),
                           ),
                         ),

@@ -114,9 +114,16 @@ class EpgCadenceLog {
     // 1.6.46 L1: the pass ran while the preview plays, starting only
     // rows the persisted cache can serve (no network).
     bool cacheOnly = false,
+    // 1.6.49: the scope keys the pass started, IN START ORDER — the
+    // observable that proves the favourites-first order (the starts
+    // themselves queue behind the pacer, so the raw fetch-call order
+    // mixes row-builder starts with sweep starts and cannot prove
+    // it). Empty when the pass started nothing: the line is then
+    // byte-identical to before.
+    List<String> startedKeys = const [],
   }) {
     final line =
-        'EPG-CADENCE sweep pass=$pass started=$started skippedLoaded=$skippedLoaded skippedFailed=$skippedFailed skippedInFlight=$skippedInFlight blockedByPlayback=$blockedByPlayback blockedByRefusal=$blockedByRefusal blockedByHidden=$blockedByHidden cacheOnly=$cacheOnly';
+        'EPG-CADENCE sweep pass=$pass started=$started skippedLoaded=$skippedLoaded skippedFailed=$skippedFailed skippedInFlight=$skippedInFlight blockedByPlayback=$blockedByPlayback blockedByRefusal=$blockedByRefusal blockedByHidden=$blockedByHidden cacheOnly=$cacheOnly${startedKeys.isEmpty ? '' : ' startedKeys=${startedKeys.join(',')}'}';
     try {
       appLogger.i(line);
     } catch (_) {

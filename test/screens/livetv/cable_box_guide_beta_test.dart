@@ -228,6 +228,7 @@ final class _FakePlayer implements Player {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     openCount++;
     events.add('open');
@@ -730,6 +731,67 @@ void main() {
     await harness.drainPendingEpg(tester);
   });
 
+  testWidgets('1.6.49 (g)-D dropdown for a future programme has no Watch from start', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // RIGHT twice: airing programme, then the future one.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    // A future programme has nothing to catch up on yet.
+    expect(find.text(t.liveTv.cableBox.programDescription), findsOneWidget);
+    expect(find.text(t.liveTv.cableBox.watchFromStart), findsNothing);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.49 (g)-D dropdown shows Watch from start first when offered', (tester) async {
+    var called = false;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final channel = LiveTvChannel(key: '100', title: 'Trex News', serverId: 'trex');
+    final program = LiveTvProgram(
+      title: 'Morning News',
+      beginsAt: now - 1800,
+      endsAt: now + 1800,
+    );
+    await tester.pumpWidget(
+      TranslationProvider(
+        child: MaterialApp(
+          home: Scaffold(
+            body: CableBoxProgramDropdown(
+              target: (channel: channel, program: program),
+              dvrApplies: false,
+              onWatchFromStart: () => called = true,
+              onRecord: () async {},
+              onDescription: () {},
+              onClose: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    // Watch from start leads the programme actions.
+    expect(find.text(t.liveTv.cableBox.watchFromStart), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text(t.liveTv.cableBox.watchFromStart)).dy,
+      lessThan(tester.getTopLeft(find.text(t.liveTv.cableBox.programDescription)).dy),
+    );
+    await tester.tap(find.text(t.liveTv.cableBox.watchFromStart));
+    await tester.pump();
+    expect(called, isTrue);
+  });
+
   testWidgets('long OK opens the context menu; favourite flips in place and filters Favorites', (tester) async {
     final harness = _CableBoxHarness();
     addTearDown(harness.dispose);
@@ -768,6 +830,85 @@ void main() {
     await tester.pump();
     expect(find.text('Trex News'), findsWidgets);
     expect(find.text('Trex Sports'), findsNothing);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.49 (g)-D long-OK menu offers Watch from start first and tunes from start', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Long-OK on the focused airing programme (Trex News, catch-up):
+    // RIGHT first — initial focus is the channel cell (no programme).
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await harness.longPressOk(tester);
+    expect(find.text(t.liveTv.cableBox.watchFromStart), findsOneWidget);
+    // First in the Programme section: above Program description.
+    expect(
+      tester.getTopLeft(find.text(t.liveTv.cableBox.watchFromStart)).dy,
+      lessThan(tester.getTopLeft(find.text(t.liveTv.cableBox.programDescription)).dy),
+    );
+
+    await tester.tap(find.text(t.liveTv.cableBox.watchFromStart));
+    await harness.settle(tester);
+    // Menu closed, preview tuned from the programme start.
+    expect(find.text(t.liveTv.cableBox.watchFromStart), findsNothing);
+    expect(harness.players.single.openCount, 1);
+    expect(harness.players.single.openedUris.single, contains('timeshift'));
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.49 (g)-D long-OK menu hides Watch from start without catch-up', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // RIGHT to the airing programme, DOWN to Trex Sports: airing,
+    // but the channel has no catch-up.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    await harness.longPressOk(tester);
+    expect(find.text(t.liveTv.cableBox.watchFromStart), findsNothing);
+    expect(find.text(t.liveTv.cableBox.programDescription), findsOneWidget);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.49 (g)-E long-OK menu opens the channel programme-list view', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    await harness.longPressOk(tester);
+    expect(find.text(t.liveTv.cableBox.channelProgrammes), findsOneWidget);
+    await tester.tap(find.text(t.liveTv.cableBox.channelProgrammes));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    // The full view: channel name on top, the airing programme listed.
+    expect(find.text('Trex News'), findsWidgets);
+    expect(find.text('Morning News'), findsWidgets);
+
+    // BACK returns to the guide.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(find.text(t.liveTv.cableBox.channelProgrammes), findsNothing);
 
     await harness.drainPendingEpg(tester);
   });
@@ -1154,21 +1295,22 @@ void main() {
     final before = tester.getTopLeft(find.text('Trex News').first).dx;
 
     // LEFT opens the column: at ~100 ms the grid is mid-slide —
-    // strictly between closed and the full 320 px shift. (The bare
-    // pump first lets the slide's ticker start at the current time;
-    // a timed pump straight after the key event would start it at
-    // the end of the jump, with 0 elapsed.)
+    // strictly between closed and the full shift (groups width 350 at
+    // 1080, i.e. ~233 px at this 720p viewport). (The bare pump first
+    // lets the slide's ticker start at the current time; a timed pump
+    // straight after the key event would start it at the end of the
+    // jump, with 0 elapsed.)
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     final mid = tester.getTopLeft(find.text('Trex News').first).dx;
     expect(mid, greaterThan(before));
-    expect(mid, lessThan(before + 320));
+    expect(mid, lessThan(before + 350 * 2 / 3));
 
-    // Settled by ~250 ms: the full 320 px shift.
+    // Settled by ~250 ms: the full shift.
     await tester.pump(const Duration(milliseconds: 150));
     final after = tester.getTopLeft(find.text('Trex News').first).dx;
-    expect(after, closeTo(before + 320, 2));
+    expect(after, closeTo(before + 350 * 2 / 3, 2));
 
     // Close is instant: one pump and the column is out of the tree.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
@@ -1210,7 +1352,7 @@ void main() {
     await harness.drainPendingEpg(tester);
   });
 
-  testWidgets('1.6.40 item 3: rows are 64px with 84x56 logo tiles', (tester) async {
+  testWidgets('1.6.40 item 3: rows are 76px with 84x56 logo tiles (1.6.49 sizing)', (tester) async {
     final harness = _CableBoxHarness();
     addTearDown(harness.dispose);
     await harness.init();
@@ -1219,10 +1361,11 @@ void main() {
     harness.completeProgrammes();
     await harness.settle(tester);
 
-    // Row pitch: adjacent channel cells sit 64 px apart.
+    // Row pitch: adjacent channel cells sit 76 px apart (1.6.49
+    // sizing, was 64).
     final y0 = tester.getTopLeft(find.text('Trex News')).dy;
     final y1 = tester.getTopLeft(find.text('Trex Sports')).dy;
-    expect(y1 - y0, closeTo(64, 1));
+    expect(y1 - y0, closeTo(76, 1));
     // Logo tile: 84x56 with a 6 px radius (initials fallback — no
     // thumbs in the harness).
     final tile = find.ancestor(of: find.text('TR'), matching: find.byType(Container));
@@ -1547,7 +1690,7 @@ void main() {
     await harness.drainPendingEpg(tester);
   });
 
-  testWidgets('1.6.42 programme title is 20px and summary 15px', (tester) async {
+  testWidgets('1.6.49 programme title is 28px and summary 15px', (tester) async {
     final harness = _CableBoxHarness();
     addTearDown(harness.dispose);
     await harness.init();
@@ -1556,15 +1699,15 @@ void main() {
     harness.completeProgrammes();
     await harness.settle(tester);
 
-    // The grid cell title is 20 px at 1080p; the info pane title
-    // (34 px) is the other 'Morning News' in the tree. (Sizes are
-    // compared with a tolerance: 20 * 720 / 1080 and 20 * (720 / 1080)
-    // differ in the last bit.)
+    // The grid cell title is 28 px at 1080p (1.6.49 F3, was 20 px);
+    // the info pane title (34 px) is the other 'Morning News' in
+    // the tree. (Sizes are compared with a tolerance: 28 * 720 / 1080
+    // and 28 * (720 / 1080) differ in the last bit.)
     final titleSizes = tester
         .widgetList<Text>(find.text('Morning News'))
         .map((t) => t.style?.fontSize ?? 0)
         .toList();
-    expect(titleSizes.any((s) => (s - 20 * 720 / 1080).abs() < 0.01), isTrue);
+    expect(titleSizes.any((s) => (s - 28 * 720 / 1080).abs() < 0.01), isTrue);
     expect(titleSizes.any((s) => (s - 34 * 720 / 1080).abs() < 0.01), isTrue);
     // The summary shows in the cell and in the info pane, both 15 px.
     final summarySizes = tester
@@ -1573,6 +1716,131 @@ void main() {
         .toList();
     expect(summarySizes, isNotEmpty);
     expect(summarySizes.every((s) => (s - 15 * 720 / 1080).abs() < 0.01), isTrue);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.49 (g)-F now-airing cell title is not semibold', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // The grid cell title for the now-airing programme ('Morning
+    // News', 28 px at 1080, ~18.67 px at this 720p viewport) has the
+    // same weight as every other programme (w400): TiviMate marks
+    // "now" only with the now-line. The info pane title (34 px at
+    // 1080) stays semibold — it is not the grid cell.
+    final cellTitles = tester
+        .widgetList<Text>(find.text('Morning News'))
+        .where((t) => ((t.style?.fontSize ?? 0) - 28 * 720 / 1080).abs() < 0.01)
+        .toList();
+    expect(cellTitles, isNotEmpty);
+    expect(cellTitles.every((t) => t.style?.fontWeight == FontWeight.w400), isTrue);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.49 (g)-B cold EPG: first frame shows No information, never a blank row', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await tester.pump();
+    // No EPG completed (cold start, sweep still idle): every visible
+    // row shows "No information" blocks from the first frame instead
+    // of sitting blank until its fetch lands.
+    expect(find.text(t.liveTv.cableBox.noInformation), findsWidgets);
+    expect(find.text('Trex News'), findsWidgets);
+    expect(find.text('Trex Sports'), findsWidgets);
+
+    // Let the sweep run out before teardown: wait until its fetches
+    // are in flight, complete them (cancelling their 15 s first-paint
+    // timers), then settle + drain like every other test here.
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.49 (g)-A guide slides in from the right on open (~125 ms)', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    // Right after pump the enter slide has started (0 ms elapsed):
+    // the whole guide sits one viewport-width to the right.
+    final enteringDx = tester.getTopLeft(find.text('Trex News').first).dx;
+    expect(enteringDx, greaterThan(1000));
+    // Past the ~125 ms enter: settled at its natural position.
+    await tester.pump(const Duration(milliseconds: 200));
+    final settledDx = tester.getTopLeft(find.text('Trex News').first).dx;
+    expect(settledDx, lessThan(200));
+    expect(settledDx, lessThan(enteringDx - 1000));
+
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.49 (g)-A exit slide moves the guide left and settles off-screen', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+    final settledDx = tester.getTopLeft(find.text('Trex News').first).dx;
+    expect(settledDx, lessThan(200));
+
+    final state = tester.state(find.byType(CableBoxGuideScreen));
+    (state as dynamic).playExitSlide();
+    await tester.pump();
+    // Mid-exit (~150 ms of 250 ms): moving left, past the start.
+    await tester.pump(const Duration(milliseconds: 150));
+    final midDx = tester.getTopLeft(find.text('Trex News').first).dx;
+    expect(midDx, lessThan(settledDx));
+    // Settled: one viewport-width to the left.
+    await tester.pump(const Duration(milliseconds: 200));
+    final exitDx = tester.getTopLeft(find.text('Trex News').first).dx;
+    expect(exitDx, closeTo(settledDx - 1280, 30));
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.49 (g)-A fullscreen round trip replays the enter slide', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Tune the focused channel (RIGHT to the airing programme, first
+    // OK retunes the preview), then second OK goes fullscreen (the
+    // seam stands in for the fullscreen screen and hands the player
+    // back, as if the screen had popped).
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await harness.settle(tester);
+    expect(harness.players.single.openCount, 1);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump(const Duration(milliseconds: 60));
+    // The round trip replayed the enter slide: mid-flight from the
+    // right (offset still clearly positive). Without the replay the
+    // guide would sit at the exit offset (negative) or at zero.
+    final midDx = tester.getTopLeft(find.text('Trex News').first).dx;
+    expect(midDx, greaterThan(100));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(tester.getTopLeft(find.text('Trex News').first).dx, lessThan(200));
+    expect(harness.fullscreenRequests.map((c) => c.displayName), ['Trex News']);
 
     await harness.drainPendingEpg(tester);
   });
@@ -2130,6 +2398,210 @@ void main() {
         if (!entry.value.isCompleted) entry.value.complete(const []);
       }
     }
+  });
+
+  // --- Guide sizing (1.6.49, DIAGNOSIS_GUIDE_SIZING F1–F8) ----------------
+  // Pumped at 1920×1080, so _wScale and _hScale are both 1.0 and the
+  // @1080 reference constants read off the tree exactly. Standard is
+  // the default size (live_tv_guide_size unset → 'standard').
+
+  testWidgets('1.6.49 guide sizing: header, channel name and number are 28/28/24px at Standard', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester, size: const Size(1920, 1080));
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // F2: the header date/clock and the 30-min timeline labels are
+    // 28 px — on the base they are 16 px.
+    expect(tester.widget<Text>(find.textContaining('•')).style?.fontSize, 28.0);
+    final timelineLabels = tester
+        .widgetList<Text>(
+          find.byWidgetPredicate(
+            (w) => w is Text && RegExp(r'^\d{1,2}:\d{2} [AP]M$').hasMatch(w.data ?? ''),
+          ),
+        )
+        .toList();
+    expect(timelineLabels, isNotEmpty);
+    expect(timelineLabels.map((t) => t.style?.fontSize).toSet(), {28.0});
+
+    // F5/F6: the channel name is 28 px and the row number 24 px — on
+    // the base they are 18 px and 16 px.
+    expect(tester.widget<Text>(find.text('Trex News')).style?.fontSize, 28.0);
+    expect(tester.widget<Text>(find.text('Trex Sports')).style?.fontSize, 28.0);
+    expect(tester.widget<Text>(find.text('1')).style?.fontSize, 24.0);
+    expect(tester.widget<Text>(find.text('2')).style?.fontSize, 24.0);
+
+    // F3: the programme cell title is 28 px (the info pane shows the
+    // same title at 34 px — the cell is the 28 px one).
+    final titleSizes = tester
+        .widgetList<Text>(find.text('Morning News'))
+        .map((t) => t.style?.fontSize ?? 0)
+        .toList();
+    expect(titleSizes.any((s) => (s - 28).abs() < 0.01), isTrue);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.49 guide sizing: 76px row pitch, 500px channel column, 350px groups column', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester, size: const Size(1920, 1080));
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // F1: row pitch — the two channel names sit exactly one pitch
+    // apart (base: 64 px).
+    final newsY = tester.getCenter(find.text('Trex News')).dy;
+    final sportsY = tester.getCenter(find.text('Trex Sports')).dy;
+    expect((sportsY - newsY).abs(), closeTo(76.0, 0.5));
+
+    // F4: the header's date box is the channel column width (base:
+    // 360 px).
+    final dateBox = tester
+        .widgetList<SizedBox>(
+          find.ancestor(of: find.textContaining('•'), matching: find.byType(SizedBox)),
+        )
+        .first;
+    expect(tester.getSize(find.byWidget(dateBox)).width, closeTo(500.0, 0.5));
+
+    // F7: the groups column is 350 px wide (base: 480 px). The
+    // column is only built while open, so LEFT opens it first (the
+    // remote path) and the slide settles before measuring.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final groupsColumn = tester
+        .widgetList<Positioned>(
+          find.ancestor(of: find.text('Groups'), matching: find.byType(Positioned)),
+        )
+        .first;
+    expect(tester.getSize(find.byWidget(groupsColumn)).width, closeTo(350.0, 0.5));
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.49 guide sizing: Large scales the header, channel name and column (F8)', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await SettingsService.instance.write(SettingsService.liveTvGuideSize, 'large');
+    await harness.pump(tester, size: const Size(1920, 1080));
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // F8: the factor reaches the header, the channel name/number and
+    // the column — on the base it reached none of these (16/18/360
+    // at every size).
+    expect(
+      tester.widget<Text>(find.textContaining('•')).style?.fontSize,
+      closeTo(28 * 1.125, 0.01),
+    );
+    expect(
+      tester.widget<Text>(find.text('Trex News')).style?.fontSize,
+      closeTo(28 * 1.125, 0.01),
+    );
+    expect(
+      tester.widget<Text>(find.text('1')).style?.fontSize,
+      closeTo(24 * 1.125, 0.01),
+    );
+    final dateBox = tester
+        .widgetList<SizedBox>(
+          find.ancestor(of: find.textContaining('•'), matching: find.byType(SizedBox)),
+        )
+        .first;
+    expect(tester.getSize(find.byWidget(dateBox)).width, closeTo(500 * 1.125, 0.5));
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  // --- BACK first returns to now (1.6.49 (d)) -----------------------------
+  // At 1280×720 the channel column is 500 × 1280/1920 ≈ 333 px and the
+  // guide opens with now at a third of the screen, so the now-line
+  // sits at ≈ 333 + 427 = 760 px from the left. Scrolled away, it
+  // slides under the channel column (dx < 333).
+
+  testWidgets('1.6.49 BACK in the guide first returns to now when scrolled away', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    double nowLineDx() => tester.getTopLeft(_nowLineFinder).dx;
+
+    // Sanity: the guide opens at now.
+    expect(_nowLineFinder, findsOneWidget);
+    expect(nowLineDx(), closeTo(760, 30));
+
+    // RIGHT across the programmes until now has scrolled away (the
+    // remote path — no test-only scrolling). Right past the last
+    // programme shifts the window +2 h, so now eventually leaves the
+    // 6 h window entirely and the now-line unmounts; before that it
+    // slides under the channel column. Either state is "off now".
+    var scrolledAway = false;
+    for (var i = 0; i < 10 && !scrolledAway; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final found = _nowLineFinder.evaluate();
+      scrolledAway = found.isEmpty || tester.getTopLeft(_nowLineFinder).dx < 333;
+    }
+    expect(scrolledAway, isTrue, reason: 'RIGHT must scroll now off-screen first');
+
+    // BACK #1: back to now — still in the guide, groups still closed.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(harness.navigateUpCalls, 0, reason: 'the first BACK stays in the guide');
+    expect(find.text('Groups'), findsNothing, reason: 'the first BACK does not open the groups column');
+    expect(_nowLineFinder, findsOneWidget);
+    expect(nowLineDx(), closeTo(760, 30), reason: 'the first BACK jumps the guide back to now');
+
+    // BACK #2: the existing chain resumes — groups opens.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Groups'), findsOneWidget, reason: 'the second BACK opens the groups column');
+    expect(harness.navigateUpCalls, 0);
+
+    // BACK #3: rail.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(harness.navigateUpCalls, 1, reason: 'the third BACK moves focus to the rail');
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.49 BACK at now backs out immediately', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Already at now: the first BACK opens the groups column, exactly
+    // as today — no go-to-now stage fires.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Groups'), findsOneWidget, reason: 'at now, the first BACK opens the groups column');
+    expect(harness.navigateUpCalls, 0);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(harness.navigateUpCalls, 1, reason: 'the second BACK moves focus to the rail');
+
+    await harness.drainPendingEpg(tester);
   });
 }
 

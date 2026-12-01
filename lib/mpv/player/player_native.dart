@@ -424,6 +424,7 @@ class PlayerNative extends PlayerBase {
     Duration timelineOffset = Duration.zero,
     bool startLivePlaylistFromBeginning = false,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     if (_nativeCoreUnavailable) return null;
     await _ensureInitialized();
@@ -466,6 +467,7 @@ class PlayerNative extends PlayerBase {
         externalSubtitles: externalSubtitles,
         startLivePlaylistFromBeginning: startLivePlaylistFromBeginning,
         startOnGlVo: startOnGlVo,
+        forceSoftwareDecode: forceSoftwareDecode,
       );
     } catch (_) {
       // Nothing loaded: no `start-file` will release the track-list gate, and
@@ -507,6 +509,7 @@ class PlayerNative extends PlayerBase {
     required List<SubtitleTrack>? externalSubtitles,
     required bool startLivePlaylistFromBeginning,
     required bool startOnGlVo,
+    required bool forceSoftwareDecode,
   }) async {
     if (!audioOnly) await setVisible(true);
 
@@ -725,6 +728,14 @@ class PlayerNative extends PlayerBase {
       // inside it (`mediacodec-copy`); the per-file policy arbiter can
       // still raise the vo (e.g. DV reshape to gpu-next) from here.
       if (startOnGlVo) ...const ['vo=gpu'],
+      // 1.6.49 (e, issue #30): the GL vo alone does not save a stream
+      // the plane rejected for software-decoded frames — the gpu VO's
+      // hwdec interop fails the same way (`Failed to create HW uploader
+      // for format yuv420p`) and no frame ever arrives. Decode in
+      // software for this file only, the core's own software-session
+      // route (gpu is its battle-tested GLES renderer). File-local,
+      // like `vo=gpu` above: the next tune decodes as before.
+      if (forceSoftwareDecode) ...const ['hwdec=no'],
       // 1.2.18 C-11: on phones, live 25 fps judders on a 120 Hz panel
       // (120/25 = 4.8 frames per frame). Resample the audio to lock
       // frames to vsync — the smooth-motion setup — for live opens

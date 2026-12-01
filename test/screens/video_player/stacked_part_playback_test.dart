@@ -301,6 +301,7 @@ class _StackedPlayer extends FakeSyncPlayer {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     opens.add((uri: media.uri, start: media.start, offset: timelineOffset, duration: timelineDuration));
     setPosition(media.start ?? timelineOffset);

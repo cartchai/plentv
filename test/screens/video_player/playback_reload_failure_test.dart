@@ -1355,6 +1355,7 @@ class _ReloadPlayer extends FakeSyncPlayer {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     openCalls++;
     final gate = openGate;

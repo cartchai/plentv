@@ -252,6 +252,20 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
   /// the user do anything with it, which is the whole point of #1732.
   bool get _hasDiagnostics => _logs.isNotEmpty || StartupDiagnosticsStore.pending != null;
 
+  /// Clear asks first: a stray tap used to wipe the debug log the user was
+  /// about to send, with no way back. Only a confirmed choice runs [_clearLogs].
+  Future<void> _confirmClearLogs() async {
+    final confirmed = await showConfirmDialog(
+      context,
+      title: t.logs.clearLogsConfirmTitle,
+      message: t.logs.clearLogsConfirmMessage,
+      confirmText: t.logs.clearLogsConfirm,
+      isDestructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    await _clearLogs();
+  }
+
   Future<void> _clearLogs() async {
     // The startup record is part of the same diagnostic payload, so clearing
     // logs drops it too, or it would silently reappear in the next upload.
@@ -703,7 +717,7 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
                   title: Text(t.logs.clearLogs, style: theme.textTheme.titleSmall),
                   subtitle: Text(t.logs.clearLogsDescription),
                   enabled: diagnostics,
-                  onTap: diagnostics ? _clearLogs : null,
+                  onTap: diagnostics ? _confirmClearLogs : null,
                 ),
                 // 1.2.19, L-56: scripted benchmark mode — the toggle the
                 // benchmark recorder reads through [BenchmarkMode].

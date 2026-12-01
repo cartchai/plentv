@@ -192,6 +192,8 @@ class PlayerAndroid extends PlayerBase with VideoRectSupport {
     Duration timelineOffset = Duration.zero,
     // 1.2.18 C-10: mpv-only hint; ExoPlayer has no vo to choose.
     bool startOnGlVo = false,
+    // 1.6.49 (e): mpv-only hint; ExoPlayer has no hwdec option to force.
+    bool forceSoftwareDecode = false,
   }) async {
     if (disposed) return;
     await _ensureInitialized();

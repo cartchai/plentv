@@ -224,6 +224,7 @@ final class _LagPlayer implements Player {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     if (play) _playing.add(true);
   }

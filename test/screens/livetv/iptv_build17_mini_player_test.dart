@@ -160,6 +160,7 @@ final class _RectFakePlayer extends Fake implements Player, VideoRectSupport {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     events.add('open');
     openCount++;

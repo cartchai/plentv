@@ -121,6 +121,7 @@ final class _FirstFrameFakePlayer implements Player {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     openCount++;
     // A new file resets the latch (start-file), like the real backend —

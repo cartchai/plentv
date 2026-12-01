@@ -137,6 +137,7 @@ final class _FakePlayer implements Player {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     openCount++;
     openedUris.add(media.uri);

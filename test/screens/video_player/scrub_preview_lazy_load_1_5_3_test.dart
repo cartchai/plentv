@@ -268,6 +268,7 @@ class _LazyPlayer extends FakeSyncPlayer {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     opens.add(media.uri);
     setPosition(media.start ?? timelineOffset);

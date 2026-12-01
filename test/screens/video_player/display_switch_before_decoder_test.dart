@@ -275,6 +275,7 @@ class _HeldDecoderPlayer extends FakeSyncPlayer {
     Duration timelineOffset = Duration.zero,
     // Fork's Player.open carries this (1.2.18 C-10); the fake ignores it.
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     events.add(play ? 'open playing' : 'open paused');
     beginOpen();

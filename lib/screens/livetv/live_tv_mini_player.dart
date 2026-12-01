@@ -786,6 +786,14 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
         isLive: true,
         isIptv: client?.backend == MediaBackend.m3u || client?.backend == MediaBackend.xtream,
         startOnGlVo: startOnGlVo,
+        // 1.6.49 (e, issue #30): a GL-vo open alone does not show a
+        // picture for a stream the plane rejected — the 1.6.46 M3 retry
+        // proved it: `vo=gpu` with hardware decode still on never
+        // presents a frame on the Streamer (the gpu VO's hwdec interop
+        // fails for the software-decoded frames, same as the plane).
+        // Decode in software for this file whenever the preview opens
+        // on the GL vo (memo'd channel or M3 retry).
+        forceSoftwareDecode: startOnGlVo,
       );
     } catch (e) {
       if (generation != _generation) return;

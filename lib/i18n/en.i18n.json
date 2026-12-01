@@ -585,6 +585,11 @@
     "tivimateImportSkipped": "${count} skipped:",
     "tivimateImportSkippedAmbiguous": "name matched ${count} channels",
     "tivimateImportSkippedNotFound": "no match in this connection",
+    "tivimateImportPickBackupTitle": "Choose a backup file",
+    "tivimateImportPickBackupEmpty": "No backup files found in Downloads or on attached storage.",
+    "tivimateImportPickBackupRefresh": "Refresh",
+    "tivimateImportPickBackupAllowAccess": "Allow access to files",
+    "tivimateImportPickBackupAllowAccessDescription": "PlenTV needs access to your files to list your TiviMate backups. Open settings and turn on \"Allow access to all files\", then come back here.",
     "guideSize": "Guide size",
     "guideSizeCompact": "Compact",
     "guideSizeStandard": "Standard",
@@ -1728,6 +1733,9 @@
     "changelog2343": [
       "New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you"
     ],
+    "changelog2368": [
+      "Fixed: tapping Clear logs on the Logs screen no longer wipes the logs straight away — it now asks first, so a stray tap can't lose the debug log you were about to send. New: on Android TV, choosing a TiviMate backup file no longer fails when the TV has no file picker — the app now shows its own list of backup files from Downloads and attached storage instead, and picking one imports exactly as before. Also new: the TV guide now loads your favourite channels' listings first, so favourite rows fill in before the rest; pressing BACK while the guide is showing another time jumps back to now first instead of leaving the guide; and the guide's preview now shows a picture on streams whose picture format the TV rejects, instead of staying black with sound. The guide is also bigger and easier to read on the TV: taller rows, bigger header, programme and channel text, a wider channel column and a narrower groups column, and the Compact, Standard and Large sizes now reach the header, channel names and columns too. Also new in the guide: it slides in from the right when you open it and out to the left when you go fullscreen; rows show 'No information' straight away instead of sitting blank while their listings load; the long-OK menu and programme menu now offer Watch from start for programmes that have already started on a catch-up channel; there is a new Channel programmes view that lists a channel's programmes day by day with a date column on the right; and the programme playing now no longer shows in bold. Nothing else changes."
+    ],
     "changelog2367": [
       "Fixed: importing your TiviMate favourites no longer fails straight away with \"Couldn't open that file.\" — the backup is now read on a background thread in a way that doesn't trip over the import screen itself, which was what made every import fail before the file was even looked at. A good backup now opens to its list of sources as it should. Nothing else changes."
     ],
@@ -2343,6 +2351,9 @@
     "uploadLogsDescription": "Sends your debug log — redacted on this device first — to our GitHub repo as an issue, so it comes to us instead of the app maker's server",
     "copyLogsDescription": "Copies the newest log lines to the clipboard",
     "clearLogsDescription": "Clears the on-screen log buffer",
+    "clearLogsConfirmTitle": "Clear logs?",
+    "clearLogsConfirmMessage": "This deletes all saved logs and can't be undone.",
+    "clearLogsConfirm": "Clear logs",
     "shareAutoDump": "Share",
     "autoDumpTapToShare": "Tap to share the saved file"
   },
@@ -2631,6 +2642,7 @@
       "removeFromFavorites": "Remove from Favorites",
       "hideChannel": "Hide channel",
       "channelOptions": "Channel options",
+      "channelProgrammes": "Channel programmes",
       "assignEpg": "Assign EPG",
       "manageVisibility": "Manage visibility",
       "recordings": "Recordings",
@@ -2654,6 +2666,7 @@
     "now": "Now",
     "today": "Today",
     "tomorrow": "Tomorrow",
+    "yesterday": "Yesterday",
     "midnight": "Midnight",
     "overnight": "Overnight",
     "morning": "Morning",

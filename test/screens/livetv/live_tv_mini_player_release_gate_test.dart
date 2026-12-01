@@ -112,6 +112,7 @@ final class _ReleaseRecordingPlayer implements Player {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     openedUris.add(media.uri);
     events.add('open:${media.uri}');

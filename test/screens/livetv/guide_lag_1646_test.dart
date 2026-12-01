@@ -225,6 +225,7 @@ final class _LagPlayer implements Player {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     if (play) _playing.add(true);
   }
@@ -805,10 +806,13 @@ void main() {
       await harness.pumpBeta(tester);
       // Adjacent channel titles sit exactly one row apart (the grid
       // uses itemExtent _rowHeight), so their centre distance IS the
-      // row height. The name also appears in the info pane at 34px —
-      // the row name is 18px, so filter by size.
+      // row height. The name also appears in the info pane — the row
+      // name is 28px at 1080 (1.6.49 sizing) against the info pane's
+      // 34px, so at this viewport (2/3 scale) the row name is ~18.7px
+      // standard / 21px large and the info pane ~22.7px: filter below
+      // 22px to keep the row name at both sizes and exclude the pane.
       Finder rowName(String title) => find.byWidgetPredicate(
-        (w) => w is Text && w.data == title && (w.style?.fontSize ?? 0) < 20,
+        (w) => w is Text && w.data == title && (w.style?.fontSize ?? 0) < 22,
       );
 
       double rowHeight() {
@@ -819,7 +823,8 @@ void main() {
 
       expect(SettingsService.instance.read(SettingsService.liveTvGuideSize), 'standard');
       final standardHeight = rowHeight();
-      expect(standardHeight, closeTo(64 * 2 / 3, 0.5));
+      // 1.6.49 sizing: row pitch 76 at 1080 (was 64).
+      expect(standardHeight, closeTo(76 * 2 / 3, 0.5));
 
       // The preview is playing while the size flips.
       IptvPlaybackActivity.instance.markPlaying();
@@ -827,7 +832,8 @@ void main() {
       await SettingsService.instance.write(SettingsService.liveTvGuideSize, 'large');
       await tester.pump();
 
-      expect(rowHeight(), closeTo(72 * 2 / 3, 0.5), reason: 'the guide re-layouts the moment the pref flips');
+      // Large is 76 * 1.125 = 85.5 at 1080.
+      expect(rowHeight(), closeTo(85.5 * 2 / 3, 0.5), reason: 'the guide re-layouts the moment the pref flips');
       expect(rowHeight(), greaterThan(standardHeight));
       expect(IptvPlaybackActivity.instance.isPlaying, isTrue, reason: 'the flip must not stop playback');
       expect(harness.api.epgCalls, callsBefore, reason: 'the re-layout must not re-fetch the guide');

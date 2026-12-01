@@ -613,6 +613,7 @@ class _FailingOpenLivePlayer extends _LiveMediaSessionPlayer {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     opened++;
     if (opened == 1) errors.add(const PlayerError('stream failed'));
@@ -775,6 +776,7 @@ class _CadenceLivePlayer extends _LiveMediaSessionPlayer {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     events.add(play ? 'open playing' : 'open paused');
     _cadence = cadences[Uri.parse(media.uri).pathSegments.last.split('.').first];

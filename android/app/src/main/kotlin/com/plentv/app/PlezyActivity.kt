@@ -3,6 +3,7 @@ package com.plentv.app
 import android.app.ActivityManager
 import android.app.AppOpsManager
 import android.app.PictureInPictureParams
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -11,8 +12,10 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.AudioManager
 import android.net.ConnectivityManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -665,6 +668,31 @@ class PlezyActivity : FlutterActivity() {
   }
 
   /**
+   * Open the system all-files-access settings page for this app
+   * (1.6.49 (b): the in-app .tmb picker's one-time grant). The
+   * per-app page (`package:` Uri) first, the bare page as a fallback
+   * when the device has no per-app page; false when neither exists.
+   */
+  private fun openAllFilesAccessSettings(): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+    return try {
+      startActivity(
+        Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
+          data = Uri.parse("package:$packageName")
+        },
+      )
+      true
+    } catch (_: ActivityNotFoundException) {
+      try {
+        startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        true
+      } catch (_: ActivityNotFoundException) {
+        false
+      }
+    }
+  }
+
+  /**
    * Metered / Data Saver state of the active network (1.2.19, L-42:
    * large-download gate). `isActiveNetworkMetered` needs no permission;
    * Data Saver is `restrictBackgroundStatus` (API 24+). Both read as
@@ -1180,6 +1208,21 @@ class PlezyActivity : FlutterActivity() {
         }
         "getNetworkMeteredState" -> result.success(getNetworkMeteredState())
         "getVideoDecodeCapabilities" -> result.success(MediaCodecQuery.hardwareVideoDecodeSupport())
+        // 1.6.49 (b): all-files access for the in-app .tmb picker —
+        // the Streamer has no DocumentsUI, so the picker lists
+        // Downloads directly and needs MANAGE_EXTERNAL_STORAGE. The
+        // settings page exists on Android TV and needs no DocumentsUI.
+        // Below API 30 there is no all-files-access gate, so access
+        // reads as granted. UNPROVEN: no local Kotlin compile in this
+        // VM (Gradle daemon OOMs) — CI compile is the proof.
+        "isExternalStorageManager" -> {
+          if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            result.success(true)
+          } else {
+            result.success(Environment.isExternalStorageManager())
+          }
+        }
+        "openAllFilesAccessSettings" -> result.success(openAllFilesAccessSettings())
         "getBackgroundWorkSignals" -> result.success(
           BackgroundWorkClassifier.toMap(BackgroundWorkDiagnostics.read(this))
         )

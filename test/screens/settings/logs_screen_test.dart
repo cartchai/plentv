@@ -976,4 +976,153 @@ void main() {
     expect(find.text(t.messages.debugLogExported), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  group('clear logs confirmation (1.6.49)', () {
+    late DeviceInfoPlugin deviceInfo;
+
+    setUp(() async {
+      // The Export test above calls resetSharedPreferencesForTest(), whose
+      // tearDown nulls the SettingsService singleton setUpAll built — so
+      // this group re-initialises it per test, the same init setUpAll does.
+      // Without this the SettingSwitchTile throws "has not been
+      // initialized" when the whole file runs (in isolation the group
+      // passes because nothing before it reset the singleton).
+      resetSharedPreferencesForTest();
+      SettingsService.resetForTesting();
+      await SettingsService.getInstance();
+      // Same mocks as the sibling groups: without them _loadDeviceInfo's
+      // PackageInfo.fromPlatform / DeviceInfoPlugin.linuxInfo throw
+      // MissingPluginException async and fail the test from underneath.
+      // The exception only ever surfaced in the longest test here (the
+      // confirm one, with its real-time windows) — the others finished
+      // before the async load threw, so they passed by luck of timing.
+      // The mocked plugin instance must be handed to the screen: the
+      // screen's default instance calls the real channel, and the map
+      // the channel handler returns does not cast to LinuxDeviceInfo.
+      PackageInfo.setMockInitialValues(
+        appName: 'PlenTV',
+        packageName: 'com.plezy.test',
+        version: '1.2.3',
+        buildNumber: '45',
+        buildSignature: '',
+      );
+      deviceInfo = DeviceInfoPlugin.setMockInitialValues(
+        linuxDeviceInfo: LinuxDeviceInfo(
+          name: 'Test Linux',
+          id: 'test-linux',
+          prettyName: 'Test Linux',
+          machineId: 'test-machine',
+        ),
+      );
+      const deviceInfoChannel = MethodChannel('dev.fluttercommunity.plus/device_info');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(deviceInfoChannel, (call) async {
+        return <String, dynamic>{
+          'computerName': 'test-mac',
+          'hostName': 'test-mac.local',
+          'arch': 'arm64',
+          'model': 'Mac15,3',
+          'modelName': 'Mac',
+          'kernelVersion': 'test',
+          'osRelease': '15.0',
+          'majorVersion': 15,
+          'minorVersion': 0,
+          'patchVersion': 0,
+          'activeCPUs': 8,
+          'memorySize': 16 * 1024 * 1024 * 1024,
+          'cpuFrequency': 0,
+          'systemGUID': 'test-guid',
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(deviceInfoChannel, null));
+    });
+
+    Future<void> pumpLogs(WidgetTester tester) async {
+      await tester.pumpWidget(
+        TranslationProvider(
+          child: InputModeTracker(
+            child: MaterialApp(
+              initialRoute: '/logs',
+              routes: {'/': (_) => const Scaffold(), '/logs': (_) => LogsScreen(deviceInfoPlugin: deviceInfo)},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> openClearDialog(WidgetTester tester) async {
+      // Seed before pumping: Clear is only enabled (and a disabled
+      // ListTile cannot take focus or taps) when there are diagnostics.
+      appLogger.i('clear-confirm seed line');
+      await pumpLogs(tester);
+      expect(find.textContaining('clear-confirm seed line', findRichText: true), findsOneWidget);
+
+      await tester.tap(find.text(t.logs.clearLogs));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('tapping Clear logs asks first and leaves the logs alone', (tester) async {
+      await openClearDialog(tester);
+
+      expect(find.text(t.logs.clearLogsConfirmTitle), findsOneWidget);
+      expect(find.text(t.logs.clearLogsConfirmMessage), findsOneWidget);
+      expect(find.textContaining('clear-confirm seed line', findRichText: true), findsOneWidget);
+    });
+
+    testWidgets('Cancel dismisses the dialog with the logs intact', (tester) async {
+      await openClearDialog(tester);
+
+      await tester.tap(find.text(t.common.cancel));
+      await tester.pumpAndSettle();
+
+      expect(find.text(t.logs.clearLogsConfirmTitle), findsNothing);
+      expect(find.textContaining('clear-confirm seed line', findRichText: true), findsOneWidget);
+    });
+
+    testWidgets('BACK dismisses the dialog with the logs intact', (tester) async {
+      await openClearDialog(tester);
+
+      // System back: pops the dialog route, not the screen underneath.
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      expect(find.text(t.logs.clearLogsConfirmTitle), findsNothing);
+      expect(find.textContaining('clear-confirm seed line', findRichText: true), findsOneWidget);
+      expect(find.byType(LogsScreen), findsOneWidget);
+    });
+
+    testWidgets('confirming clears the logs', (tester) async {
+      await openClearDialog(tester);
+
+      await tester.tap(find.text(t.logs.clearLogsConfirm));
+      // _clearLogs awaits StartupDiagnosticsStore.clear(): real async disk
+      // I/O, so each real await needs a real-time window plus a pump.
+      for (var i = 0; i < 3; i++) {
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        });
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+
+      expect(find.text(t.logs.clearLogsConfirmTitle), findsNothing);
+      expect(find.textContaining('clear-confirm seed line', findRichText: true), findsNothing);
+      expect(find.text(t.messages.logsCleared), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Enter on the open dialog picks Cancel, not the destructive Clear', (tester) async {
+      // The destructive choice must never be the default-focused one: the
+      // dialog autofocuses Cancel, so a Select/Enter press dismisses
+      // without clearing.
+      await openClearDialog(tester);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+
+      expect(find.text(t.logs.clearLogsConfirmTitle), findsNothing);
+      expect(find.textContaining('clear-confirm seed line', findRichText: true), findsOneWidget);
+    });
+  });
 }

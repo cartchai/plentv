@@ -119,6 +119,14 @@ abstract class Player {
     // plane. mpv still tries hardware decode inside the GL vo
     // (`mediacodec-copy`); only the failed plane attempt is skipped.
     bool startOnGlVo = false,
+    // 1.6.49 (e, issue #30): decode this file in software (`hwdec=no`)
+    // as well. A GL-vo open alone does not fix a stream the plane
+    // rejected for software-decoded frames — the Streamer's H.264 has no
+    // hardware decoder, so the gpu VO's hwdec interop fails the same way
+    // the plane did and no frame ever arrives. Only the mini-player
+    // passes this, together with [startOnGlVo]; it is per-file, so no
+    // other tune inherits it.
+    bool forceSoftwareDecode = false,
   });
 
   /// Start or resume playback.

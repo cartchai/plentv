@@ -135,9 +135,13 @@ KeyEventResult cableBoxOverlayKeyEvent(
 
 // --- Future-programme dropdown -------------------------------------------
 
-/// Anchored menu under the focused future programme: Record (when a DVR
-/// applies) and Program description. Positioned by the screen under the
-/// focused cell; the screen's tap-outside barrier closes it.
+enum _DropdownAction { watchFromStart, record, description }
+
+/// Anchored menu under the focused programme: Watch from start (when
+/// the programme has started and the channel offers catch-up), Record
+/// (when a DVR applies) and Program description. Positioned by the
+/// screen under the focused cell; the screen's tap-outside barrier
+/// closes it.
 class CableBoxProgramDropdown extends StatefulWidget {
   const CableBoxProgramDropdown({
     super.key,
@@ -146,6 +150,7 @@ class CableBoxProgramDropdown extends StatefulWidget {
     required this.onRecord,
     required this.onDescription,
     required this.onClose,
+    this.onWatchFromStart,
   });
 
   final CableBoxMenuTarget target;
@@ -154,14 +159,22 @@ class CableBoxProgramDropdown extends StatefulWidget {
   final VoidCallback onDescription;
   final VoidCallback onClose;
 
+  /// Null hides the row: Watch from start only applies to a programme
+  /// that has started on a catch-up channel.
+  final VoidCallback? onWatchFromStart;
+
   static const double widthAt1920 = 480;
   static const double _rowHeightAt1080 = 64;
   static const double _verticalPaddingAt1080 = 8;
 
   /// The height the screen needs to clamp the anchor: rows × row height
   /// + padding, at the current vertical scale. Must match [build].
-  static double estimatedHeight({required bool showRecord, required double hScale}) {
-    final rows = (showRecord ? 1 : 0) + 1;
+  static double estimatedHeight({
+    required bool showRecord,
+    required bool showWatchFromStart,
+    required double hScale,
+  }) {
+    final rows = (showWatchFromStart ? 1 : 0) + (showRecord ? 1 : 0) + 1;
     return (rows * _rowHeightAt1080 + 2 * _verticalPaddingAt1080) * hScale;
   }
 
@@ -193,7 +206,19 @@ class _CableBoxProgramDropdownState extends State<CableBoxProgramDropdown> {
     super.dispose();
   }
 
-  int get _rowCount => (widget.dvrApplies ? 1 : 0) + 1;
+  int get _rowCount => _actions.length;
+
+  /// The rows in display order (1.6.49 (g)-D: Watch from start leads
+  /// the programme actions, as in TiviMate). The key handler and the
+  /// build both read this list, so the focused index can never drift
+  /// from the row it activates.
+  List<_DropdownAction> get _actions {
+    final actions = <_DropdownAction>[];
+    if (widget.onWatchFromStart != null) actions.add(_DropdownAction.watchFromStart);
+    if (widget.dvrApplies) actions.add(_DropdownAction.record);
+    actions.add(_DropdownAction.description);
+    return actions;
+  }
 
   KeyEventResult _handleKeyEvent(FocusNode _, KeyEvent event) {
     return cableBoxOverlayKeyEvent(event, widget.onClose, (event) {
@@ -208,10 +233,13 @@ class _CableBoxProgramDropdownState extends State<CableBoxProgramDropdown> {
         return KeyEventResult.handled;
       }
       if (key.isSelectKey && event is KeyDownEvent) {
-        if (widget.dvrApplies && _focusedIndex == 0) {
-          unawaited(widget.onRecord());
-        } else {
-          widget.onDescription();
+        switch (_actions[_focusedIndex.clamp(0, _rowCount - 1)]) {
+          case _DropdownAction.watchFromStart:
+            widget.onWatchFromStart?.call();
+          case _DropdownAction.record:
+            unawaited(widget.onRecord());
+          case _DropdownAction.description:
+            widget.onDescription();
         }
         return KeyEventResult.handled;
       }
@@ -224,29 +252,42 @@ class _CableBoxProgramDropdownState extends State<CableBoxProgramDropdown> {
     final wScale = _wScale(context);
     final hScale = _hScale(context);
     final rows = <Widget>[];
-    var index = 0;
-    if (widget.dvrApplies) {
-      rows.add(
-        _DropdownRow(
-          icon: Symbols.fiber_manual_record_rounded,
-          iconColor: Colors.red,
-          label: t.liveTv.cableBox.record,
-          focused: _focusedIndex == index,
-          height: CableBoxProgramDropdown._rowHeightAt1080 * hScale,
-          onTap: () => unawaited(widget.onRecord()),
-        ),
-      );
-      index++;
+    final actions = _actions;
+    for (var index = 0; index < actions.length; index++) {
+      switch (actions[index]) {
+        case _DropdownAction.watchFromStart:
+          rows.add(
+            _DropdownRow(
+              icon: Symbols.restart_alt_rounded,
+              label: t.liveTv.cableBox.watchFromStart,
+              focused: _focusedIndex == index,
+              height: CableBoxProgramDropdown._rowHeightAt1080 * hScale,
+              onTap: () => widget.onWatchFromStart?.call(),
+            ),
+          );
+        case _DropdownAction.record:
+          rows.add(
+            _DropdownRow(
+              icon: Symbols.fiber_manual_record_rounded,
+              iconColor: Colors.red,
+              label: t.liveTv.cableBox.record,
+              focused: _focusedIndex == index,
+              height: CableBoxProgramDropdown._rowHeightAt1080 * hScale,
+              onTap: () => unawaited(widget.onRecord()),
+            ),
+          );
+        case _DropdownAction.description:
+          rows.add(
+            _DropdownRow(
+              icon: Symbols.description_rounded,
+              label: t.liveTv.cableBox.programDescription,
+              focused: _focusedIndex == index,
+              height: CableBoxProgramDropdown._rowHeightAt1080 * hScale,
+              onTap: widget.onDescription,
+            ),
+          );
+      }
     }
-    rows.add(
-      _DropdownRow(
-        icon: Symbols.description_rounded,
-        label: t.liveTv.cableBox.programDescription,
-        focused: _focusedIndex == index,
-        height: CableBoxProgramDropdown._rowHeightAt1080 * hScale,
-        onTap: widget.onDescription,
-      ),
-    );
     return Focus(
       focusNode: _focusNode,
       onKeyEvent: _handleKeyEvent,
@@ -611,6 +652,7 @@ class CableBoxContextMenu extends StatefulWidget {
     required this.canAssignEpg,
     required this.onRecord,
     required this.onDescription,
+    this.onWatchFromStart,
     required this.channelOptionsPage,
     required this.onChannelOptionsPage,
     required this.onSearch,
@@ -620,6 +662,7 @@ class CableBoxContextMenu extends StatefulWidget {
     required this.onOpenRecordings,
     required this.onOpenExternalPlayer,
     required this.canOpenExternalPlayer,
+    required this.onOpenChannelPrograms,
     required this.onOpenSettings,
     required this.onClose,
   });
@@ -636,6 +679,10 @@ class CableBoxContextMenu extends StatefulWidget {
   final bool canAssignEpg;
   final Future<void> Function() onRecord;
   final VoidCallback onDescription;
+
+  /// Null hides the row: Watch from start only applies to a programme
+  /// that has started on a catch-up channel.
+  final VoidCallback? onWatchFromStart;
   final bool channelOptionsPage;
   final ValueChanged<bool> onChannelOptionsPage;
   final VoidCallback onSearch;
@@ -649,6 +696,9 @@ class CableBoxContextMenu extends StatefulWidget {
   /// URLs need a live session the external player cannot keep.
   final void Function(LiveTvChannel channel) onOpenExternalPlayer;
   final bool canOpenExternalPlayer;
+
+  /// Open the channel programme-list view (1.6.49 (g)-E).
+  final VoidCallback onOpenChannelPrograms;
 
   /// Open the app settings.
   final VoidCallback onOpenSettings;
@@ -778,6 +828,20 @@ class _CableBoxContextMenuState extends State<CableBoxContextMenu> {
 
     if (target.program != null) {
       entries.add(_MenuHeader(t.liveTv.cableBox.programSection));
+      // 1.6.49 (g)-D: Watch from start leads the programme actions
+      // (TiviMate order), shown only when the programme has started
+      // on a catch-up channel. Open in external player stays in the
+      // channel section below (1.6.42 item-8 gap): a programme-less
+      // cell still needs it.
+      if (widget.onWatchFromStart != null) {
+        entries.add(
+          _MenuRow(
+            label: t.liveTv.cableBox.watchFromStart,
+            icon: Symbols.restart_alt_rounded,
+            onActivate: () => widget.onWatchFromStart!(),
+          ),
+        );
+      }
       if (widget.dvrApplies) {
         entries.add(
           _MenuRow(
@@ -798,6 +862,15 @@ class _CableBoxContextMenuState extends State<CableBoxContextMenu> {
     }
 
     entries.add(_MenuHeader(t.liveTv.cableBox.channelSection));
+    // 1.6.49 (g)-E: the channel programme-list view, first in the
+    // channel section — the same place TiviMate opens its browser.
+    entries.add(
+      _MenuRow(
+        label: t.liveTv.cableBox.channelProgrammes,
+        icon: Symbols.list_rounded,
+        onActivate: widget.onOpenChannelPrograms,
+      ),
+    );
     // 1.6.42 (item-8 gap): the external-player row used to live under
     // the programme gate above, so a programme-less channel cell showed
     // no way to open it. It is a channel action, not a programme one —

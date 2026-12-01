@@ -364,6 +364,7 @@ class _ObservedPlayer extends FakeSyncPlayer {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     openCalls++;
     setPosition(media.start ?? Duration.zero);

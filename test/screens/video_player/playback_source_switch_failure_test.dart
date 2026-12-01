@@ -345,6 +345,7 @@ class _SwitchPlayer extends FakeSyncPlayer {
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
     bool startOnGlVo = false,
+    bool forceSoftwareDecode = false,
   }) async {
     openedUrls.add(media.uri);
     setPosition(media.start ?? Duration.zero);
