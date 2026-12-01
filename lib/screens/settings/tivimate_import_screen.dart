@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:isolate';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -104,7 +103,12 @@ class _TivimateImportScreenState extends State<TivimateImportScreen> {
         bytes = await File(path).readAsBytes();
       }
       // PBKDF2 100k is real work — decode + parse off the UI thread.
-      final backup = await Isolate.run(() => decodeAndParseTivimateBackup(bytes));
+      // 1.6.48 (issue #27): this MUST go through the top-level
+      // decodeTivimateBackupInIsolate, never an inline Isolate.run
+      // closure here — a closure made in this State carries the whole
+      // widget tree into the isolate message and Isolate.run throws
+      // "object is unsendable" before the file is even looked at.
+      final backup = await decodeTivimateBackupInIsolate(bytes);
       if (!mounted) return;
       final connections = await context.read<ConnectionRegistry>().list();
       setState(() {

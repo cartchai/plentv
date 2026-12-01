@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
@@ -136,13 +137,26 @@ class TivimateParseException implements Exception {
 /// (TiviMate 5.3.3).
 const int kTivimateSupportedUserVersion = 60;
 
+/// Decode + parse a `.tmb` backup on a background isolate.
+///
+/// This MUST stay a top-level function taking the bytes as its only
+/// argument — never a closure made inside the import screen. A closure
+/// created in `_TivimateImportScreenState._pickFile` shares a context
+/// with the `setState` closures there, so it carries the whole widget
+/// tree (and its unsendable `_AsyncCompleter`) into the isolate
+/// message and `Isolate.run` throws before the file is even looked at
+/// (issue #27, 1.6.47: "object is unsendable"). A top-level function's
+/// context holds only its parameter — the bytes — which are sendable.
+Future<TivimateBackup> decodeTivimateBackupInIsolate(Uint8List tmbBytes) =>
+    Isolate.run(() => decodeAndParseTivimateBackup(tmbBytes));
+
 /// Decode a `.tmb` file and parse it into a [TivimateBackup].
 ///
 /// Top-level so the UI can run it in an isolate (PBKDF2 100k is real
-/// work): `Isolate.run(() => decodeAndParseTivimateBackup(bytes))`.
-/// The decrypted database is deleted before returning; on any failure
-/// the temp files are deleted too and a plain-language exception is
-/// thrown ([TmbDecodeException] / [TivimateParseException]).
+/// work) — see [decodeTivimateBackupInIsolate]. The decrypted database
+/// is deleted before returning; on any failure the temp files are
+/// deleted too and a plain-language exception is thrown
+/// ([TmbDecodeException] / [TivimateParseException]).
 TivimateBackup decodeAndParseTivimateBackup(Uint8List tmbBytes) {
   final zipBytes = TmbCodec.decode(tmbBytes);
   // 1.6.47 (issue #26): the ZIP decode used to throw ArchiveException /

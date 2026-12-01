@@ -1728,6 +1728,9 @@
     "changelog2343": [
       "New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you"
     ],
+    "changelog2367": [
+      "Fixed: importing your TiviMate favourites no longer fails straight away with \"Couldn't open that file.\" — the backup is now read on a background thread in a way that doesn't trip over the import screen itself, which was what made every import fail before the file was even looked at. A good backup now opens to its list of sources as it should. Nothing else changes."
+    ],
     "changelog2366": [
       "Fixed: importing your TiviMate favourites no longer fails with just \"Couldn't open that file.\" when the backup can't be read — the app now says what went wrong instead. If it can't reach the file where it sits, it tells you to move it to the Downloads folder and pick it again; a backup whose channel list is stored in an older form, or whose file inside can't be opened, now gets its own plain message too. The file is also read straight from the picker now, so it works even when the picker can't hand over a file path. And if anything still goes wrong, the debug log records what happened instead of staying silent. Nothing else changes."
     ],

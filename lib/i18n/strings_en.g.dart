@@ -4402,6 +4402,9 @@ class Translations$about$en {
 	List<String> get changelog2343 => [
 		'New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you',
 	];
+	List<String> get changelog2367 => [
+		'Fixed: importing your TiviMate favourites no longer fails straight away with "Couldn\'t open that file." — the backup is now read on a background thread in a way that doesn\'t trip over the import screen itself, which was what made every import fail before the file was even looked at. A good backup now opens to its list of sources as it should. Nothing else changes.',
+	];
 	List<String> get changelog2366 => [
 		'Fixed: importing your TiviMate favourites no longer fails with just "Couldn\'t open that file." when the backup can\'t be read — the app now says what went wrong instead. If it can\'t reach the file where it sits, it tells you to move it to the Downloads folder and pick it again; a backup whose channel list is stored in an older form, or whose file inside can\'t be opened, now gets its own plain message too. The file is also read straight from the picker now, so it works even when the picker can\'t hand over a file path. And if anything still goes wrong, the debug log records what happened instead of staying silent. Nothing else changes.',
 	];
@@ -12540,6 +12543,7 @@ extension on Translations {
 			'about.changelog2329.3' => 'New: movie pages now show Rotten Tomatoes, IMDb, TMDB, Metacritic and Letterboxd scores, like Plex does',
 			'about.changelog2329.4' => 'Fixed: the Discover banner and Continue Watching cards now show the show\'s art instead of a black panel',
 			'about.changelog2343.0' => 'New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you',
+			'about.changelog2367.0' => 'Fixed: importing your TiviMate favourites no longer fails straight away with "Couldn\'t open that file." — the backup is now read on a background thread in a way that doesn\'t trip over the import screen itself, which was what made every import fail before the file was even looked at. A good backup now opens to its list of sources as it should. Nothing else changes.',
 			'about.changelog2366.0' => 'Fixed: importing your TiviMate favourites no longer fails with just "Couldn\'t open that file." when the backup can\'t be read — the app now says what went wrong instead. If it can\'t reach the file where it sits, it tells you to move it to the Downloads folder and pick it again; a backup whose channel list is stored in an older form, or whose file inside can\'t be opened, now gets its own plain message too. The file is also read straight from the picker now, so it works even when the picker can\'t hand over a file path. And if anything still goes wrong, the debug log records what happened instead of staying silent. Nothing else changes.',
 			'about.changelog2365.0' => 'New: you can now import your TiviMate favourites from a TiviMate backup file (.tmb) — pick the file, pick which of your TiviMate lists to take favourites from, and the app matches each favourite to the same channel on your connected service and adds it to your PlenTV favourites, telling you about any it could not match instead of guessing. Your TiviMate login inside the file is never saved or sent anywhere, and the unlocked backup is deleted straight after the import. Also new: the Live TV settings now have their own cable-box-guide section holding the beta switch, a Compact, Standard or Large guide size that applies straight away while the preview keeps playing, and the Default tab choice, which moved there from the main Live TV options. Also fixed: the TV guide now fills in its programme listings while the preview is playing instead of waiting for it to stop — it warms up from your saved listings when it opens and fetches the rows you scroll to first — and pressing BACK now leaves the guide search box and Assign EPG instead of getting stuck there. The mini player also waits for the decoder to be ready before it starts a channel, retries on a fresh player if the picture format is rejected, and its Retry and Watch in full screen buttons can now be reached with the remote. Nothing else changes, and the beta is still off unless you turn it on.',
 			'about.changelog2364.0' => 'New: if the app dies while starting on a Fire TV Stick, the next debug log can now say which step it died on — the app marks each step after it loads your saved details, gives each step a time limit instead of hanging, and writes down crashes in its own Android code that used to leave no record at all. This update does not fix the Fire Stick launch crash itself; it makes the next crash explain itself. The Fire TV app tile also shows a bigger, brighter TV mark that fills the tile. Also new: bare network rows in the guide (ABC, FOX, NBC, CBS and the rest) now fill themselves in from the national feed automatically — the app picks the feed entry with a full evening of programmes instead of one town\'s local station, and keeps the pick until you change it. And the app now quietly watches itself for lag and freezes: it notes what it was doing when the guide, search, programme listings, preview or Assign EPG got stuck, keeps the previous run\'s notes when it restarts, and the debug log now says plainly when no crash trace was saved instead of leaving that part blank. Also fixed: opening Assign EPG on a channel no longer freezes the app — the list of matching guide entries is now worked out once and off the screen\'s own thread instead of being re-scored over and over inside the sort, and typing in the picker no longer re-checks every entry per keystroke. Searching in the beta guide stays responsive when you hold Down — the results are worked out once per search instead of re-scanning the whole channel list on every press — and pressing arrows while a pop-up is open no longer moves the guide underneath it. When the guide opens and a lot of programme listings arrive at once, they now land together in one update instead of one by one, so the guide settles instead of stuttering. Nothing about how the app feels or looks changes, and the beta is still off unless you turn it on.',
@@ -13012,9 +13016,9 @@ extension on Translations {
 			'explore.watchlistUpdateFailed' => 'Couldn\'t update watchlist',
 			'explore.watchlistNoMatch' => 'Couldn\'t match this item to a watchlist',
 			'explore.notInLibrary' => 'Not in your library',
-			'explore.inTheseLibraries' => 'In these libraries',
 			_ => null,
 		} ?? switch (path) {
+			'explore.inTheseLibraries' => 'In these libraries',
 			'explore.checkingLibrary' => 'Checking your library...',
 			'explore.libraryCheckFailed' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(n, one: 'Couldn\'t check ${n} server', other: 'Couldn\'t check ${n} servers', ), 
 			'explore.emptyTitle' => 'Nothing here yet',
@@ -13526,9 +13530,9 @@ extension on Translations {
 			'downloads.retryDownload' => 'Retry download',
 			'downloads.downloadQueued' => 'Download queued',
 			'downloads.downloadResumed' => 'Download resumed',
-			'downloads.serverErrorBitrate' => 'Server error: file may exceed the remote bitrate limit',
 			_ => null,
 		} ?? switch (path) {
+			'downloads.serverErrorBitrate' => 'Server error: file may exceed the remote bitrate limit',
 			'downloads.storageFull' => 'Downloads stopped to protect available storage. Free some space or choose another download location, then retry.',
 			'downloads.storageUnavailable' => 'Downloads stopped because available storage could not be checked. Check the download location, then retry.',
 			'downloads.episodesQueued' => ({required Object count}) => '${count} episodes queued for download',
@@ -14040,9 +14044,9 @@ extension on Translations {
 			'addServer.urlsPointToDifferentServers' => ({required Object product}) => 'These URLs point to different ${product} servers',
 			'addServer.urlDoesNotMatchServer' => ({required Object product}) => 'This URL does not match the ${product} server',
 			'addServer.redirectUnsupported' => 'The server redirected to an unsupported URL',
-			'addServer.redirectDifferentHost' => ({required Object product}) => 'The server redirected to a different host. Enter the final ${product} URL directly.',
 			_ => null,
 		} ?? switch (path) {
+			'addServer.redirectDifferentHost' => ({required Object product}) => 'The server redirected to a different host. Enter the final ${product} URL directly.',
 			'addServer.redirectInsecure' => 'The server redirected from HTTPS to an insecure URL',
 			'addServer.redirectUnsupportedEnterFinal' => ({required Object product}) => 'The server redirected to an unsupported URL. Enter the final ${product} URL directly.',
 			'addServer.addM3uTitle' => 'Add M3U playlist',
