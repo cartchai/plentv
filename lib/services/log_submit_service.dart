@@ -71,9 +71,16 @@ class SubmittedLogIssue {
 /// when the Worker answers with a non-2xx status or no issue link.
 /// [endpointOverride] exists for tests (and for the Logs screen's seam);
 /// production callers pass nothing and use [logSubmitEndpoint].
+/// [userDescription] is the owner's own note about what the log is for
+/// (typed after long-pressing Submit on the Logs screen). It is redacted
+/// with the same rules as the log, then placed at the very top of the
+/// issue body, above the log fence, under its own heading — verbatim
+/// apart from redaction. Null or blank means no section, exactly as
+/// before.
 Future<SubmittedLogIssue> submitDiagnosticLog({
   required String title,
   required String logText,
+  String? userDescription,
   Iterable<String> sensitiveValues = const [],
   MediaServerHttpClient? client,
   String? endpointOverride,
@@ -83,7 +90,10 @@ Future<SubmittedLogIssue> submitDiagnosticLog({
     throw StateError('Log submit is not configured in this build.');
   }
   final redacted = redactDiagnosticLogForSubmit(logText, extraSensitiveValues: sensitiveValues);
-  final body = buildLogSubmitBody(redacted);
+  final redactedDescription = userDescription == null
+      ? null
+      : redactDiagnosticLogForSubmit(userDescription, extraSensitiveValues: sensitiveValues);
+  final body = buildLogSubmitBody(redacted, userDescription: redactedDescription);
   // The client throws MediaServerHttpException when the answer body
   // cannot be decoded (e.g. a Cloudflare HTML error page) — fold that
   // into the same StateError the status check below throws, so callers
@@ -118,13 +128,30 @@ Future<SubmittedLogIssue> submitDiagnosticLog({
 /// Builds the GitHub issue body for a redacted log: the log in a code
 /// fence, trimmed to [maxLogSubmitBytes], plus a one-line footer saying
 /// it was redacted on-device. Pure function — unit-tested.
-String buildLogSubmitBody(String redactedLog, {int maxBytes = maxLogSubmitBytes}) {
+///
+/// When [userDescription] is non-blank it is placed first, under its own
+/// heading and outside the fence so it reads before the log, and the log
+/// payload is trimmed to leave room for it — the whole body stays within
+/// [maxBytes] plus the fence and footer.
+String buildLogSubmitBody(String redactedLog, {int maxBytes = maxLogSubmitBytes, String? userDescription}) {
   const separator = '\n---\n';
   final splitAt = redactedLog.indexOf(separator);
   final header = splitAt < 0 ? '' : redactedLog.substring(0, splitAt + separator.length);
   final logs = splitAt < 0 ? redactedLog : redactedLog.substring(splitAt + separator.length);
-  final payload = constrainDiagnosticPayload(header: header, logs: logs, maxBytes: maxBytes);
-  return '```\n$payload\n```\n\n_Submitted from PlenTV. The log was redacted on this device before sending._';
+  final description = userDescription?.trim();
+  // Cap the note so a pasted essay cannot crowd the log out of the body.
+  final capped = description == null || description.isEmpty
+      ? null
+      : description.length > 2000
+      ? description.substring(0, 2000)
+      : description;
+  final section = capped == null ? '' : 'What I was doing / what to look for:\n$capped\n\n';
+  final payload = constrainDiagnosticPayload(
+    header: header,
+    logs: logs,
+    maxBytes: maxBytes - utf8.encode(section).length,
+  );
+  return '$section```\n$payload\n```\n\n_Submitted from PlenTV. The log was redacted on this device before sending._';
 }
 
 /// Trims [logs] from the front so `header + logs` fits [maxBytes], keeping

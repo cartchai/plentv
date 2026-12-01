@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../../i18n/strings.g.dart';
 import '../../services/tivimate/tivimate_backup_files.dart';
+import '../../utils/app_logger.dart';
 import '../../utils/formatters.dart';
+import '../../utils/platform_detector.dart';
+import '../../utils/snackbar_helper.dart';
 import '../../widgets/focusable_list_tile.dart';
 import '../../widgets/focused_scroll_scaffold.dart';
 
@@ -13,13 +16,25 @@ import '../../widgets/focused_scroll_scaffold.dart';
 /// intent has nothing to handle it and the TiviMate import fails
 /// before the app ever sees a file. This screen lists the `.tmb`
 /// files in Downloads (first) and any attached USB/SD volume, and
-/// pops with the picked file's path — the import screen then reads
-/// the bytes and feeds the SAME decode path as the system picker.
+/// pops with the picked file's path — the import screen then decodes
+/// from that path (1.6.50: never from the bytes).
 ///
 /// No search, no delete/rename, no general file-manager features.
 /// Popping with BACK (or the app-bar back) returns null: cancelled.
 /// The list refreshes when the app resumes, so a grant made in the
 /// system settings page shows up on return without reopening.
+///
+/// 1.6.50 (c): the 1.6.49 build opened the WRONG settings action —
+/// the all-apps list, which ignores the package Uri — so the user had
+/// to dig to PlenTV's own toggle himself. The native side now opens
+/// the per-app page (`ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`
+/// with a `package:` Uri); this screen logs the check, the deep link
+/// and the return re-check, and says plainly when the page cannot be
+/// opened at all. The layout is also TV-sized now: 1.6.49 rendered
+/// phone-density rows and text (14 px body, 53 px dense rows) on a
+/// 960×540 TV screen — no overflow, just too small to read from the
+/// couch — so on TV the rows are taller and the text bigger, while
+/// phones keep the exact 1.6.49 sizes.
 class TivimateBackupPickerScreen extends StatefulWidget {
   const TivimateBackupPickerScreen({super.key});
 
@@ -49,6 +64,11 @@ class _TivimateBackupPickerScreenState extends State<TivimateBackupPickerScreen>
   Future<void> _refresh() async {
     final hasAccess = await TivimateBackupFiles.hasAllFilesAccess();
     final files = hasAccess ? await TivimateBackupFiles.listBackupFiles() : const <TivimateBackupFile>[];
+    // 1.6.50 (c): the 1.6.49 log carried zero picker-flow lines, so a
+    // user stuck on this screen left nothing to diagnose — the check
+    // and the count land in the log on every refresh, including the
+    // resume re-check after a settings trip.
+    appLogger.i('TiviMate picker: all-files access=$hasAccess, ${files.length} backup(s) listed');
     if (!mounted) return;
     setState(() {
       _loading = false;
@@ -57,8 +77,31 @@ class _TivimateBackupPickerScreenState extends State<TivimateBackupPickerScreen>
     });
   }
 
+  /// The one-tap trip to PlenTV's own all-files-access switch. The
+  /// app cannot flip the switch itself — Android only lets the user
+  /// do that, on that page — but the page is the exact switch, not a
+  /// list to dig through, and coming back re-checks access (see
+  /// [_refresh] on resume). A page that cannot be opened at all says
+  /// so instead of silently doing nothing.
+  Future<void> _openAccessSettings() async {
+    appLogger.i('TiviMate picker: opening all-files-access settings for this app');
+    final opened = await TivimateBackupFiles.openAllFilesAccessSettings();
+    appLogger.i('TiviMate picker: all-files-access settings opened=$opened');
+    if (!opened && mounted) {
+      showErrorSnackBar(context, t.settings.tivimateImportPickBackupAllowAccessFailed);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    // TV-sized rows and text (1.6.50 (c)); phones keep the 1.6.49 sizes.
+    final isTv = PlatformDetector.isTV();
+    final descriptionStyle = isTv ? theme.textTheme.titleMedium : theme.textTheme.bodyMedium;
+    final titleStyle = isTv ? theme.textTheme.titleMedium : theme.textTheme.titleSmall;
+    final subtitleStyle = isTv ? theme.textTheme.bodyMedium : theme.textTheme.bodySmall;
+    final tilePadding = isTv ? const EdgeInsets.symmetric(horizontal: 16, vertical: 10) : null;
+
     return FocusedScrollScaffold(
       title: Text(t.settings.tivimateImportPickBackupTitle),
       slivers: [
@@ -71,16 +114,14 @@ class _TivimateBackupPickerScreenState extends State<TivimateBackupPickerScreen>
                 padding: const EdgeInsets.all(16),
                 child: Text(
                   t.settings.tivimateImportPickBackupAllowAccessDescription,
-                  style: TextStyle(color: Theme.of(context).textTheme.bodyMedium?.color),
+                  style: descriptionStyle,
                 ),
               ),
               FocusableListTile(
-                title: Text(t.settings.tivimateImportPickBackupAllowAccess),
-                onTap: () async {
-                  await TivimateBackupFiles.openAllFilesAccessSettings();
-                  // The grant lands in the system settings page; the
-                  // list re-checks on resume (see _refresh).
-                },
+                title: Text(t.settings.tivimateImportPickBackupAllowAccess, style: titleStyle),
+                dense: !isTv,
+                contentPadding: tilePadding,
+                onTap: _openAccessSettings,
               ),
             ],
           )
@@ -89,10 +130,15 @@ class _TivimateBackupPickerScreenState extends State<TivimateBackupPickerScreen>
             children: [
               Padding(
                 padding: const EdgeInsets.all(16),
-                child: Text(t.settings.tivimateImportPickBackupEmpty),
+                child: Text(
+                  t.settings.tivimateImportPickBackupEmpty,
+                  style: descriptionStyle,
+                ),
               ),
               FocusableListTile(
-                title: Text(t.settings.tivimateImportPickBackupRefresh),
+                title: Text(t.settings.tivimateImportPickBackupRefresh, style: titleStyle),
+                dense: !isTv,
+                contentPadding: tilePadding,
                 onTap: () {
                   setState(() => _loading = true);
                   _refresh();
@@ -106,8 +152,13 @@ class _TivimateBackupPickerScreenState extends State<TivimateBackupPickerScreen>
             itemBuilder: (context, index) {
               final file = _files[index];
               return FocusableListTile(
-                title: Text(_basename(file.path)),
-                subtitle: Text('${ByteFormatter.formatBytes(file.sizeBytes)} • ${file.folderName}'),
+                title: Text(_basename(file.path), style: titleStyle),
+                subtitle: Text(
+                  '${ByteFormatter.formatBytes(file.sizeBytes)} • ${file.folderName}',
+                  style: subtitleStyle,
+                ),
+                dense: !isTv,
+                contentPadding: tilePadding,
                 onTap: () => Navigator.of(context).pop(file.path),
               );
             },

@@ -1,15 +1,15 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:typed_data';
 
-import 'package:archive/archive.dart';
+import 'package:flutter/foundation.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import '../../connection/connection.dart';
 import '../../models/livetv_channel.dart';
 import '../../utils/url_utils.dart';
 import 'tmb_codec.dart';
+import 'zip_stream_extract.dart';
 
 /// Parse a decoded TiviMate backup and match its favourites against
 /// PlenTV connections and catalogs.
@@ -137,74 +137,111 @@ class TivimateParseException implements Exception {
 /// (TiviMate 5.3.3).
 const int kTivimateSupportedUserVersion = 60;
 
-/// Decode + parse a `.tmb` backup on a background isolate.
+/// Test seam (the `AutoDumpService.debugExternalDirectoryOverride`
+/// pattern): when set, the decode's temp dirs are created under this
+/// root instead of [Directory.systemTemp]. The test VM's /tmp is a
+/// 512 MB tmpfs shared with the flutter tool's own temp dir (~335 MB
+/// while a test run is compiling), so a 120 MB decode ENOSPCs there
+/// under parallel runs; the app's own cache dir — what systemTemp is
+/// on-device — has no such cap. Production never sets this.
+@visibleForTesting
+String? debugTivimateTempRoot;
+
+Directory _createImportTempDir() {
+  final root = debugTivimateTempRoot;
+  if (root == null) return Directory.systemTemp.createTempSync('tivimate-import-');
+  Directory(root).createSync(recursive: true);
+  return Directory(root).createTempSync('tivimate-import-');
+}
+
+/// Decode + parse a `.tmb` backup on a background isolate, from its
+/// file path — never from its bytes.
 ///
-/// This MUST stay a top-level function taking the bytes as its only
+/// 1.6.50 (issue #32): this used to take the whole file as a
+/// [Uint8List], which meant the main isolate held the 87 MB file
+/// (from `readAsBytes`), held a second copy while serializing it into
+/// the isolate message, and the worker isolate then held the
+/// ciphertext, the HMAC copy, the decrypted ZIP, the unzipped database
+/// and a second copy of the database — around 700 MB of copies for one
+/// 87 MB backup, which OOMs the 32-bit Streamer. A path is a short
+/// string across the isolate boundary, and the worker streams the
+/// decrypt and the unzip to temp files (see [TmbCodec.decodeToFile]
+/// and [extractZipEntryToFile]), so peak memory is a few MB.
+///
+/// This MUST stay a top-level function taking the path as its only
 /// argument — never a closure made inside the import screen. A closure
 /// created in `_TivimateImportScreenState._pickFile` shares a context
 /// with the `setState` closures there, so it carries the whole widget
 /// tree (and its unsendable `_AsyncCompleter`) into the isolate
 /// message and `Isolate.run` throws before the file is even looked at
 /// (issue #27, 1.6.47: "object is unsendable"). A top-level function's
-/// context holds only its parameter — the bytes — which are sendable.
-Future<TivimateBackup> decodeTivimateBackupInIsolate(Uint8List tmbBytes) =>
-    Isolate.run(() => decodeAndParseTivimateBackup(tmbBytes));
+/// context holds only its parameter — the path — which is sendable.
+Future<TivimateBackup> decodeTivimateBackupInIsolate(String tmbPath) =>
+    Isolate.run(() => decodeAndParseTivimateBackupFromFile(tmbPath));
 
 /// Decode a `.tmb` file and parse it into a [TivimateBackup].
 ///
 /// Top-level so the UI can run it in an isolate (PBKDF2 100k is real
-/// work) — see [decodeTivimateBackupInIsolate]. The decrypted database
-/// is deleted before returning; on any failure the temp files are
-/// deleted too and a plain-language exception is thrown
-/// ([TmbDecodeException] / [TivimateParseException]).
-TivimateBackup decodeAndParseTivimateBackup(Uint8List tmbBytes) {
-  final zipBytes = TmbCodec.decode(tmbBytes);
-  // 1.6.47 (issue #26): the ZIP decode used to throw ArchiveException /
-  // RangeError straight out of here — untyped, so the screen showed the
-  // generic "Couldn't open that file." and the debug log recorded
-  // nothing. A backup whose inner file can't be opened is a typed
-  // parse error with its own message.
-  late final Archive archive;
-  try {
-    archive = ZipDecoder().decodeBytes(zipBytes);
-  } on ArchiveException {
-    throw const TivimateParseException(
-      "That doesn't look like a TiviMate backup — the file inside couldn't be opened.",
-    );
-  } on RangeError {
-    throw const TivimateParseException(
-      "That doesn't look like a TiviMate backup — the file inside couldn't be opened.",
-    );
-  }
-  final dbFile = archive.files.where((f) => f.isFile).firstWhere(
-    (f) => f.name == 'TvPlayer.db' || f.name.endsWith('/TvPlayer.db'),
-    orElse: () => throw const TivimateParseException(
-      "That doesn't look like a TiviMate backup — no channel database inside.",
-    ),
-  );
-  final Uint8List dbBytes;
-  try {
-    dbBytes = Uint8List.fromList(dbFile.content as List<int>);
-  } on TypeError {
-    throw const TivimateParseException(
-      "That doesn't look like a TiviMate backup — the file inside couldn't be opened.",
-    );
-  }
-
+/// work) — see [decodeTivimateBackupInIsolate]. The decrypted ZIP and
+/// database live in a temp dir, read from disk, and are deleted before
+/// returning; on any failure the temp files are deleted too and a
+/// plain-language exception is thrown ([TmbDecodeException] /
+/// [TivimateParseException]).
+TivimateBackup decodeAndParseTivimateBackupFromFile(String tmbPath) {
   Directory? tmpDir;
   try {
-    tmpDir = Directory.systemTemp.createTempSync('tivimate-import-');
+    tmpDir = _createImportTempDir();
+    final zipPath = '${tmpDir.path}/backup.zip';
     final dbPath = '${tmpDir.path}/TvPlayer.db';
-    File(dbPath).writeAsBytesSync(dbBytes);
+    try {
+      TmbCodec.decodeToFile(inputPath: tmbPath, outputPath: zipPath);
+    } on TmbDecodeException {
+      rethrow;
+    } on FileSystemException {
+      throw const TivimateParseException(
+        "That doesn't look like a TiviMate backup — the channel database couldn't be read.",
+      );
+    }
+    try {
+      extractZipEntryToFile(
+        zipPath: zipPath,
+        matches: (name) => name == 'TvPlayer.db' || name.endsWith('/TvPlayer.db'),
+        outputPath: dbPath,
+      );
+    } on TivimateParseException {
+      rethrow;
+    } on FileSystemException {
+      throw const TivimateParseException(
+        "That doesn't look like a TiviMate backup — the file inside couldn't be opened.",
+      );
+    }
     return _parseDatabase(dbPath);
-  } on FileSystemException {
-    // Writing the decrypted database failed (e.g. no room) — a typed
-    // parse error, not the generic one.
-    throw const TivimateParseException(
-      "That doesn't look like a TiviMate backup — the channel database couldn't be read.",
-    );
   } finally {
-    // The decrypted database never outlives the import.
+    // The decrypted ZIP and database never outlive the import.
+    try {
+      tmpDir?.deleteSync(recursive: true);
+    } catch (_) {
+      // A leftover temp dir is untidy, never fatal.
+    }
+  }
+}
+
+/// Decode a `.tmb` file held in memory and parse it into a
+/// [TivimateBackup].
+///
+/// Kept for the small synthetic fixtures in tests (and any caller that
+/// already holds bytes): the bytes are spilled to a temp file and the
+/// file path runs — the in-memory decode no longer exists, so even
+/// this entry point never inflates the database in memory. Production
+/// callers pass a path to [decodeTivimateBackupInIsolate] instead.
+TivimateBackup decodeAndParseTivimateBackup(Uint8List tmbBytes) {
+  Directory? tmpDir;
+  try {
+    tmpDir = _createImportTempDir();
+    final tmbPath = '${tmpDir.path}/backup.tmb';
+    File(tmbPath).writeAsBytesSync(tmbBytes);
+    return decodeAndParseTivimateBackupFromFile(tmbPath);
+  } finally {
     try {
       tmpDir?.deleteSync(recursive: true);
     } catch (_) {

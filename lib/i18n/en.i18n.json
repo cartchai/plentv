@@ -590,6 +590,7 @@
     "tivimateImportPickBackupRefresh": "Refresh",
     "tivimateImportPickBackupAllowAccess": "Allow access to files",
     "tivimateImportPickBackupAllowAccessDescription": "PlenTV needs access to your files to list your TiviMate backups. Open settings and turn on \"Allow access to all files\", then come back here.",
+    "tivimateImportPickBackupAllowAccessFailed": "Couldn't open the settings page — open TV Settings, go to Apps, choose PlenTV, and turn on \"Allow access to all files\".",
     "guideSize": "Guide size",
     "guideSizeCompact": "Compact",
     "guideSizeStandard": "Standard",
@@ -1733,6 +1734,9 @@
     "changelog2343": [
       "New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you"
     ],
+    "changelog2369": [
+      "New: on the Logs screen, press and hold Submit log to GitHub to add a short description first — what you were doing, or what to look for — and it is sent at the top of the GitHub issue with the log. A normal tap still sends the log straight away with no extra prompt. Fixed: importing a large TiviMate backup no longer runs out of memory on the TV — the backup is now decoded and unzipped from its file a piece at a time instead of being held in memory several times over. Also fixed: the backup picker now takes you straight to PlenTV's own \"Allow access to all files\" switch in settings instead of a list of apps, tells you when that page can't be opened, and shows the list again as soon as you come back; and the picker screen itself is now sized for the TV instead of phone-sized. Nothing else changes."
+    ],
     "changelog2368": [
       "Fixed: tapping Clear logs on the Logs screen no longer wipes the logs straight away — it now asks first, so a stray tap can't lose the debug log you were about to send. New: on Android TV, choosing a TiviMate backup file no longer fails when the TV has no file picker — the app now shows its own list of backup files from Downloads and attached storage instead, and picking one imports exactly as before. Also new: the TV guide now loads your favourite channels' listings first, so favourite rows fill in before the rest; pressing BACK while the guide is showing another time jumps back to now first instead of leaving the guide; and the guide's preview now shows a picture on streams whose picture format the TV rejects, instead of staying black with sound. The guide is also bigger and easier to read on the TV: taller rows, bigger header, programme and channel text, a wider channel column and a narrower groups column, and the Compact, Standard and Large sizes now reach the header, channel names and columns too. Also new in the guide: it slides in from the right when you open it and out to the left when you go fullscreen; rows show 'No information' straight away instead of sitting blank while their listings load; the long-OK menu and programme menu now offer Watch from start for programmes that have already started on a catch-up channel; there is a new Channel programmes view that lists a channel's programmes day by day with a date column on the right; and the programme playing now no longer shows in bold. Nothing else changes."
     ],
@@ -2349,6 +2353,10 @@
     "benchmarkModeDescription": "Record the fixed benchmark journey (startup, guide, search, reload, playback) and write its JSON report next to the debug export. For measuring performance, not everyday use.",
     "storageFullMessage": "Storage full — only ${free} free, but this debug file needs about ${needed}. Free at least ${shortfallMb} MB and try again.",
     "uploadLogsDescription": "Sends your debug log — redacted on this device first — to our GitHub repo as an issue, so it comes to us instead of the app maker's server",
+    "uploadLogsLongPressHint": "Long-press to add a description",
+    "uploadDescriptionTitle": "Describe this log",
+    "uploadDescriptionMessage": "What were you doing, or what should we look for? Your note is sent with the log.",
+    "uploadDescriptionHint": "e.g. import failed on the Streamer",
     "copyLogsDescription": "Copies the newest log lines to the clipboard",
     "clearLogsDescription": "Clears the on-screen log buffer",
     "clearLogsConfirmTitle": "Clear logs?",

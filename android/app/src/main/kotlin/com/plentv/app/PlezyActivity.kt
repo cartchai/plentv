@@ -669,15 +669,22 @@ class PlezyActivity : FlutterActivity() {
 
   /**
    * Open the system all-files-access settings page for this app
-   * (1.6.49 (b): the in-app .tmb picker's one-time grant). The
-   * per-app page (`package:` Uri) first, the bare page as a fallback
-   * when the device has no per-app page; false when neither exists.
+   * (1.6.49 (b): the in-app .tmb picker's one-time grant; 1.6.50 (c):
+   * 1.6.49 sent the LIST action with a package Uri, which Android
+   * ignores — the user landed on the list of apps (or nowhere on TV)
+   * and had to dig to PlenTV's own toggle himself. The per-app page
+   * is ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION (API 30+): its
+   * data Uri MUST be `package:<this app>`, and it lands straight on
+   * this app's "Allow access to all files" switch. The bare list
+   * action stays only as the fallback when the device has no per-app
+   * page; false when neither exists. The app can never flip the
+   * switch itself — the user still turns it on, on that page.
    */
   private fun openAllFilesAccessSettings(): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
     return try {
       startActivity(
-        Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
+        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
           data = Uri.parse("package:$packageName")
         },
       )

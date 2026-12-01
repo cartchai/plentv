@@ -1125,4 +1125,225 @@ void main() {
       expect(find.textContaining('clear-confirm seed line', findRichText: true), findsOneWidget);
     });
   });
+
+  group('submit with a description (1.6.50)', () {
+    // Same mocks as the clear-logs group: the screen's PackageInfo /
+    // DeviceInfo reads throw MissingPluginException async without
+    // them, and the SettingsService singleton may have been reset by
+    // an earlier test in this file.
+    late DeviceInfoPlugin deviceInfo;
+    late MediaServerHttpClient client;
+    late String? submittedBody;
+    late int submitCalls;
+
+    setUp(() async {
+      resetSharedPreferencesForTest();
+      SettingsService.resetForTesting();
+      await SettingsService.getInstance();
+      PackageInfo.setMockInitialValues(
+        appName: 'PlenTV',
+        packageName: 'com.plezy.test',
+        version: '1.2.3',
+        buildNumber: '45',
+        buildSignature: '',
+      );
+      deviceInfo = DeviceInfoPlugin.setMockInitialValues(
+        linuxDeviceInfo: LinuxDeviceInfo(
+          name: 'Test Linux',
+          id: 'test-linux',
+          prettyName: 'Test Linux',
+          machineId: 'test-machine',
+        ),
+      );
+      const deviceInfoChannel = MethodChannel('dev.fluttercommunity.plus/device_info');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(deviceInfoChannel, (call) async {
+        return <String, dynamic>{
+          'computerName': 'test-mac',
+          'hostName': 'test-mac.local',
+          'arch': 'arm64',
+          'model': 'Mac15,3',
+          'modelName': 'Mac',
+          'kernelVersion': 'test',
+          'osRelease': '15.0',
+          'majorVersion': 15,
+          'minorVersion': 0,
+          'patchVersion': 0,
+          'activeCPUs': 8,
+          'memorySize': 16 * 1024 * 1024 * 1024,
+          'cpuFrequency': 0,
+          'systemGUID': 'test-guid',
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(deviceInfoChannel, null));
+      submittedBody = null;
+      submitCalls = 0;
+      client = MediaServerHttpClient(
+        client: MockClient((request) async {
+          submitCalls++;
+          submittedBody = request.body;
+          return http.Response(
+            jsonEncode(<String, Object>{
+              'issueUrl': 'https://github.com/cartchai/plentv/issues/123',
+              'issueNumber': 123,
+            }),
+            201,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+      addTearDown(client.close);
+    });
+
+    Future<void> pumpLogs(WidgetTester tester) async {
+      // Seed before pumping: Submit is only enabled when there are
+      // diagnostics to act on.
+      appLogger.i('description-submit seed line');
+      await tester.pumpWidget(
+        TranslationProvider(
+          child: InputModeTracker(
+            child: MaterialApp(
+              initialRoute: '/logs',
+              routes: {
+                '/': (_) => const Scaffold(),
+                '/logs': (_) => LogsScreen(
+                  httpClient: client,
+                  logSubmitEndpoint: 'https://worker.example.test/submit',
+                  deviceInfoPlugin: deviceInfo,
+                ),
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    /// The submit runs real async work after the tap (registry read,
+    /// submit-text build), so drive it with real-time windows the way
+    /// the clear-confirm test does, then settle.
+    Future<void> driveSubmit(WidgetTester tester) async {
+      for (var i = 0; i < 4; i++) {
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        });
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('the submit row shows the long-press hint', (tester) async {
+      await pumpLogs(tester);
+
+      expect(find.text(t.logs.uploadLogsLongPressHint), findsOneWidget);
+    });
+
+    testWidgets('long-press opens the prompt and the description lands at the top of the posted body', (
+      tester,
+    ) async {
+      await pumpLogs(tester);
+
+      await tester.longPress(find.text(t.logs.uploadLogs));
+      await tester.pumpAndSettle();
+
+      expect(find.text(t.logs.uploadDescriptionTitle), findsOneWidget);
+      expect(find.byType(TextField), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'import failed on the Streamer');
+      await tester.tap(find.text(t.common.submit));
+      await driveSubmit(tester);
+
+      expect(submitCalls, 1);
+      final posted = jsonDecode(submittedBody!) as Map<String, dynamic>;
+      final body = posted['body'] as String;
+      expect(
+        body,
+        startsWith('What I was doing / what to look for:\nimport failed on the Streamer\n'),
+      );
+      expect(body, contains('description-submit seed line'));
+      expect(find.text('https://github.com/cartchai/plentv/issues/123', findRichText: true), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a normal tap sends with no description and no prompt', (tester) async {
+      await pumpLogs(tester);
+
+      await tester.tap(find.text(t.logs.uploadLogs));
+      await driveSubmit(tester);
+
+      expect(submitCalls, 1);
+      final posted = jsonDecode(submittedBody!) as Map<String, dynamic>;
+      expect(posted['body'], isNot(contains('What I was doing')));
+      expect(find.text(t.logs.uploadDescriptionTitle), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Cancel from the description prompt sends nothing', (tester) async {
+      await pumpLogs(tester);
+
+      await tester.longPress(find.text(t.logs.uploadLogs));
+      await tester.pumpAndSettle();
+      expect(find.text(t.logs.uploadDescriptionTitle), findsOneWidget);
+
+      await tester.tap(find.text(t.common.cancel));
+      await tester.pumpAndSettle();
+
+      expect(find.text(t.logs.uploadDescriptionTitle), findsNothing);
+      expect(submitCalls, 0);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('BACK from the description prompt sends nothing', (tester) async {
+      await pumpLogs(tester);
+
+      await tester.longPress(find.text(t.logs.uploadLogs));
+      await tester.pumpAndSettle();
+      expect(find.text(t.logs.uploadDescriptionTitle), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      expect(find.text(t.logs.uploadDescriptionTitle), findsNothing);
+      expect(submitCalls, 0);
+      expect(find.byType(LogsScreen), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('holding OK on the focused submit row opens the prompt (D-pad)', (tester) async {
+      // TV: the remote holds Select on the focused row — the tile's
+      // D-pad long-press path (500 ms), not a touch gesture.
+      TvDetectionService.debugSetAppleTVOverride(null);
+      await TvDetectionService.getInstance(forceTv: true);
+      TvDetectionService.setForceTVSync(true);
+      addTearDown(() {
+        TvDetectionService.debugSetAppleTVOverride(null);
+        TvDetectionService.setForceTVSync(false);
+      });
+      await pumpLogs(tester);
+
+      final backButton = find.byType(AppBarBackButton);
+      final backNode = Focus.of(tester.element(find.descendant(of: backButton, matching: find.byType(Tooltip))));
+      backNode.requestFocus();
+      await tester.pumpAndSettle();
+      expect(backNode.hasPrimaryFocus, isTrue);
+
+      // Down past Export onto the Submit row.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      final focused = FocusManager.instance.primaryFocus;
+      final tile = focused?.context?.findAncestorWidgetOfExactType<FocusableListTile>();
+      expect(tile, isNotNull, reason: 'focus is on ${focused?.debugLabel}, not the Submit row');
+      expect((tile!.title as Text).data, t.logs.uploadLogs);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+
+      expect(find.text(t.logs.uploadDescriptionTitle), findsOneWidget);
+      expect(submitCalls, 0, reason: 'holding OK must open the prompt, not submit');
+      expect(tester.takeException(), isNull);
+    });
+  });
 }

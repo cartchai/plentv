@@ -398,7 +398,11 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
   /// Known identifiers are gathered best-effort from the connection and
   /// profile registries; when the screen has no database in scope (widget
   /// tests) the submit still runs on pattern redaction alone.
-  Future<void> _submitLogs() async {
+  ///
+  /// [userDescription] is the owner's note from the long-press prompt
+  /// (1.6.50): it rides the same submit, at the top of the issue body.
+  /// A normal tap calls this with no description, exactly as before.
+  Future<void> _submitLogs({String? userDescription}) async {
     final endpoint = widget.logSubmitEndpoint ?? logSubmitEndpoint;
     if (endpoint.isEmpty) {
       showErrorSnackBar(context, t.messages.logSubmitNotConfigured);
@@ -426,6 +430,7 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
       final issue = await submitDiagnosticLog(
         title: 'PlenTV debug log ${DateTime.now().toUtc().toIso8601String().substring(0, 10)}',
         logText: logText,
+        userDescription: userDescription,
         sensitiveValues: sensitiveValues,
         client: _httpClient,
         endpointOverride: endpoint,
@@ -476,6 +481,26 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
       Navigator.of(context).pop(); // dismiss loading
       showErrorSnackBar(context, t.messages.logsUploadFailed);
     }
+  }
+
+  /// 1.6.50: long-press on Submit asks what the log is about first.
+  /// The prompt is the shared TV-aware text dialog (field autofocuses,
+  /// Send/Cancel are D-pad reachable, BACK dismisses). Cancel, BACK or
+  /// barrier-dismiss returns null and nothing is sent; an empty note
+  /// submits exactly like a normal tap.
+  Future<void> _promptDescriptionAndSubmit() async {
+    final description = await showTextInputDialog(
+      context,
+      title: t.logs.uploadDescriptionTitle,
+      labelText: t.logs.uploadDescriptionMessage,
+      hintText: t.logs.uploadDescriptionHint,
+      confirmText: t.common.submit,
+      allowEmpty: true,
+      multiline: true,
+    );
+    if (description == null || !mounted) return;
+    final trimmed = description.trim();
+    await _submitLogs(userDescription: trimmed.isEmpty ? null : trimmed);
   }
 
   Color _getLevelColor(Level level) {
@@ -701,9 +726,23 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
                 FocusableListTile(
                   leading: const AppIcon(Symbols.upload_rounded, size: 20),
                   title: Text(t.logs.uploadLogs, style: theme.textTheme.titleSmall),
-                  subtitle: Text(t.logs.uploadLogsDescription),
+                  subtitle: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(t.logs.uploadLogsDescription),
+                      Text(
+                        t.logs.uploadLogsLongPressHint,
+                        style: theme.textTheme.bodySmall?.copyWith(color: Colors.grey),
+                      ),
+                    ],
+                  ),
                   enabled: diagnostics,
                   onTap: diagnostics ? _submitLogs : null,
+                  // 1.6.50: hold to add a description first — touch
+                  // long-press, and holding SELECT on the remote (the
+                  // tile's D-pad long-press path).
+                  onLongPress: diagnostics ? _promptDescriptionAndSubmit : null,
                 ),
                 FocusableListTile(
                   leading: const AppIcon(Symbols.content_copy_rounded, size: 20),

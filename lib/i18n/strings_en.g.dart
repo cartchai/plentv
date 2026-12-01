@@ -1727,6 +1727,9 @@ class Translations$settings$en {
 	/// en: 'PlenTV needs access to your files to list your TiviMate backups. Open settings and turn on "Allow access to all files", then come back here.'
 	String get tivimateImportPickBackupAllowAccessDescription => 'PlenTV needs access to your files to list your TiviMate backups. Open settings and turn on "Allow access to all files", then come back here.';
 
+	/// en: 'Couldn't open the settings page — open TV Settings, go to Apps, choose PlenTV, and turn on "Allow access to all files".'
+	String get tivimateImportPickBackupAllowAccessFailed => 'Couldn\'t open the settings page — open TV Settings, go to Apps, choose PlenTV, and turn on "Allow access to all files".';
+
 	/// en: 'Guide size'
 	String get guideSize => 'Guide size';
 
@@ -4417,6 +4420,9 @@ class Translations$about$en {
 	List<String> get changelog2343 => [
 		'New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you',
 	];
+	List<String> get changelog2369 => [
+		'New: on the Logs screen, press and hold Submit log to GitHub to add a short description first — what you were doing, or what to look for — and it is sent at the top of the GitHub issue with the log. A normal tap still sends the log straight away with no extra prompt. Fixed: importing a large TiviMate backup no longer runs out of memory on the TV — the backup is now decoded and unzipped from its file a piece at a time instead of being held in memory several times over. Also fixed: the backup picker now takes you straight to PlenTV\'s own "Allow access to all files" switch in settings instead of a list of apps, tells you when that page can\'t be opened, and shows the list again as soon as you come back; and the picker screen itself is now sized for the TV instead of phone-sized. Nothing else changes.',
+	];
 	List<String> get changelog2368 => [
 		'Fixed: tapping Clear logs on the Logs screen no longer wipes the logs straight away — it now asks first, so a stray tap can\'t lose the debug log you were about to send. New: on Android TV, choosing a TiviMate backup file no longer fails when the TV has no file picker — the app now shows its own list of backup files from Downloads and attached storage instead, and picking one imports exactly as before. Also new: the TV guide now loads your favourite channels\' listings first, so favourite rows fill in before the rest; pressing BACK while the guide is showing another time jumps back to now first instead of leaving the guide; and the guide\'s preview now shows a picture on streams whose picture format the TV rejects, instead of staying black with sound. The guide is also bigger and easier to read on the TV: taller rows, bigger header, programme and channel text, a wider channel column and a narrower groups column, and the Compact, Standard and Large sizes now reach the header, channel names and columns too. Also new in the guide: it slides in from the right when you open it and out to the left when you go fullscreen; rows show \'No information\' straight away instead of sitting blank while their listings load; the long-OK menu and programme menu now offer Watch from start for programmes that have already started on a catch-up channel; there is a new Channel programmes view that lists a channel\'s programmes day by day with a date column on the right; and the programme playing now no longer shows in bold. Nothing else changes.',
 	];
@@ -5108,6 +5114,18 @@ class Translations$logs$en {
 
 	/// en: 'Sends your debug log — redacted on this device first — to our GitHub repo as an issue, so it comes to us instead of the app maker's server'
 	String get uploadLogsDescription => 'Sends your debug log — redacted on this device first — to our GitHub repo as an issue, so it comes to us instead of the app maker\'s server';
+
+	/// en: 'Long-press to add a description'
+	String get uploadLogsLongPressHint => 'Long-press to add a description';
+
+	/// en: 'Describe this log'
+	String get uploadDescriptionTitle => 'Describe this log';
+
+	/// en: 'What were you doing, or what should we look for? Your note is sent with the log.'
+	String get uploadDescriptionMessage => 'What were you doing, or what should we look for? Your note is sent with the log.';
+
+	/// en: 'e.g. import failed on the Streamer'
+	String get uploadDescriptionHint => 'e.g. import failed on the Streamer';
 
 	/// en: 'Copies the newest log lines to the clipboard'
 	String get copyLogsDescription => 'Copies the newest log lines to the clipboard';
@@ -11562,6 +11580,7 @@ extension on Translations {
 			'settings.tivimateImportPickBackupRefresh' => 'Refresh',
 			'settings.tivimateImportPickBackupAllowAccess' => 'Allow access to files',
 			'settings.tivimateImportPickBackupAllowAccessDescription' => 'PlenTV needs access to your files to list your TiviMate backups. Open settings and turn on "Allow access to all files", then come back here.',
+			'settings.tivimateImportPickBackupAllowAccessFailed' => 'Couldn\'t open the settings page — open TV Settings, go to Apps, choose PlenTV, and turn on "Allow access to all files".',
 			'settings.guideSize' => 'Guide size',
 			'settings.guideSizeCompact' => 'Compact',
 			'settings.guideSizeStandard' => 'Standard',
@@ -12020,9 +12039,9 @@ extension on Translations {
 			'stereo3d.screenPresetCustom' => 'Custom',
 			'stereo3d.refreshRate' => 'Refresh rate',
 			'stereo3d.foveatedRendering' => 'Foveated rendering',
-			'stereo3d.foveatedRenderingDescription' => 'Render the edges of your view at lower resolution to save battery and heat. Turn it off if the edges look blurry.',
 			_ => null,
 		} ?? switch (path) {
+			'stereo3d.foveatedRenderingDescription' => 'Render the edges of your view at lower resolution to save battery and heat. Turn it off if the edges look blurry.',
 			'stereo3d.dynamicResolution' => 'Dynamic resolution',
 			'stereo3d.dynamicResolutionDescription' => 'Lower the render resolution briefly to hold the frame rate.',
 			'stereo3d.spatialAudio' => 'Spatial audio',
@@ -12534,9 +12553,9 @@ extension on Translations {
 			'about.changelog2305.5' => 'A catalog sync that is interrupted now picks up where it stopped instead of starting over, and on mobile data it waits for Wi-Fi unless you allow it',
 			'about.changelog2305.6' => 'Updating the app now resumes a stalled download instead of starting over, and warns you before downloading if your storage is nearly full',
 			'about.changelog2305.7' => 'Series details now load on a slow connection instead of giving up after 30 seconds',
-			'about.changelog2305.8' => 'Updates now download just the version made for your device instead of one file for every device, so the download is smaller',
 			_ => null,
 		} ?? switch (path) {
+			'about.changelog2305.8' => 'Updates now download just the version made for your device instead of one file for every device, so the download is smaller',
 			'about.changelog2305.9' => 'The app now knows what kind of device it is on — a small stick, a low-memory TV, or a powerful phone — and sizes its memory, guide, and pictures to fit',
 			'about.changelog2305.10' => 'On very low-memory devices the app now loads only live TV, search, favourites and playback at startup, and offers to load the rest when you tap Load more',
 			'about.changelog2305.11' => 'On low-memory devices the app now holds back extra work until after the first screen, so it opens sooner and is less likely to be closed by the system while starting',
@@ -12581,6 +12600,7 @@ extension on Translations {
 			'about.changelog2329.3' => 'New: movie pages now show Rotten Tomatoes, IMDb, TMDB, Metacritic and Letterboxd scores, like Plex does',
 			'about.changelog2329.4' => 'Fixed: the Discover banner and Continue Watching cards now show the show\'s art instead of a black panel',
 			'about.changelog2343.0' => 'New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you',
+			'about.changelog2369.0' => 'New: on the Logs screen, press and hold Submit log to GitHub to add a short description first — what you were doing, or what to look for — and it is sent at the top of the GitHub issue with the log. A normal tap still sends the log straight away with no extra prompt. Fixed: importing a large TiviMate backup no longer runs out of memory on the TV — the backup is now decoded and unzipped from its file a piece at a time instead of being held in memory several times over. Also fixed: the backup picker now takes you straight to PlenTV\'s own "Allow access to all files" switch in settings instead of a list of apps, tells you when that page can\'t be opened, and shows the list again as soon as you come back; and the picker screen itself is now sized for the TV instead of phone-sized. Nothing else changes.',
 			'about.changelog2368.0' => 'Fixed: tapping Clear logs on the Logs screen no longer wipes the logs straight away — it now asks first, so a stray tap can\'t lose the debug log you were about to send. New: on Android TV, choosing a TiviMate backup file no longer fails when the TV has no file picker — the app now shows its own list of backup files from Downloads and attached storage instead, and picking one imports exactly as before. Also new: the TV guide now loads your favourite channels\' listings first, so favourite rows fill in before the rest; pressing BACK while the guide is showing another time jumps back to now first instead of leaving the guide; and the guide\'s preview now shows a picture on streams whose picture format the TV rejects, instead of staying black with sound. The guide is also bigger and easier to read on the TV: taller rows, bigger header, programme and channel text, a wider channel column and a narrower groups column, and the Compact, Standard and Large sizes now reach the header, channel names and columns too. Also new in the guide: it slides in from the right when you open it and out to the left when you go fullscreen; rows show \'No information\' straight away instead of sitting blank while their listings load; the long-OK menu and programme menu now offer Watch from start for programmes that have already started on a catch-up channel; there is a new Channel programmes view that lists a channel\'s programmes day by day with a date column on the right; and the programme playing now no longer shows in bold. Nothing else changes.',
 			'about.changelog2367.0' => 'Fixed: importing your TiviMate favourites no longer fails straight away with "Couldn\'t open that file." — the backup is now read on a background thread in a way that doesn\'t trip over the import screen itself, which was what made every import fail before the file was even looked at. A good backup now opens to its list of sources as it should. Nothing else changes.',
 			'about.changelog2366.0' => 'Fixed: importing your TiviMate favourites no longer fails with just "Couldn\'t open that file." when the backup can\'t be read — the app now says what went wrong instead. If it can\'t reach the file where it sits, it tells you to move it to the Downloads folder and pick it again; a backup whose channel list is stored in an older form, or whose file inside can\'t be opened, now gets its own plain message too. The file is also read straight from the picker now, so it works even when the picker can\'t hand over a file path. And if anything still goes wrong, the debug log records what happened instead of staying silent. Nothing else changes.',
@@ -12980,6 +13000,10 @@ extension on Translations {
 			'logs.benchmarkModeDescription' => 'Record the fixed benchmark journey (startup, guide, search, reload, playback) and write its JSON report next to the debug export. For measuring performance, not everyday use.',
 			'logs.storageFullMessage' => ({required Object free, required Object needed, required Object shortfallMb}) => 'Storage full — only ${free} free, but this debug file needs about ${needed}. Free at least ${shortfallMb} MB and try again.',
 			'logs.uploadLogsDescription' => 'Sends your debug log — redacted on this device first — to our GitHub repo as an issue, so it comes to us instead of the app maker\'s server',
+			'logs.uploadLogsLongPressHint' => 'Long-press to add a description',
+			'logs.uploadDescriptionTitle' => 'Describe this log',
+			'logs.uploadDescriptionMessage' => 'What were you doing, or what should we look for? Your note is sent with the log.',
+			'logs.uploadDescriptionHint' => 'e.g. import failed on the Streamer',
 			'logs.copyLogsDescription' => 'Copies the newest log lines to the clipboard',
 			'logs.clearLogsDescription' => 'Clears the on-screen log buffer',
 			'logs.clearLogsConfirmTitle' => 'Clear logs?',
@@ -13043,14 +13067,14 @@ extension on Translations {
 			'explore.rows.popularAnime' => 'Most Popular Anime',
 			'explore.rows.trending' => 'Trending',
 			'explore.rows.upcomingMovies' => 'Upcoming Movies',
+			_ => null,
+		} ?? switch (path) {
 			'explore.rows.upcomingShows' => 'Upcoming Shows',
 			'explore.status.airing' => 'Airing',
 			'explore.status.ended' => 'Ended',
 			'explore.status.canceled' => 'Canceled',
 			'explore.status.upcoming' => 'Upcoming',
 			'explore.episodeCount' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(n, one: '${n} episode', other: '${n} episodes', ), 
-			_ => null,
-		} ?? switch (path) {
 			'explore.cast' => 'Cast',
 			'explore.addToWatchlist' => 'Add to Watchlist',
 			'explore.removeFromWatchlist' => 'Remove from Watchlist',
@@ -13557,14 +13581,14 @@ extension on Translations {
 			'watchTogether.errors.forbidden' => 'Only the host can do that.',
 			'watchTogether.errors.notInRoom' => 'You\'re not in a room.',
 			'watchTogether.errors.alreadyInRoom' => 'You\'re already in a room.',
+			_ => null,
+		} ?? switch (path) {
 			'watchTogether.errors.resumeFailed' => 'Couldn\'t rejoin the room.',
 			'watchTogether.errors.unsupported' => 'The relay doesn\'t support this.',
 			'watchTogether.errors.generic' => 'Something went wrong. Try again.',
 			'watchTogether.untitledEpisode' => ({required Object number}) => 'Episode ${number}',
 			'downloads.title' => 'Downloads',
 			'downloads.manage' => 'Manage',
-			_ => null,
-		} ?? switch (path) {
 			'downloads.tvShows' => 'TV Shows',
 			'downloads.movies' => 'Movies',
 			'downloads.music' => 'Music',
@@ -14071,14 +14095,14 @@ extension on Translations {
 			'addServer.connectToMediaBrowserCardSubtitle' => 'Enter your server URL, username, and password.',
 			'addServer.connectToMediaBrowserCardSubtitleScoped' => ({required Object product, required Object name}) => 'Sign in to your ${product} server. Binds to ${name}.',
 			'addServer.borrowFromAnotherProfile' => 'Borrow from another profile',
+			_ => null,
+		} ?? switch (path) {
 			'addServer.borrowFromAnotherProfileSubtitle' => 'Reuse another profile\'s connection. PIN-protected profiles require a PIN.',
 			'addServer.invalidCredentials' => 'Invalid username or password',
 			'addServer.authResponseNotJson' => 'The authentication response was not valid JSON',
 			'addServer.authResponseIncomplete' => 'The sign-in response from the server was incomplete',
 			'addServer.quickConnectRejected' => 'Quick Connect was rejected by the server',
 			'addServer.quickConnectNotJson' => 'The Quick Connect response was not valid JSON',
-			_ => null,
-		} ?? switch (path) {
 			'addServer.quickConnectMissingFields' => 'The Quick Connect response is missing a code or secret',
 			'addServer.quickConnectPollRejected' => 'Quick Connect polling was rejected by the server',
 			'addServer.serverTimedOut' => 'The server did not respond in time',

@@ -199,6 +199,22 @@ void main() {
     expect(body, contains('redacted on this device before sending'));
   });
 
+  test('buildLogSubmitBody puts a user description first, outside the fence', () {
+    const log = '== Summary ==\n---\nline one\nline two';
+    final body = buildLogSubmitBody(log, userDescription: 'import failed on the Streamer');
+    expect(
+      body,
+      startsWith('What I was doing / what to look for:\nimport failed on the Streamer\n\n```\n'),
+    );
+    expect(body, contains('line one'));
+  });
+
+  test('buildLogSubmitBody with no description is unchanged', () {
+    const log = '== Summary ==\n---\nline one';
+    expect(buildLogSubmitBody(log, userDescription: '  '), buildLogSubmitBody(log));
+    expect(buildLogSubmitBody(log), startsWith('```\n'));
+  });
+
   group('submitDiagnosticLog', () {
     test('S1: posts redacted JSON to the Worker and returns the issue', () async {
       http.Request? request;

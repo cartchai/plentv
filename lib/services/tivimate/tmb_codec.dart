@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -131,5 +132,115 @@ class TmbCodec {
     final zip = Uint8List(encrypted.length);
     cipher.processBytes(encrypted, 0, encrypted.length, zip, 0);
     return zip;
+  }
+
+  /// Stream-decode a `.tmb` file on disk into a ZIP file on disk.
+  ///
+  /// 1.6.50 (issue #32): [decode] holds the whole backup in memory
+  /// several times over — the ciphertext, the HMAC input copy, the
+  /// decrypted ZIP — and the caller held the file bytes too, plus the
+  /// isolate-message copy. On the 32-bit Streamer that OOMs an 87 MB
+  /// backup (the failing thread was the UI isolate, which held the
+  /// `readAsBytes` copy and the isolate-message copy while the EPG
+  /// sweep ran). This path never holds more than [chunkSize] bytes of
+  /// file data in memory at once: the HMAC is computed incrementally
+  /// over the file in chunks, then the ciphertext is decrypted chunk
+  /// by chunk (AES-CTR state carries across chunks) straight into the
+  /// output file. Same checks as [decode] — version, iteration count,
+  /// HMAC, truncation — all as [TmbDecodeException].
+  static void decodeToFile({
+    required String inputPath,
+    required String outputPath,
+    int chunkSize = 1024 * 1024,
+  }) {
+    if (chunkSize < 1) throw ArgumentError.value(chunkSize, 'chunkSize', 'must be positive');
+    final input = File(inputPath).openSync(mode: FileMode.read);
+    try {
+      final fileLength = input.lengthSync();
+      // Header (37) + HMAC trailer (32) + at least 1 byte of payload.
+      if (fileLength < 70) {
+        throw const TmbDecodeException(
+          "That doesn't look like a TiviMate backup — the file is too short.",
+        );
+      }
+      final header = input.readSync(37);
+      if (header[0] != supportedVersion) {
+        throw const TmbDecodeException(
+          "That doesn't look like a TiviMate backup — unsupported backup version.",
+        );
+      }
+      final salt = Uint8List.fromList(header.sublist(1, 17));
+      final iterations = (header[17] << 24) | (header[18] << 16) | (header[19] << 8) | header[20];
+      if (iterations != expectedIterations) {
+        throw const TmbDecodeException(
+          'Unsupported TiviMate backup version — unexpected key settings.',
+        );
+      }
+      final counter = Uint8List.fromList(header.sublist(21, 37));
+      final key = deriveKey(salt);
+
+      // Pass 1 — HMAC over bytes [0, fileLength - 32), in chunks.
+      // The trailer is the last 32 bytes; nothing past it is hashed.
+      final hmac = HMac(SHA256Digest(), 64)..init(KeyParameter(key));
+      final chunk = Uint8List(chunkSize);
+      input.setPositionSync(0);
+      var remaining = fileLength - 32;
+      while (remaining > 0) {
+        final toRead = remaining < chunkSize ? remaining : chunkSize;
+        final read = input.readIntoSync(chunk, 0, toRead);
+        if (read == 0) break; // File shrank under us — the length check below catches it.
+        hmac.update(chunk, 0, read);
+        remaining -= read;
+      }
+      if (remaining != 0) {
+        throw const TmbDecodeException(
+          "That doesn't look like a TiviMate backup — the file is truncated.",
+        );
+      }
+      final computed = Uint8List(32);
+      hmac.doFinal(computed, 0);
+      input.setPositionSync(fileLength - 32);
+      final trailer = input.readSync(32);
+      var match = computed.length == trailer.length;
+      for (var i = 0; i < computed.length && i < trailer.length; i++) {
+        if (computed[i] != trailer[i]) match = false;
+      }
+      if (!match) {
+        throw const TmbDecodeException(
+          "That doesn't look like a TiviMate backup — the file failed its integrity check.",
+        );
+      }
+
+      // Pass 2 — decrypt bytes [37, fileLength - 32) chunk by chunk
+      // into the output file. CTR state carries across processBytes
+      // calls, so chunk boundaries are invisible to the cipher.
+      final cipher = CTRStreamCipher(AESEngine())
+        ..init(true, ParametersWithIV(KeyParameter(key), counter));
+      final out = File(outputPath).openSync(mode: FileMode.write);
+      try {
+        input.setPositionSync(37);
+        var cipherRemaining = fileLength - 32 - 37;
+        final plain = Uint8List(chunkSize);
+        while (cipherRemaining > 0) {
+          final toRead = cipherRemaining < chunkSize ? cipherRemaining : chunkSize;
+          final read = input.readIntoSync(chunk, 0, toRead);
+          if (read == 0) break;
+          // CTR output is exactly as long as its input; processBytes
+          // returns void, so the input length is the written length.
+          cipher.processBytes(chunk, 0, read, plain, 0);
+          out.writeFromSync(plain, 0, read);
+          cipherRemaining -= read;
+        }
+        if (cipherRemaining != 0) {
+          throw const TmbDecodeException(
+            "That doesn't look like a TiviMate backup — the file is truncated.",
+          );
+        }
+      } finally {
+        out.closeSync();
+      }
+    } finally {
+      input.closeSync();
+    }
   }
 }
