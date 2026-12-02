@@ -1672,11 +1672,19 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   /// reconfiguration restart used to hand a black preview over.
   bool get canHandOff {
     final player = _player;
-    return _status == LiveTvMiniPlayerStatus.active &&
-        player != null &&
-        _session != null &&
-        _trustedFrameSeen &&
-        !_voFormatRejectedForTune;
+    if (_status != LiveTvMiniPlayerStatus.active || player == null || _session == null) return false;
+    if (_voFormatRejectedForTune) return false;
+    if (_trustedFrameSeen) return true;
+    // 1.6.54 (§9.3): a frame latched in the player's state is trusted
+    // by the same rule the restart handler and latch use — frame-count
+    // proof, or a stable surface with no rejection. The latch alone is
+    // not trusted while the surface is still settling after a teardown
+    // (issue #38), and a rejection never trusts. This matters when the
+    // latch was set without an event reaching the controller (the
+    // fullscreen handoff's renderFrame path sets the base latch
+    // directly): the handoff must still refuse a black surface, but
+    // must not refuse a frame that is presenting.
+    return player.state.hasRenderedFrame && _restartDistrustReason() == null;
   }
 
   /// Detach the rendering player + session for the fullscreen handoff
