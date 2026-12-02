@@ -77,19 +77,39 @@ class _TivimateBackupPickerScreenState extends State<TivimateBackupPickerScreen>
     });
   }
 
-  /// The one-tap trip to PlenTV's own all-files-access switch. The
-  /// app cannot flip the switch itself — Android only lets the user
-  /// do that, on that page — but the page is the exact switch, not a
-  /// list to dig through, and coming back re-checks access (see
-  /// [_refresh] on resume). A page that cannot be opened at all says
-  /// so instead of silently doing nothing.
+  /// The one-tap trip to the page where the user grants file
+  /// access. The app cannot flip the switch itself — Android only
+  /// lets the user do that, on that page — but the page is the exact
+  /// switch, not a list to dig through, and coming back re-checks
+  /// access (see [_refresh] on resume). A page that cannot be opened
+  /// at all says so instead of silently doing nothing.
+  ///
+  /// 1.6.51: at API 30+ the native side walks a fallback chain
+  /// (per-app all-files page → app-info → list → Settings home);
+  /// below API 30 (Fire Stick) the tap shows the runtime storage
+  /// prompt in-app instead. A granted prompt resolves while this
+  /// screen is still in front — no resume fires — so a successful
+  /// open re-checks here, and the list fills without reopening. A
+  /// failed trip on a legacy device names the manual path through
+  /// the Stick's own menus, since its settings have no page for
+  /// this app.
   Future<void> _openAccessSettings() async {
-    appLogger.i('TiviMate picker: opening all-files-access settings for this app');
-    final opened = await TivimateBackupFiles.openAllFilesAccessSettings();
-    appLogger.i('TiviMate picker: all-files-access settings opened=$opened');
-    if (!opened && mounted) {
-      showErrorSnackBar(context, t.settings.tivimateImportPickBackupAllowAccessFailed);
+    appLogger.i('TiviMate picker: opening storage access settings for this app');
+    final opened = await TivimateBackupFiles.openStorageAccessSettings();
+    appLogger.i('TiviMate picker: storage access settings opened=$opened');
+    if (!mounted) return;
+    if (opened) {
+      await _refresh();
+      return;
     }
+    final legacy = await TivimateBackupFiles.isLegacyStoragePermissionDevice();
+    if (!mounted) return;
+    showErrorSnackBar(
+      context,
+      legacy
+          ? t.settings.tivimateImportPickBackupAllowAccessFailedLegacy
+          : t.settings.tivimateImportPickBackupAllowAccessFailed,
+    );
   }
 
   @override

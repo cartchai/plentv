@@ -36,21 +36,33 @@ class TivimateBackupFile {
 ///
 /// Android 14 needs all-files access for dart:io to list Downloads,
 /// so the picker gates on [hasAllFilesAccess] and sends the user to
-/// the system settings page ([openAllFilesAccessSettings]) when it is
+/// the system settings page ([openStorageAccessSettings]) when it is
 /// missing — that page exists on Android TV and needs no DocumentsUI.
 /// The grant is one-time and TV-only in practice: the in-app picker
 /// only runs on TV or when the system picker has already failed, so
 /// phones never see a new permission prompt.
+///
+/// 1.6.51: below API 30 (Fire Stick, Fire OS 7) there is no
+/// all-files-access page at all. The gate then reports the runtime
+/// `READ_EXTERNAL_STORAGE` grant instead of the stubbed true it
+/// used to return, and [openStorageAccessSettings] shows the
+/// runtime Allow/Deny prompt in-app, falling back to the app-info
+/// page only after a denial.
 class TivimateBackupFiles {
   /// Test seam for [hasAllFilesAccess] (DownloadsMediaStore pattern):
   /// when set, the channel is never touched.
   @visibleForTesting
   static Future<bool> Function()? debugHasAccessOverride;
 
-  /// Test seam for [openAllFilesAccessSettings]: when set, the
+  /// Test seam for [openStorageAccessSettings]: when set, the
   /// channel is never touched.
   @visibleForTesting
   static Future<bool> Function()? debugOpenSettingsOverride;
+
+  /// Test seam for [isLegacyStoragePermissionDevice]: when set, the
+  /// channel is never touched.
+  @visibleForTesting
+  static Future<bool> Function()? debugLegacyStorageOverride;
 
   /// Test seam for [listBackupFiles]: when set, these roots are
   /// listed instead of the device's Downloads + removable volumes.
@@ -59,6 +71,11 @@ class TivimateBackupFiles {
 
   /// Whether the app may list shared storage (all-files access).
   /// Best-effort, never throws: anything unanswered reads as false.
+  ///
+  /// API 30+ this is `Environment.isExternalStorageManager()`.
+  /// Below API 30 it is the runtime `READ_EXTERNAL_STORAGE` grant
+  /// (1.6.51) — the old code answered true unconditionally there,
+  /// so the Fire Stick picker never warned and just listed nothing.
   static Future<bool> hasAllFilesAccess() async {
     final override = debugHasAccessOverride;
     if (override != null) {
@@ -79,10 +96,44 @@ class TivimateBackupFiles {
     }
   }
 
-  /// Opens the system all-files-access settings page for this app so
-  /// the user can grant it. Returns whether the page could be opened.
-  /// Best-effort, never throws.
-  static Future<bool> openAllFilesAccessSettings() async {
+  /// Whether this device takes the below-API-30 storage path
+  /// (1.6.51: Fire Stick, Fire OS 7 — runtime storage permission,
+  /// no all-files-access page). The picker needs it to pick the
+  /// error text when the trip fails after a denial. Best-effort,
+  /// never throws: anything unanswered reads as false (modern path).
+  static Future<bool> isLegacyStoragePermissionDevice() async {
+    final override = debugLegacyStorageOverride;
+    if (override != null) {
+      try {
+        return await override();
+      } catch (_) {
+        return false;
+      }
+    }
+    try {
+      return await deviceChannel.invokeMethod<bool>('isLegacyStoragePermission') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Opens the system settings page where the user grants this app
+  /// file access, so the user can grant it. Returns whether a page
+  /// could be opened (or, below API 30, whether the runtime
+  /// permission was granted). Best-effort, never throws.
+  ///
+  /// The name is wider than the old `openAllFilesAccessSettings`
+  /// on purpose (1.6.51): at API 30+ the native side walks a
+  /// fallback chain — the app's own all-files-access page, then the
+  /// app-info page, then the all-apps list, then Settings home —
+  /// and below API 30 it shows the runtime storage prompt in-app,
+  /// trying the app-info page and Settings home only after a
+  /// denial. The app can never flip the switch itself.
+  static Future<bool> openStorageAccessSettings() async {
     final override = debugOpenSettingsOverride;
     if (override != null) {
       try {
@@ -92,7 +143,7 @@ class TivimateBackupFiles {
       }
     }
     try {
-      return await deviceChannel.invokeMethod<bool>('openAllFilesAccessSettings') ?? false;
+      return await deviceChannel.invokeMethod<bool>('openStorageAccessSettings') ?? false;
     } on MissingPluginException {
       return false;
     } on PlatformException {

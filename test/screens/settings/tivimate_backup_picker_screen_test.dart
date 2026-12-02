@@ -19,7 +19,7 @@ import 'package:plezy/utils/platform_detector.dart';
 /// with a `package:` Uri), built in Kotlin: a Dart method-channel
 /// mock can only observe the method name crossing the channel, so
 /// this test asserts the tap fires exactly one
-/// `openAllFilesAccessSettings` call on the real service path (no
+/// `openStorageAccessSettings` call on the real service path (no
 /// debug override), and the Kotlin intent itself is verified by code
 /// read + CI compile. The layout fault 1.6.49 shipped was not an
 /// overflow — the screen renders phone-density rows and text (14 px
@@ -77,7 +77,7 @@ void main() {
       final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(channel, (call) async {
         if (call.method == 'isExternalStorageManager') return false;
-        if (call.method == 'openAllFilesAccessSettings') {
+        if (call.method == 'openStorageAccessSettings') {
           channelCalls++;
           return true;
         }
@@ -103,7 +103,7 @@ void main() {
       final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(channel, (call) async {
         if (call.method == 'isExternalStorageManager') return false;
-        if (call.method == 'openAllFilesAccessSettings') return false;
+        if (call.method == 'openStorageAccessSettings') return false;
         return null;
       });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));

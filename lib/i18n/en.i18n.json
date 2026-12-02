@@ -591,6 +591,7 @@
     "tivimateImportPickBackupAllowAccess": "Allow access to files",
     "tivimateImportPickBackupAllowAccessDescription": "PlenTV needs access to your files to list your TiviMate backups. Open settings and turn on \"Allow access to all files\", then come back here.",
     "tivimateImportPickBackupAllowAccessFailed": "Couldn't open the settings page — open TV Settings, go to Apps, choose PlenTV, and turn on \"Allow access to all files\".",
+    "tivimateImportPickBackupAllowAccessFailedLegacy": "Couldn't open the settings page — on the Fire TV Stick, go to Settings, then Applications, then Manage Installed Applications, choose PlenTV, then Permissions, and turn on Storage.",
     "guideSize": "Guide size",
     "guideSizeCompact": "Compact",
     "guideSizeStandard": "Standard",
@@ -1733,6 +1734,9 @@
     ],
     "changelog2343": [
       "New: the Super Spoof page now also holds the six Advanced settings (MPEG-TS, Prefer IPv4, VPN, tunnel and MASQUE transport, Reset) so they are all in one place; Backup and Restore now cover every setting including IPTV; Favourites is the first tab in IPTV libraries and shows on the home page; closing a video now stops its stream straight away, a show left playing in the background stops after a short while unless it is in the pop-out player, and a stalled live channel now fails instead of spinning forever; and long-pressing a title in Explore now has a Search this title option that opens Search and runs it for you"
+    ],
+    "changelog2370": [
+      "Fixed: if the backup picker can't open PlenTV's own \"Allow access to all files\" page in settings, it now tries the app's own settings page, then the list of apps, then Settings itself instead of giving up — so on phones, Samsung and Quest it lands somewhere useful instead of nowhere. On the older Fire TV Stick, where that page doesn't exist at all, the picker now asks for storage permission right in the app instead of sending you to settings, and if you say no it tells you the way through the Stick's own menus: Settings, then Applications, then Manage Installed Applications, then PlenTV, then Permissions. The app still can't flip the switch for you — you turn it on yourself, on that page. Nothing else changes."
     ],
     "changelog2369": [
       "New: on the Logs screen, press and hold Submit log to GitHub to add a short description first — what you were doing, or what to look for — and it is sent at the top of the GitHub issue with the log. A normal tap still sends the log straight away with no extra prompt. Fixed: importing a large TiviMate backup no longer runs out of memory on the TV — the backup is now decoded and unzipped from its file a piece at a time instead of being held in memory several times over. Also fixed: the backup picker now takes you straight to PlenTV's own \"Allow access to all files\" switch in settings instead of a list of apps, tells you when that page can't be opened, and shows the list again as soon as you come back; and the picker screen itself is now sized for the TV instead of phone-sized. Nothing else changes."

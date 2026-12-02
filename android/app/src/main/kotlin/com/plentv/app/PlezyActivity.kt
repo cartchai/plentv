@@ -1,9 +1,9 @@
 package com.plentv.app
 
+import android.Manifest
 import android.app.ActivityManager
 import android.app.AppOpsManager
 import android.app.PictureInPictureParams
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -36,6 +36,7 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import androidx.profileinstaller.ProfileInstaller
 import com.edde746.mpv.MediaCodecQuery
 import com.plentv.app.car.CarRestrictionsMonitor
@@ -71,6 +72,11 @@ class PlezyActivity : FlutterActivity() {
   companion object {
     private const val TAG = "PlezyActivity"
     private const val TEXT_INPUT_DIAGNOSTICS_ENABLED = false
+
+    // 1.6.51: runtime storage permission request on API < 30 (Fire
+    // Stick, Fire OS 7). Unique in this activity — the external
+    // player channel owns 7461; see ExternalPlayerChannel.
+    private const val STORAGE_PERMISSION_REQUEST_CODE = 1651
 
     // Safety net for a device where the text-editor proxy (see
     // TextEditorProxyView) still leaves the IME without a key session: a
@@ -152,6 +158,14 @@ class PlezyActivity : FlutterActivity() {
   private var flutterTextureView: FlutterTextureView? = null
   private var flutterSurfaceReconnectPending = false
   private var activityStarted = false
+
+  // 1.6.51: the MethodChannel result waiting on the runtime storage
+  // permission prompt below API 30 — answered from
+  // onRequestPermissionsResult once the user picks Allow or Deny.
+  // Null outside a pending request. Cleared (unanswered) in
+  // onDestroy: the engine is gone with the activity, so nothing is
+  // still awaiting it.
+  private var pendingStoragePermissionResult: MethodChannel.Result? = null
 
   // 1.2.19 L-18: the activity-owned FrameRateManager applies the 1080p UI
   // mode at idle, when no player core (and its manager) exists. Cores own
@@ -668,35 +682,146 @@ class PlezyActivity : FlutterActivity() {
   }
 
   /**
-   * Open the system all-files-access settings page for this app
-   * (1.6.49 (b): the in-app .tmb picker's one-time grant; 1.6.50 (c):
-   * 1.6.49 sent the LIST action with a package Uri, which Android
-   * ignores — the user landed on the list of apps (or nowhere on TV)
-   * and had to dig to PlenTV's own toggle himself. The per-app page
-   * is ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION (API 30+): its
-   * data Uri MUST be `package:<this app>`, and it lands straight on
-   * this app's "Allow access to all files" switch. The bare list
-   * action stays only as the fallback when the device has no per-app
-   * page; false when neither exists. The app can never flip the
-   * switch itself — the user still turns it on, on that page.
+   * One step of the settings trip: fire [action] (with a
+   * `package:<this app>` Uri when [withPackageUri]) and report
+   * whether it launched. Each step is its own try/catch (Exception)
+   * so one step's failure — a missing handler
+   * (ActivityNotFoundException) or a blocked launch
+   * (SecurityException, e.g. an OEM ROM restricting settings
+   * intents) — falls through to the next step instead of escaping
+   * the method-channel handler. The attempt and the outcome are
+   * logged per step, so the next debug log names the exact step
+   * that landed.
+   *
+   * No FLAG_ACTIVITY_NEW_TASK is needed: startActivity is called
+   * on this Activity. If the call site ever moves to a non-Activity
+   * context, that flag becomes required.
    */
-  private fun openAllFilesAccessSettings(): Boolean {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+  private fun tryOpenSettingsStep(action: String, withPackageUri: Boolean): Boolean {
     return try {
       startActivity(
-        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-          data = Uri.parse("package:$packageName")
+        Intent(action).apply {
+          if (withPackageUri) data = Uri.parse("package:$packageName")
         },
       )
+      Log.i(TAG, "TiviMate picker: settings step opened: $action")
       true
-    } catch (_: ActivityNotFoundException) {
-      try {
-        startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-        true
-      } catch (_: ActivityNotFoundException) {
-        false
-      }
+    } catch (e: Exception) {
+      Log.i(TAG, "TiviMate picker: settings step failed: $action (${e.javaClass.simpleName})")
+      false
     }
+  }
+
+  /**
+   * Open the system settings page where the user grants this app
+   * file access (1.6.49 (b): the in-app .tmb picker's one-time
+   * grant; 1.6.50 (c): 1.6.49 sent the LIST action with a package
+   * Uri, which Android ignores — the user landed on the list of
+   * apps (or nowhere on TV) and had to dig to PlenTV's own toggle
+   * himself. 1.6.51: the fallback chain, in order).
+   *
+   * API 30+ — per-app all-files-access page
+   * (`ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION` + `package:`
+   * Uri; lands straight on this app's "Allow access to all files"
+   * switch) → app-info page (`ACTION_APPLICATION_DETAILS_SETTINGS`;
+   * CDD-mandated on handheld/TV, one tap from the toggle on Samsung
+   * and Quest, proven handler on TV) → the all-apps list
+   * (`ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION`, no Uri; kept only
+   * as a penultimate step — it has NO handler in AOSP TvSettings,
+   * which is why 1.6.49 landed on nothing on the Streamer) →
+   * Settings home (`ACTION_SETTINGS`; last resort, the user then
+   * navigates by hand). True on the first step that launches; false
+   * only when none did. The app can never flip the switch itself —
+   * the user still turns it on, on that page.
+   *
+   * Below API 30 this method is never called: there is no
+   * all-files-access page to open, so the Fire Stick path
+   * ([requestLegacyStoragePermission]) asks for the runtime
+   * permission in-app instead. See the channel handler.
+   */
+  private fun openStorageAccessSettings(): Boolean {
+    if (tryOpenSettingsStep(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, true)) return true
+    if (tryOpenSettingsStep(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, true)) return true
+    if (tryOpenSettingsStep(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION, false)) return true
+    return tryOpenSettingsStep(Settings.ACTION_SETTINGS, false)
+  }
+
+  /**
+   * Below API 30, after a denied runtime storage permission
+   * (1.6.51): the only settings trip that makes sense is the
+   * app-info page (UNVERIFIED whether Fire OS's settings app
+   * handles it — best-effort) then Settings home. Never the
+   * all-files-access actions: the constants do not exist below
+   * API 30. True when a page opened; the Dart side shows the
+   * manual path (Settings → Applications → Manage Installed
+   * Applications → PlenTV → Permissions) when this is false.
+   */
+  private fun openSettingsAfterLegacyDenial(): Boolean {
+    if (tryOpenSettingsStep(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, true)) return true
+    return tryOpenSettingsStep(Settings.ACTION_SETTINGS, false)
+  }
+
+  /**
+   * Fire Stick path, API < 30 (1.6.51): Fire OS 7 has no
+   * all-files-access settings page and the app holds no storage
+   * permission there — the `isExternalStorageManager` gate reads
+   * true below API 30, so the picker never warned and just listed
+   * nothing. The runtime permission is the mechanism here: Fire
+   * OS pops its own Allow/Deny prompt, in-app, no settings trip.
+   *
+   * Async by nature: [result] is answered from
+   * [onRequestPermissionsResult] once the user picks. Granted →
+   * true (the picker re-checks and lists). Denied → the
+   * post-denial settings trip above, true when a page opened.
+   * Already granted (the gate should have hidden the button, but
+   * be safe) → true at once. A request already pending → false,
+   * so a second tap cannot clobber the first call's result.
+   */
+  private fun requestLegacyStoragePermission(result: MethodChannel.Result) {
+    if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+      PackageManager.PERMISSION_GRANTED
+    ) {
+      Log.i(TAG, "TiviMate picker: storage permission already granted below API 30")
+      result.success(true)
+      return
+    }
+    if (pendingStoragePermissionResult != null) {
+      Log.i(TAG, "TiviMate picker: storage permission request already pending")
+      result.success(false)
+      return
+    }
+    try {
+      pendingStoragePermissionResult = result
+      requestPermissions(
+        arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE),
+        STORAGE_PERMISSION_REQUEST_CODE,
+      )
+    } catch (e: Exception) {
+      pendingStoragePermissionResult = null
+      Log.i(TAG, "TiviMate picker: storage permission request failed (${e.javaClass.simpleName}), trying settings")
+      result.success(openSettingsAfterLegacyDenial())
+    }
+  }
+
+  override fun onRequestPermissionsResult(
+    requestCode: Int,
+    permissions: Array<out String>,
+    grantResults: IntArray,
+  ) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    if (requestCode != STORAGE_PERMISSION_REQUEST_CODE) return
+    val pending = pendingStoragePermissionResult
+    pendingStoragePermissionResult = null
+    if (pending == null) return
+    val granted = grantResults.isNotEmpty() &&
+      grantResults[0] == PackageManager.PERMISSION_GRANTED
+    if (granted) {
+      Log.i(TAG, "TiviMate picker: storage permission granted from the in-app prompt")
+      pending.success(true)
+      return
+    }
+    Log.i(TAG, "TiviMate picker: storage permission denied, opening app info as fallback")
+    pending.success(openSettingsAfterLegacyDenial())
   }
 
   /**
@@ -873,6 +998,7 @@ class PlezyActivity : FlutterActivity() {
 
   override fun onDestroy() {
     externalPlayerChannel.dispose()
+    pendingStoragePermissionResult = null
     systemBarsInsetsHost?.setOnApplyWindowInsetsListener(null)
     systemBarsInsetsHost = null
     cancelPendingSystemBarsHide()
@@ -1219,17 +1345,46 @@ class PlezyActivity : FlutterActivity() {
         // the Streamer has no DocumentsUI, so the picker lists
         // Downloads directly and needs MANAGE_EXTERNAL_STORAGE. The
         // settings page exists on Android TV and needs no DocumentsUI.
-        // Below API 30 there is no all-files-access gate, so access
-        // reads as granted. UNPROVEN: no local Kotlin compile in this
-        // VM (Gradle daemon OOMs) — CI compile is the proof.
+        // 1.6.51: below API 30 the old code returned true unconditionally
+        // (isExternalStorageManager() is defined as true there) — so on
+        // the Fire Stick the picker never warned and just listed
+        // nothing, while the app held no storage permission at all.
+        // The gate now reports the REAL state on every API: the
+        // runtime READ_EXTERNAL_STORAGE grant below API 30, the
+        // all-files-access grant at API 30+. UNPROVEN: no local Kotlin
+        // compile in this VM (Gradle daemon OOMs) — CI compile is the
+        // proof.
         "isExternalStorageManager" -> {
           if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            result.success(true)
+            result.success(
+              ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+              ) == PackageManager.PERMISSION_GRANTED,
+            )
           } else {
             result.success(Environment.isExternalStorageManager())
           }
         }
-        "openAllFilesAccessSettings" -> result.success(openAllFilesAccessSettings())
+        // 1.6.51: below API 30 this is the Fire Stick runtime prompt
+        // (see requestLegacyStoragePermission); at API 30+ it is the
+        // settings-trip chain. The name is wider than the old
+        // openAllFilesAccessSettings on purpose: the trip can land on
+        // the app-info page or Settings home, not only the
+        // all-files-access page.
+        "openStorageAccessSettings" -> {
+          if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            requestLegacyStoragePermission(result)
+          } else {
+            result.success(openStorageAccessSettings())
+          }
+        }
+        // 1.6.51: whether this device takes the below-API-30 path —
+        // the picker needs it to pick the error text (the Fire Stick
+        // manual path) when the trip fails after a denial.
+        "isLegacyStoragePermission" -> {
+          result.success(Build.VERSION.SDK_INT < Build.VERSION_CODES.R)
+        }
         "getBackgroundWorkSignals" -> result.success(
           BackgroundWorkClassifier.toMap(BackgroundWorkDiagnostics.read(this))
         )

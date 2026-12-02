@@ -17,6 +17,7 @@ void main() {
   tearDown(() async {
     TivimateBackupFiles.debugHasAccessOverride = null;
     TivimateBackupFiles.debugOpenSettingsOverride = null;
+    TivimateBackupFiles.debugLegacyStorageOverride = null;
     TivimateBackupFiles.debugRootsOverride = null;
     if (await tempDir.exists()) await tempDir.delete(recursive: true);
   });
@@ -62,9 +63,17 @@ void main() {
     expect(await TivimateBackupFiles.hasAllFilesAccess(), isFalse);
 
     TivimateBackupFiles.debugOpenSettingsOverride = () async => true;
-    expect(await TivimateBackupFiles.openAllFilesAccessSettings(), isTrue);
+    expect(await TivimateBackupFiles.openStorageAccessSettings(), isTrue);
 
     TivimateBackupFiles.debugOpenSettingsOverride = () async => false;
-    expect(await TivimateBackupFiles.openAllFilesAccessSettings(), isFalse);
+    expect(await TivimateBackupFiles.openStorageAccessSettings(), isFalse);
+  });
+
+  test('legacy-device override answers without touching the channel', () async {
+    TivimateBackupFiles.debugLegacyStorageOverride = () async => true;
+    expect(await TivimateBackupFiles.isLegacyStoragePermissionDevice(), isTrue);
+
+    TivimateBackupFiles.debugLegacyStorageOverride = () async => false;
+    expect(await TivimateBackupFiles.isLegacyStoragePermissionDevice(), isFalse);
   });
 }

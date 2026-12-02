@@ -29,7 +29,15 @@
     <!-- Explicitly remove media permissions that media_kit may add -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" tools:node="remove" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" tools:node="remove" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
+    <!-- 1.6.51: Fire Stick (Fire OS 7, API 28) has no all-files-access
+         settings page, so the picker asks for this at runtime, in-app
+         (requestPermissions) — the only way to read Downloads there.
+         maxSdkVersion 32 keeps the declaration off API 33+, where it
+         grants nothing beyond media and the API 30+ all-files-access
+         path applies; targetSdk is 36 (flutter.targetSdkVersion), so
+         the API 30+ path is undisturbed. WRITE stays removed: the
+         picker only reads .tmb files, it never writes. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
 
     <!-- 1.6.49 (b): all-files access for the in-app .tmb picker (the
