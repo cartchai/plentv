@@ -5062,6 +5062,10 @@ class Translations$about$en {
 		'Fixed: the long-press description box on the Logs screen now uses the Android system keyboard, so you can voice type the description on the TV instead of the app\'s own keyboard.',
 		'New: opening Live TV the first time is quicker — the guide paints first and the programme listings warm up after it, instead of holding the first screen while they load.',
 	];
+	List<String> get changelog2372 => [
+		'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
+		'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
+	];
 }
 
 // Path: serverSelection
@@ -13048,6 +13052,8 @@ extension on Translations {
 			'about.changelog2371.3' => 'Fixed: the startup crash report no longer counts every healthy heartbeat as a blocked screen — it now measures how late each beat really was. The log you send now includes the newest lines instead of the ones from when you opened the Logs screen, and the crash trace now puts the blocked thread first so the next crash names what was stuck. Discover also stops loading the home screen twice at startup, and reloads after coming back to the app now wait for the first frame.',
 			'about.changelog2371.4' => 'Fixed: the long-press description box on the Logs screen now uses the Android system keyboard, so you can voice type the description on the TV instead of the app\'s own keyboard.',
 			'about.changelog2371.5' => 'New: opening Live TV the first time is quicker — the guide paints first and the programme listings warm up after it, instead of holding the first screen while they load.',
+			'about.changelog2372.0' => 'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
+			'about.changelog2372.1' => 'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
 			'serverSelection.noServersFoundForAccount' => ({required Object username, required Object email}) => 'No servers found for ${username} (${email})',
 			'serverSelection.failedToLoadServers' => ({required Object error}) => 'Failed to load servers: ${error}',
 			'serverSelection.noValidServers' => 'No usable servers were found on this account',
@@ -13118,10 +13124,10 @@ extension on Translations {
 			'navigation.libraries' => 'Libraries',
 			'navigation.downloads' => 'Downloads',
 			'navigation.liveTv' => 'Live TV',
-			'navigation.explore' => 'Explore',
-			'navigation.accounts' => 'Accounts',
 			_ => null,
 		} ?? switch (path) {
+			'navigation.explore' => 'Explore',
+			'navigation.accounts' => 'Accounts',
 			'explore.title' => 'Explore',
 			'explore.selectSource' => 'Select source',
 			'explore.rows.watchlist' => 'Watchlist',
@@ -13632,10 +13638,10 @@ extension on Translations {
 			'watchTogether.notices.playBlocked' => 'Press play to start',
 			'watchTogether.notices.shareFailed' => 'Couldn\'t share this video with the room',
 			'watchTogether.notices.downloadNotShared' => 'Downloads aren\'t shared with the room while their server is offline',
-			'watchTogether.notices.openFailed' => 'Couldn\'t open the room\'s video',
-			'watchTogether.ended.ended' => 'The host ended the room',
 			_ => null,
 		} ?? switch (path) {
+			'watchTogether.notices.openFailed' => 'Couldn\'t open the room\'s video',
+			'watchTogether.ended.ended' => 'The host ended the room',
 			'watchTogether.ended.kicked' => 'You were removed from the room',
 			'watchTogether.ended.expired' => 'The room expired',
 			'watchTogether.ended.replaced' => 'You joined this room on another device',
@@ -14146,10 +14152,10 @@ extension on Translations {
 			'addServer.password' => 'Password',
 			'addServer.signIn' => 'Sign in',
 			'addServer.change' => 'Change',
-			'addServer.required' => 'Required',
-			'addServer.couldNotReachServer' => ({required Object error}) => 'Could not reach the server: ${error}',
 			_ => null,
 		} ?? switch (path) {
+			'addServer.required' => 'Required',
+			'addServer.couldNotReachServer' => ({required Object error}) => 'Could not reach the server: ${error}',
 			'addServer.signInFailed' => ({required Object error}) => 'Sign-in failed: ${error}',
 			'addServer.quickConnectFailed' => ({required Object error}) => 'Quick Connect failed: ${error}',
 			'addServer.addPlexTitle' => 'Sign in with Plex',

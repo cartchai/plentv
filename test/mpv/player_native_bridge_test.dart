@@ -133,7 +133,7 @@ void main() {
           try {
             await player.setLogLevel('warn');
             final init = calls.singleWhere((call) => call.method == 'initialize');
-            expect(init.arguments, {'hardwareDecoding': hardwareDecoding, 'instanceId': player.nativeInstanceId});
+            expect(init.arguments, {'hardwareDecoding': hardwareDecoding, 'isMiniPlayer': false, 'instanceId': player.nativeInstanceId});
           } finally {
             await player.dispose();
           }

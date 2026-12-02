@@ -800,6 +800,15 @@ class PlezyActivity : FlutterActivity() {
    * nothing. The runtime permission is the mechanism here: Fire
    * OS pops its own Allow/Deny prompt, in-app, no settings trip.
    *
+   * 1.6.53, issue #37: the request now asks for WRITE as well as
+   * READ — same permission group, still one system prompt. READ is
+   * what the picker needs; WRITE is what the downloads/backup
+   * legacy path needs to land files in Download/ on API < 29.
+   * Without it the legacy path could never activate and every
+   * download and backup would stay in the invisible app folder.
+   * The result still keys off READ (grantResults[0]); WRITE rides
+   * along.
+   *
    * Async by nature: [result] is answered from
    * [onRequestPermissionsResult] once the user picks. Granted →
    * true (the picker re-checks and lists). Denied → the
@@ -824,7 +833,10 @@ class PlezyActivity : FlutterActivity() {
     try {
       pendingStoragePermissionResult = result
       requestPermissions(
-        arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE),
+        arrayOf(
+          Manifest.permission.READ_EXTERNAL_STORAGE,
+          Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        ),
         STORAGE_PERMISSION_REQUEST_CODE,
       )
     } catch (e: Exception) {

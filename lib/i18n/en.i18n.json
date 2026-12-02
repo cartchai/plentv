@@ -2346,6 +2346,10 @@
       "Fixed: the startup crash report no longer counts every healthy heartbeat as a blocked screen — it now measures how late each beat really was. The log you send now includes the newest lines instead of the ones from when you opened the Logs screen, and the crash trace now puts the blocked thread first so the next crash names what was stuck. Discover also stops loading the home screen twice at startup, and reloads after coming back to the app now wait for the first frame.",
       "Fixed: the long-press description box on the Logs screen now uses the Android system keyboard, so you can voice type the description on the TV instead of the app's own keyboard.",
       "New: opening Live TV the first time is quicker — the guide paints first and the programme listings warm up after it, instead of holding the first screen while they load."
+    ],
+    "changelog2372": [
+      "Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn't. Nothing changes on Android 10 and up.",
+      "Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out."
     ]
   },
   "serverSelection": {

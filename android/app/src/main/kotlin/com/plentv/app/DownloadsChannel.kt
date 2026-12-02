@@ -1,14 +1,18 @@
 package com.plentv.app
 
+import android.Manifest
 import android.app.Activity
 import android.content.ContentUris
 import android.content.ContentValues
+import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
+import androidx.core.content.ContextCompat
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -33,6 +37,21 @@ import java.io.FileInputStream
  * when the write did not happen — never throws across the channel.
  * Below API 29 (MediaStore.Downloads needs Q+) the result is null
  * and the Dart side falls back to the app folder.
+ *
+ * API < 29 LEGACY PATH (1.6.53, issue #37): `MediaStore.Downloads`
+ * does not exist below API 29, so every method that touches it must
+ * return before its first use — the startup recovery sweep called the
+ * unguarded `sweepOrphanedPendingEntries` right after the first
+ * frame and the JVM threw `NoClassDefFoundError` on the main thread
+ * on every start of a Fire TV Stick (API 28). The legacy branch of
+ * each method does the plain-File equivalent under `Download/`:
+ * the file is already visible there, so there is no pending flag to
+ * clear and no row to sweep. That needs `WRITE_EXTERNAL_STORAGE`,
+ * declared with maxSdkVersion 28 (ignored on API 29+, where scoped
+ * storage governs); when it is not granted the method answers null/
+ * false/zeros exactly as before and the Dart side falls back to the
+ * app-private folder, so downloads and backup keep working either
+ * way. The API 29+ path is untouched.
  *
  * UNPROVEN: no local Kotlin compile in this VM (Gradle daemon OOMs) —
  * CI compile is the proof, as with the other channels.
@@ -59,7 +78,12 @@ internal class DownloadsChannel(private val activity: Activity) {
         "deleteDownloadEntry" -> deleteDownloadEntry(call, result)
         else -> result.notImplemented()
       }
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
+      // 1.6.53, issue #37: catch Throwable, not just Exception.
+      // A missing API-level class throws NoClassDefFoundError (an
+      // Error), which sailed straight past `catch (e: Exception)` and
+      // killed the main thread on API 28. A missed reference must now
+      // degrade to a null reply, never a crash.
       Log.w(TAG, "${call.method} failed", e)
       result.success(null)
     }
@@ -72,15 +96,104 @@ internal class DownloadsChannel(private val activity: Activity) {
    * is inserted under it; nothing here creates directories, because raw
    * mkdir in a shared directory is blocked by scoped storage (API 30+).
    * Returns null below API 29 (MediaStore.Downloads needs Q+).
+   *
+   * 1.6.53, issue #37: below API 29 the legacy path returns the same
+   * folder when the pre-Q write permission is held (see
+   * [legacyDownloadsRoot]); otherwise null, and the Dart side falls
+   * back to the app-private folder.
    */
   private fun publicDownloadsRoot(result: MethodChannel.Result) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-      result.success(null)
+      result.success(legacyDownloadsRoot()?.absolutePath)
       return
     }
     @Suppress("DEPRECATION")
     val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
     result.success(File(downloadsDir, "PlenTV").absolutePath)
+  }
+
+  /**
+   * Whether this app may write plain files under the shared Downloads
+   * directory on API < 29 (1.6.53, issue #37). Pre-Q, shared-storage
+   * writes need WRITE_EXTERNAL_STORAGE, declared with maxSdkVersion 28
+   * and granted by the user (the 1.6.51 legacy picker prompt asks for
+   * it alongside READ). False on API 29+, where this helper is never
+   * consulted — scoped storage governs there.
+   */
+  private fun hasLegacyWriteAccess(): Boolean {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return false
+    return ContextCompat.checkSelfPermission(
+      activity,
+      Manifest.permission.WRITE_EXTERNAL_STORAGE,
+    ) == PackageManager.PERMISSION_GRANTED
+  }
+
+  /**
+   * The app's public downloads folder (`Download/PlenTV`) as a plain
+   * directory on API < 29 (1.6.53, issue #37), or null when the legacy
+   * write permission is not held or the folder cannot be created (e.g.
+   * external storage unmounted). The caller falls back to the
+   * app-private folder on null — downloads keep working, just not
+   * visible in the Files app.
+   */
+  @Suppress("DEPRECATION")
+  private fun legacyDownloadsRoot(): File? {
+    if (!hasLegacyWriteAccess()) return null
+    val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+    val root = File(downloadsDir, "PlenTV")
+    return if (root.exists() || root.mkdirs()) root else null
+  }
+
+  /**
+   * Tell the media scanner about a legacy (API < 29) public file
+   * (1.6.53, issue #37). A plain file under Download/ is not in any
+   * MediaStore collection until scanned, and whether the Fire OS
+   * Files app lists unscanned files is unverified — the scan is one
+   * cheap binder call and can only help visibility. Best-effort:
+   * never throws.
+   */
+  private fun scanLegacyFile(filePath: String) {
+    try {
+      MediaScannerConnection.scanFile(activity, arrayOf(filePath), null, null)
+    } catch (e: Exception) {
+      Log.w(TAG, "legacy media scan failed for $filePath", e)
+    }
+  }
+
+  /**
+   * Settle a legacy (API < 29) public download with plain file ops
+   * only (1.6.53, issue #37): no MediaStore row exists, so there is no
+   * pending flag to clear — the file is visible the moment it lands.
+   * Mirrors the file outcomes of [finalizeDownloadEntrySync]: a
+   * landed final file wins (stale part file dropped), otherwise the
+   * temp bytes are copied into the final file, and a 0-byte final file
+   * still settles. Returns false when neither file holds the bytes.
+   */
+  private fun legacyFinalizeSync(finalPath: String, partPath: String): Boolean {
+    val finalFile = File(finalPath)
+    val partFile = File(partPath)
+    if (finalFile.exists() && finalFile.length() > 0) {
+      if (partFile.exists()) partFile.delete()
+      scanLegacyFile(finalPath)
+      return true
+    }
+    if (partFile.exists() && partFile.length() > 0) {
+      return try {
+        partFile.copyTo(finalFile, overwrite = true)
+        partFile.delete()
+        scanLegacyFile(finalPath)
+        true
+      } catch (e: Exception) {
+        Log.w(TAG, "legacyFinalizeSync copy failed", e)
+        false
+      }
+    }
+    if (finalFile.exists()) {
+      if (partFile.exists()) partFile.delete()
+      scanLegacyFile(finalPath)
+      return true
+    }
+    return false
   }
 
   /**
@@ -95,6 +208,10 @@ internal class DownloadsChannel(private val activity: Activity) {
     relativePath: String,
     displayName: String,
   ): Pair<Long, String?>? {
+    // 1.6.53, issue #37: never resolve MediaStore.Downloads below
+    // API 29. Every caller is guarded too; this is the backstop so a
+    // future caller cannot re-open the hole.
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
     val resolver = activity.contentResolver
     val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
     resolver.query(
@@ -136,15 +253,37 @@ internal class DownloadsChannel(private val activity: Activity) {
    */
   @Suppress("DEPRECATION")
   private fun createDownloadEntry(call: MethodCall, result: MethodChannel.Result) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-      result.success(null)
-      return
-    }
     val relativePathArg = call.argument<String>("relativePath")
     val fileName = call.argument<String>("fileName")
     val mimeType = call.argument<String>("mimeType") ?: "application/octet-stream"
     if (relativePathArg.isNullOrBlank() || fileName.isNullOrBlank()) {
       result.success(null)
+      return
+    }
+    // 1.6.53, issue #37: legacy path below API 29 — reserve the plain
+    // file under Download/PlenTV/... (no MediaStore row exists there).
+    // Null when the write permission is not held or the folder cannot
+    // be made: the Dart side falls back to the app-private folder.
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+      val legacyRoot = legacyDownloadsRoot()
+      if (legacyRoot == null) {
+        result.success(null)
+        return
+      }
+      val dir = File(legacyRoot, relativePathArg.trim('/'))
+      if (!dir.exists() && !dir.mkdirs()) {
+        result.success(null)
+        return
+      }
+      val file = File(dir, fileName)
+      try {
+        if (!file.exists()) file.createNewFile()
+      } catch (e: Exception) {
+        Log.w(TAG, "legacy createDownloadEntry failed", e)
+        result.success(null)
+        return
+      }
+      result.success(file.absolutePath)
       return
     }
     // RELATIVE_PATH is stored with a trailing slash.
@@ -222,7 +361,15 @@ internal class DownloadsChannel(private val activity: Activity) {
     }
     Thread {
       val ok = try {
-        finalizeDownloadEntrySync(finalPath, partPath)
+        // 1.6.53, issue #37: below API 29 there is no MediaStore row
+        // to settle — plain file ops only. finalizeDownloadEntrySync
+        // guards itself too; this branch keeps the work off the
+        // platform thread either way.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+          legacyFinalizeSync(finalPath, partPath)
+        } else {
+          finalizeDownloadEntrySync(finalPath, partPath)
+        }
       } catch (e: Exception) {
         Log.w(TAG, "finalizeDownloadEntry failed", e)
         false
@@ -252,6 +399,10 @@ internal class DownloadsChannel(private val activity: Activity) {
 
   @Suppress("DEPRECATION")
   private fun finalizeDownloadEntrySync(finalPath: String, partPath: String): Boolean {
+    // 1.6.53, issue #37: backstop — this touches MediaStore.Downloads
+    // on its first line, so it must never run below API 29. The
+    // caller routes legacy paths to legacyFinalizeSync instead.
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
     val resolver = activity.contentResolver
     val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
     val finalFile = File(finalPath)
@@ -329,6 +480,15 @@ internal class DownloadsChannel(private val activity: Activity) {
    */
   private fun sweepOrphanedPendingEntries(call: MethodCall, result: MethodChannel.Result) {
     val knownPaths = call.argument<List<String>>("knownPaths")?.toSet() ?: emptySet()
+    // 1.6.53, issue #37: THE startup crash. This ran unguarded on
+    // every start (recovery sweep right after the first frame) and its
+    // first MediaStore.Downloads touch threw NoClassDefFoundError on
+    // API 28. Below API 29 there are no MediaStore rows to sweep —
+    // the app never created any there — so there is nothing to do.
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+      result.success(mapOf("shown" to 0, "deleted" to 0, "failed" to 0))
+      return
+    }
     val resolver = activity.contentResolver
     val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
     var shown = 0
@@ -391,6 +551,12 @@ internal class DownloadsChannel(private val activity: Activity) {
       result.success(false)
       return
     }
+    // 1.6.53, issue #37: below API 29 a plain file is visible the
+    // moment it lands — there is no pending flag to clear.
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+      result.success(File(filePath).exists())
+      return
+    }
     try {
       val resolver = activity.contentResolver
       val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -427,6 +593,14 @@ internal class DownloadsChannel(private val activity: Activity) {
       result.success(false)
       return
     }
+    // 1.6.53, issue #37: below API 29 there is no MediaStore row —
+    // delete the plain file. (The old code reached the file delete
+    // only AFTER the MediaStore block, so it crashed first.)
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+      val file = File(filePath)
+      result.success(file.exists() && file.delete())
+      return
+    }
     try {
       var removed = false
       val resolver = activity.contentResolver
@@ -450,10 +624,6 @@ internal class DownloadsChannel(private val activity: Activity) {
 
   @Suppress("DEPRECATION")
   private fun writeToDownloads(call: MethodCall, result: MethodChannel.Result) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-      result.success(null)
-      return
-    }
     val fileName = call.argument<String>("fileName")
     val sourcePath = call.argument<String>("sourcePath")
     val mimeType = call.argument<String>("mimeType") ?: "text/plain"
@@ -464,6 +634,33 @@ internal class DownloadsChannel(private val activity: Activity) {
     val source = File(sourcePath)
     if (!source.exists()) {
       result.success(null)
+      return
+    }
+    // 1.6.53, issue #37: legacy path below API 29 — copy the staged
+    // file straight into Download/ (the debug-log save and the backup
+    // export land where the user can find them, instead of the
+    // invisible app folder). Null when the write permission is not
+    // held: the Dart side falls back to the app folder, as before.
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+      if (!hasLegacyWriteAccess()) {
+        result.success(null)
+        return
+      }
+      val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+      val dest = File(downloadsDir, fileName)
+      try {
+        if (!downloadsDir.exists() && !downloadsDir.mkdirs()) {
+          result.success(null)
+          return
+        }
+        source.copyTo(dest, overwrite = true)
+        scanLegacyFile(dest.path)
+      } catch (e: Exception) {
+        Log.w(TAG, "legacy writeToDownloads failed", e)
+        result.success(null)
+        return
+      }
+      result.success(dest.path)
       return
     }
     val resolver = activity.contentResolver

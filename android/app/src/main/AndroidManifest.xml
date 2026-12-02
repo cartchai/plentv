@@ -35,10 +35,20 @@
          maxSdkVersion 32 keeps the declaration off API 33+, where it
          grants nothing beyond media and the API 30+ all-files-access
          path applies; targetSdk is 36 (flutter.targetSdkVersion), so
-         the API 30+ path is undisturbed. WRITE stays removed: the
-         picker only reads .tmb files, it never writes. -->
+         the API 30+ path is undisturbed. WRITE is declared separately
+         below (1.6.53, maxSdkVersion 28) for the downloads/backup
+         legacy path; the picker itself only reads .tmb files, it
+         never writes. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
+    <!-- 1.6.53, issue #37: WRITE is back, capped at API 28. Below API
+         29 the downloads/backup legacy path writes plain files under
+         Download/ (MediaStore.Downloads does not exist there), which
+         needs this permission — without the declaration it cannot be
+         granted at all, and every legacy write silently falls back to
+         the invisible app folder. maxSdkVersion 28 keeps it off API
+         29+, where scoped storage governs and the declaration changes
+         nothing. The 1.6.51 READ declaration above is untouched. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <!-- 1.6.49 (b): all-files access for the in-app .tmb picker (the
          Streamer has no DocumentsUI). A separate permission from the
