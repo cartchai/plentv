@@ -1000,15 +1000,6 @@ class SettingsService extends BaseSharedPreferencesService {
   /// A programme with no episode name/number shows no second line.
   static const liveTvGuideShowEpisodeLine = BoolPref('live_tv_guide_show_episode_line', defaultValue: false);
 
-  /// 1.6.52 (a7): use ExoPlayer for the mini player only (the preview
-  /// in the guide). Default OFF — the mini player stays on mpv, and the
-  /// fullscreen player, subtitles, OSD, DV and ambient lighting stay on
-  /// mpv either way. The device test decides whether this ever turns on:
-  /// ExoPlayer decodes MediaCodec-direct-to-surface with a true
-  /// first-frame signal, but it does not fix the surface/rect race, so
-  /// the mpv path stays the default until the probe says otherwise.
-  static const miniPlayerExoPlayer = BoolPref('mini_player_exoplayer', defaultValue: false);
-
   /// Cable box guide (beta) — 1.6.37, device-local, NOT backed up: the
   /// first-run hint toast shows once, then this flips true.
   static const cableBoxGuideHintShown = BoolPref('cable_box_guide_hint_shown', defaultValue: false);
@@ -2112,7 +2103,6 @@ class SettingsService extends BaseSharedPreferencesService {
     liveTvGuideLastChannelKey,
     liveTvGuideLastGridStartEpoch,
     liveTvGuideShowEpisodeLine,
-    miniPlayerExoPlayer,
     iptvShowCatchUpBadge,
     iptvXtreamUserAgent,
     iptvXtreamUserAgentCustom,

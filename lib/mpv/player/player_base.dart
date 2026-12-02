@@ -19,6 +19,7 @@ import 'player.dart';
 import 'player_state.dart';
 import 'player_stream_controllers.dart';
 import 'player_streams.dart';
+import 'video_output_status.dart';
 
 /// Abstract base class for player implementations.
 ///
@@ -91,6 +92,12 @@ abstract class PlayerBase with PlayerStreamControllersMixin implements Player {
   /// mini-player opens anyway on a false answer.
   @override
   Future<bool> hasReadyVideoOutput() async => false;
+
+  /// 1.6.54 (§9.4): the full video-output status. Meaningful only on
+  /// the mpv backend ([PlayerNative] overrides this with the channel
+  /// call); every other backend reports unknown.
+  @override
+  Future<VideoOutputStatus> videoOutputStatus() async => const VideoOutputStatus.unknown();
 
   /// Gapless-audio arming — meaningful only on the audio players, which
   /// override this. Video backends ignore it.

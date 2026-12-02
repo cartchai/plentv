@@ -646,9 +646,7 @@
     "guideOpenChannel1": "First channel",
     "guideOpenResume": "Where I left off",
     "guideShowEpisodeLine": "Show episode name in programme cells",
-    "guideShowEpisodeLineDescription": "Under each programme title, show the episode name or number (for example S1E2) instead of the description. Programmes with no episode name or number show no second line.",
-    "miniPlayerExoPlayer": "Mini-player uses ExoPlayer",
-    "miniPlayerExoPlayerDescription": "Play the guide preview with ExoPlayer instead of the usual player. Off is the usual player. Only for the preview — full screen stays on the usual player."
+    "guideShowEpisodeLineDescription": "Under each programme title, show the episode name or number (for example S1E2) instead of the description. Programmes with no episode name or number show no second line."
   },
   "themeEditor": {
     "builtIn": "Built-in",
@@ -2350,6 +2348,13 @@
     "changelog2372": [
       "Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn't. Nothing changes on Android 10 and up.",
       "Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out."
+    ],
+    "changelog2373": [
+      "Fixed: the mini player no longer shows a black picture with sound when the first frame never really arrived — it now waits for a real frame before uncovering, instead of trusting a restart that only meant the video output changed.",
+      "Fixed: a tiny shift of the preview box no longer tears the picture down mid-tune — the preview rectangle stays put until the first frame has shown.",
+      "Fixed: the mini player now waits until the video surface has settled before it starts, and the log you send names which check failed when it was not ready.",
+      "Fixed: on the channels that retry with the other video output, the subtitle bar no longer sits on top of the picture — it hides when the picture is drawn by the graphics output.",
+      "Removed: the \"Mini-player uses ExoPlayer\" switch in Settings → Live TV is gone — that preview never worked on this provider, and the usual player is the only preview now."
     ]
   },
   "serverSelection": {

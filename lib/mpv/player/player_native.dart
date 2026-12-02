@@ -14,6 +14,7 @@ import '../models.dart';
 import 'audio_rendering_mode.dart';
 import 'player_base.dart';
 import 'video_decoder_hold.dart';
+import 'video_output_status.dart';
 
 typedef _AudioStateRequest = ({
   bool passthrough,
@@ -1268,6 +1269,23 @@ class PlayerNative extends PlayerBase {
       return await invoke<bool>('hasReadyVideoOutput') ?? false;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// 1.6.54 (§9.4): the full video-output status over the method
+  /// channel. A core that predates the call (or is gone) reports
+  /// unknown — the caller proceeds as before instead of stalling on a
+  /// diagnostic it cannot get.
+  @override
+  Future<VideoOutputStatus> videoOutputStatus() async {
+    if (_nativeCoreUnavailable) return const VideoOutputStatus.unknown();
+    try {
+      await _ensureInitialized();
+      final map = await invoke<Map<Object?, Object?>>('videoOutputStatus');
+      if (map == null) return const VideoOutputStatus.unknown();
+      return VideoOutputStatus.fromMap(map);
+    } catch (_) {
+      return const VideoOutputStatus.unknown();
     }
   }
 

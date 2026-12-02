@@ -19,6 +19,7 @@ import 'package:plezy/models/companion_remote/remote_command.dart';
 import 'package:plezy/models/download_models.dart';
 import 'package:plezy/mpv/player/audio_rendering_mode.dart';
 import 'package:plezy/mpv/player/player.dart';
+import 'package:plezy/mpv/player/video_output_status.dart';
 import 'package:plezy/mpv/player/player_native.dart';
 import 'package:plezy/mpv/player/player_state.dart';
 import 'package:plezy/mpv/player/player_streams.dart';
@@ -84,6 +85,16 @@ class FakePlayer implements Player {
   // 1.6.22: fakes never route through the tunnel proxy.
   @override
   bool get lastOpenUsedProxy => false;
+
+  // Audio-only fake: no video output to wait for, and no readiness
+  // signal — the interface defaults, spelled out because this fake
+  // implements every method explicitly (1.6.54 §9.4).
+  @override
+  Future<bool> hasReadyVideoOutput() async => false;
+
+  @override
+  Future<VideoOutputStatus> videoOutputStatus() async =>
+      const VideoOutputStatus.unknown();
 
   final playingCtrl = StreamController<bool>.broadcast(sync: true);
   final completedCtrl = StreamController<bool>.broadcast(sync: true);

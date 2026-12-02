@@ -12,6 +12,7 @@ import 'player_state.dart';
 import 'player_streams.dart';
 import 'platform/player_windows.dart';
 import 'video_decoder_hold.dart';
+import 'video_output_status.dart';
 
 export 'player_base.dart';
 export 'video_decoder_hold.dart';
@@ -94,6 +95,15 @@ abstract class Player {
   /// reports false, and callers must treat false as "unknown, open
   /// anyway after the bounded wait" — never as a reason to stall.
   Future<bool> hasReadyVideoOutput() async => false;
+
+  /// 1.6.54 (§9.4): the full video-output status — the readiness
+  /// predicate plus the raw fields behind it (attached vs current
+  /// surface generation, outstanding format rejection, time since the
+  /// last surface change, OSD visibility). mpv overrides this over the
+  /// method channel (`MpvPlayerCore.videoOutputStatus()`); every other
+  /// backend reports [VideoOutputStatus.unknown], and callers must
+  /// treat that as "no signal, proceed as before".
+  Future<VideoOutputStatus> videoOutputStatus() async => const VideoOutputStatus.unknown();
 
   /// Open a media source for playback.
   ///

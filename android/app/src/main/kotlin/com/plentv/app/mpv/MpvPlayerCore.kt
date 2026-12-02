@@ -146,6 +146,39 @@ class MpvPlayerCore private constructor(
     private val FORWARD_CACHE_BYTES = Regex("\"fw-bytes\"\\s*:\\s*(\\d+)")
 
     /**
+     * How long a surface must sit untouched before the output counts as
+     * settled (1.6.54 §9.4). A restart inside this window after a
+     * surface change is a reconfiguration restart, not a frame.
+     */
+    private const val SURFACE_SETTLE_MS = 500L
+
+    /**
+     * The full video-output readiness predicate, as a pure function so
+     * the routing test can prove it without a core (1.6.54 §9.4). The
+     * 1.6.52 predicate only measured surface attachment and read true
+     * in the same second the output rejected the format (issue #38).
+     * [msSinceSurfaceChange] is -1 when no surface change was ever
+     * recorded. Audio-only has no video output to wait for.
+     */
+    internal fun isVideoOutputSettled(
+      audioOnly: Boolean,
+      videoOutputFailure: Boolean,
+      hasAttachedRealSurface: Boolean,
+      videoOutputRestoring: Boolean,
+      formatRejected: Boolean,
+      attachedSurfaceGeneration: Long,
+      currentSurfaceGeneration: Long,
+      msSinceSurfaceChange: Long
+    ): Boolean {
+      if (audioOnly) return true
+      if (videoOutputFailure || !hasAttachedRealSurface || videoOutputRestoring) return false
+      if (formatRejected) return false
+      if (attachedSurfaceGeneration != currentSurfaceGeneration) return false
+      if (msSinceSurfaceChange >= 0 && msSinceSurfaceChange < SURFACE_SETTLE_MS) return false
+      return true
+    }
+
+    /**
      * The device's Dolby Vision decoders ([MediaCodecQuery.dvDecoderCandidates]),
      * logged on first use so the routing log shows every decoder a device
      * registers, including those FFmpeg never opens.
@@ -559,6 +592,14 @@ class MpvPlayerCore private constructor(
   private val nativeOwnershipLock = Any()
 
   @Volatile private var videoSurfaceGeneration = 0L
+
+  /**
+   * When the surface last changed (rect application, surfaceCreated /
+   * surfaceChanged / surfaceDestroyed), as [SystemClock.elapsedRealtime].
+   * 0 means never — no surface yet. The readiness predicate requires
+   * [SURFACE_SETTLE_MS] of quiet after this moment (1.6.54 §9.4).
+   */
+  @Volatile private var lastSurfaceChangeElapsedMs: Long = 0L
 
   @Volatile private var osdSurfaceGeneration = 0L
   private var attachedVideoGeneration = -1L
@@ -997,6 +1038,8 @@ class MpvPlayerCore private constructor(
       lastAppliedSurfaceSize = null
       lastKnownSurfaceWidth = 0
       lastKnownSurfaceHeight = 0
+      // 1.6.54 (§9.4): no surface yet — the settle clock is unset.
+      lastSurfaceChangeElapsedMs = 0L
       // Video-output state, so a re-initialized core does not start stranded
       // off the plane with a stale reason set.
       synchronized(gpuVoReasons) {
@@ -1354,6 +1397,10 @@ class MpvPlayerCore private constructor(
           // through [mpvListener], which the session has had since create.
           readOperations.run("internal property observation") {
             if (!audioOnly) p.observeProperty("container-fps", PropertyFormat.Double)
+            // 1.6.54 (§9.5): observe the active video output so the OSD
+            // plane can follow what mpv actually runs — including a
+            // file-local `vo=gpu-next` that bypasses the arbiter.
+            if (!audioOnly) p.observeProperty("vo", PropertyFormat.String)
             if (usesMediaCodecVo) {
               p.observeProperty("dwidth", PropertyFormat.Int64)
               p.observeProperty("dheight", PropertyFormat.Int64)
@@ -1485,6 +1532,13 @@ class MpvPlayerCore private constructor(
     if (!audioOnly && change is PropertyChange.Double && change.name == "container-fps") {
       frameRateVote.onMediaFrameRate(change.value.toFloat())
     }
+    // 1.6.54 (§9.5): the OSD plane follows the ACTUAL video output,
+    // not the arbiter's record of it — see [onVideoOutputNameChanged].
+    // Placed before the usesMediaCodecVo gate: software sessions run
+    // a GL vo from the start too.
+    if (!audioOnly && change is PropertyChange.Str && change.name == "vo") {
+      onVideoOutputNameChanged(change.value)
+    }
     if (!usesMediaCodecVo) return
     when (change) {
       is PropertyChange.Int64 -> onVideoDisplaySize(change.name, change.value.toInt())
@@ -1569,6 +1623,8 @@ class MpvPlayerCore private constructor(
     val surface = holder.surface
     pendingSurface = surface.takeIf { it.isValid }
     videoSurfaceGeneration += 1L
+    // 1.6.54 (§9.4): a new surface restarts the settle window.
+    lastSurfaceChangeElapsedMs = SystemClock.elapsedRealtime()
     videoOutputEpoch += 1L
     rememberCurrentSurfaceSize()
     if (player == null) {
@@ -1581,6 +1637,8 @@ class MpvPlayerCore private constructor(
 
   override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
     PlayerDebugLog.d(TAG) { "Surface changed: ${width}x$height" }
+    // 1.6.54 (§9.4): a surface change restarts the settle window.
+    lastSurfaceChangeElapsedMs = SystemClock.elapsedRealtime()
     rememberSurfaceSize(width, height)
     refreshVideoOutput("surfaceChanged")
   }
@@ -1588,6 +1646,8 @@ class MpvPlayerCore private constructor(
   override fun surfaceDestroyed(holder: SurfaceHolder) {
     PlayerDebugLog.d(TAG) { "Surface destroyed" }
     emitLog("info", "surface", "Surface destroyed")
+    // 1.6.54 (§9.4): the surface going away restarts the settle window.
+    lastSurfaceChangeElapsedMs = SystemClock.elapsedRealtime()
     pendingSurface = null
     if (disposing) {
       awaitNativeDisposal()
@@ -1665,6 +1725,27 @@ class MpvPlayerCore private constructor(
     }
     emitLog("info", "video-route", transition)
     if (switching) applyGpuVoTarget()
+  }
+
+  /**
+   * 1.6.54 (§9.5): hide the OSD/subtitle plane when the active video
+   * output is a GL vo, show it again on the plane. Keyed on the `vo`
+   * mpv actually reports, so paths that reach a GL vo without the
+   * arbiter hide it too — the M3 retry opens a fresh player with a
+   * file-local `vo=gpu-next` option, `applyGpuVoTarget()` never runs,
+   * and the OSD surface stayed VISIBLE above the video for the whole
+   * tune. mpv renders its own OSD/subtitles inside a GL vo, so hiding
+   * the plane there loses nothing. Convergent with the arbiter's own
+   * hide/show — both set the same visibility — and unknown values
+   * leave it alone.
+   */
+  private fun onVideoOutputNameChanged(vo: String) {
+    val osd = osdSurfaceView ?: return
+    when (vo) {
+      "gpu", "gpu-next" -> runOnMain { if (!disposing) osd.visibility = View.GONE }
+      "mediacodec" -> runOnMain { if (!disposing) osd.visibility = View.VISIBLE }
+      else -> Unit
+    }
   }
 
   /**
@@ -2274,6 +2355,11 @@ class MpvPlayerCore private constructor(
       lp.gravity = android.view.Gravity.TOP or android.view.Gravity.START
     }
     container.layoutParams = lp
+    // 1.6.54 (§9.4): the container actually resized — resizing
+    // destroys and recreates the SurfaceView surface, so the settle
+    // window restarts here (this point is only reached when the params
+    // changed; unchanged params return early above).
+    lastSurfaceChangeElapsedMs = SystemClock.elapsedRealtime()
     // 1.6.52 (a1): the rect actually applied, at info level in
     // submitted logs — a picture in the wrong place (or nowhere) must
     // name the rect it was given.
@@ -2302,12 +2388,48 @@ class MpvPlayerCore private constructor(
 
   private fun hasAttachedRealSurface(): Boolean = hasAttachedSurface && !attachedToPlaceholder && (attachedSurface?.isValid == true)
 
-  // Audio-only mode has no video output to wait for — playback and resume
-  // paths gated on output readiness must always proceed there.
-  private fun hasReadyVideoOutput(): Boolean = audioOnly || (videoOutputFailure == null && hasAttachedRealSurface() && !videoOutputRestoring)
+  // 1.6.54 (§9.4): the full predicate — the 1.6.52 version only
+  // measured surface attachment, so it read true in the same second
+  // the output rejected the format (issue #38, 08:46:03.050 rejection
+  // vs 08:46:03.089 "ready"). Audio-only has no video output to wait
+  // for. Every native caller already treats "not ready" as defer /
+  // retry, so the stricter predicate only extends the deferral, never
+  // fails a tune outright.
+  private fun hasReadyVideoOutput(): Boolean = isVideoOutputSettled(
+    audioOnly = audioOnly,
+    videoOutputFailure = videoOutputFailure != null,
+    hasAttachedRealSurface = hasAttachedRealSurface(),
+    videoOutputRestoring = videoOutputRestoring,
+    formatRejected = synchronized(gpuVoReasons) { gpuVoReasons.contains(GpuVoPolicy.REASON_FORMAT_REJECTED) },
+    attachedSurfaceGeneration = attachedVideoGeneration,
+    currentSurfaceGeneration = videoSurfaceGeneration,
+    msSinceSurfaceChange = lastSurfaceChangeElapsedMs.let {
+      if (it == 0L) -1L else SystemClock.elapsedRealtime() - it
+    }
+  )
 
   /** 1.6.52 (a3): the readiness signal, exposed over the method channel — Dart gates open/retune/resume on it. */
   fun isVideoOutputReady(): Boolean = hasReadyVideoOutput()
+
+  /** 1.6.54 (§9.4): the full predicate plus the raw fields behind it,
+   * exposed over the method channel — the Dart gate logs WHICH clause
+   * failed, and the reveal log records the attached surface identity,
+   * OSD visibility and restoring flag. Called on the platform thread,
+   * so reading the OSD view's visibility here is main-thread safe.
+   * `osdVisible` is null when there is no OSD surface. */
+  fun videoOutputStatus(): Map<String, Any?> {
+    val lastChange = lastSurfaceChangeElapsedMs
+    return mapOf(
+      "ready" to hasReadyVideoOutput(),
+      "hasAttachedRealSurface" to hasAttachedRealSurface(),
+      "attachedSurfaceGeneration" to attachedVideoGeneration,
+      "currentSurfaceGeneration" to videoSurfaceGeneration,
+      "videoOutputRestoring" to videoOutputRestoring,
+      "formatRejected" to synchronized(gpuVoReasons) { gpuVoReasons.contains(GpuVoPolicy.REASON_FORMAT_REJECTED) },
+      "msSinceSurfaceChange" to if (lastChange == 0L) -1L else SystemClock.elapsedRealtime() - lastChange,
+      "osdVisible" to osdSurfaceView?.let { it.visibility == View.VISIBLE }
+    )
+  }
 
   private fun isCurrentVideoOutputEpoch(epoch: Long): Boolean = !disposing && videoOutputFailure == null && epoch == videoOutputEpoch
 

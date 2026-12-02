@@ -1897,12 +1897,6 @@ class Translations$settings$en {
 
 	/// en: 'Under each programme title, show the episode name or number (for example S1E2) instead of the description. Programmes with no episode name or number show no second line.'
 	String get guideShowEpisodeLineDescription => 'Under each programme title, show the episode name or number (for example S1E2) instead of the description. Programmes with no episode name or number show no second line.';
-
-	/// en: 'Mini-player uses ExoPlayer'
-	String get miniPlayerExoPlayer => 'Mini-player uses ExoPlayer';
-
-	/// en: 'Play the guide preview with ExoPlayer instead of the usual player. Off is the usual player. Only for the preview — full screen stays on the usual player.'
-	String get miniPlayerExoPlayerDescription => 'Play the guide preview with ExoPlayer instead of the usual player. Off is the usual player. Only for the preview — full screen stays on the usual player.';
 }
 
 // Path: themeEditor
@@ -5065,6 +5059,13 @@ class Translations$about$en {
 	List<String> get changelog2372 => [
 		'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
 		'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
+	];
+	List<String> get changelog2373 => [
+		'Fixed: the mini player no longer shows a black picture with sound when the first frame never really arrived — it now waits for a real frame before uncovering, instead of trusting a restart that only meant the video output changed.',
+		'Fixed: a tiny shift of the preview box no longer tears the picture down mid-tune — the preview rectangle stays put until the first frame has shown.',
+		'Fixed: the mini player now waits until the video surface has settled before it starts, and the log you send names which check failed when it was not ready.',
+		'Fixed: on the channels that retry with the other video output, the subtitle bar no longer sits on top of the picture — it hides when the picture is drawn by the graphics output.',
+		'Removed: the "Mini-player uses ExoPlayer" switch in Settings → Live TV is gone — that preview never worked on this provider, and the usual player is the only preview now.',
 	];
 }
 
@@ -11694,8 +11695,6 @@ extension on Translations {
 			'settings.guideOpenResume' => 'Where I left off',
 			'settings.guideShowEpisodeLine' => 'Show episode name in programme cells',
 			'settings.guideShowEpisodeLineDescription' => 'Under each programme title, show the episode name or number (for example S1E2) instead of the description. Programmes with no episode name or number show no second line.',
-			'settings.miniPlayerExoPlayer' => 'Mini-player uses ExoPlayer',
-			'settings.miniPlayerExoPlayerDescription' => 'Play the guide preview with ExoPlayer instead of the usual player. Off is the usual player. Only for the preview — full screen stays on the usual player.',
 			'themeEditor.builtIn' => 'Built-in',
 			'themeEditor.presets' => 'Presets',
 			'themeEditor.custom' => 'Custom',
@@ -12096,10 +12095,10 @@ extension on Translations {
 			'stereo3d.subtitleDepthOnScreen' => 'On screen',
 			'stereo3d.subtitleDepthFollow' => 'Follow view',
 			'stereo3d.screenLock' => 'Screen lock',
-			_ => null,
-		} ?? switch (path) {
 			'stereo3d.screenLockWorld' => 'Fixed in the room',
 			'stereo3d.screenLockHead' => 'Follows your head',
+			_ => null,
+		} ?? switch (path) {
 			'stereo3d.screenPreset' => 'Screen preset',
 			'stereo3d.screenPresetTv' => 'TV',
 			'stereo3d.screenPresetCinema' => 'Cinema',
@@ -12610,10 +12609,10 @@ extension on Translations {
 			'about.changelog2304.11' => 'Starting a video now frees memory first, so playback starts from a lower memory level',
 			'about.changelog2304.12' => 'Downloads now load their details a few at a time instead of all at once, so the app uses less memory at startup',
 			'about.changelog2304.13' => 'The optional ExoPlayer player now gives memory back when the phone is under pressure, like the main player already does',
-			_ => null,
-		} ?? switch (path) {
 			'about.changelog2305.0' => 'The app is now built as a release build instead of a debug build, so it is smaller and starts faster',
 			'about.changelog2305.1' => 'When storage is nearly full the app now limits the guide and artwork instead of filling the disk, and refuses a catalog refresh that cannot fit',
+			_ => null,
+		} ?? switch (path) {
 			'about.changelog2305.2' => 'After three crashes the rescue screen now offers opening the app without IPTV, so a bad guide cannot trap you at startup',
 			'about.changelog2305.3' => 'Refreshing the catalog and guide no longer holds whole downloads in memory, fixing the crash that could close the app during a refresh',
 			'about.changelog2305.4' => 'On a slow or flaky connection the TV guide download now picks up where it stopped instead of starting over, and shows its progress while it downloads',
@@ -13054,6 +13053,11 @@ extension on Translations {
 			'about.changelog2371.5' => 'New: opening Live TV the first time is quicker — the guide paints first and the programme listings warm up after it, instead of holding the first screen while they load.',
 			'about.changelog2372.0' => 'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
 			'about.changelog2372.1' => 'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
+			'about.changelog2373.0' => 'Fixed: the mini player no longer shows a black picture with sound when the first frame never really arrived — it now waits for a real frame before uncovering, instead of trusting a restart that only meant the video output changed.',
+			'about.changelog2373.1' => 'Fixed: a tiny shift of the preview box no longer tears the picture down mid-tune — the preview rectangle stays put until the first frame has shown.',
+			'about.changelog2373.2' => 'Fixed: the mini player now waits until the video surface has settled before it starts, and the log you send names which check failed when it was not ready.',
+			'about.changelog2373.3' => 'Fixed: on the channels that retry with the other video output, the subtitle bar no longer sits on top of the picture — it hides when the picture is drawn by the graphics output.',
+			'about.changelog2373.4' => 'Removed: the "Mini-player uses ExoPlayer" switch in Settings → Live TV is gone — that preview never worked on this provider, and the usual player is the only preview now.',
 			'serverSelection.noServersFoundForAccount' => ({required Object username, required Object email}) => 'No servers found for ${username} (${email})',
 			'serverSelection.failedToLoadServers' => ({required Object error}) => 'Failed to load servers: ${error}',
 			'serverSelection.noValidServers' => 'No usable servers were found on this account',
@@ -13121,11 +13125,11 @@ extension on Translations {
 			'licenses.license' => 'License',
 			'licenses.licenseNumber' => ({required Object number}) => 'License ${number}',
 			'licenses.licensesCount' => ({required Object count}) => '${count} licenses',
+			_ => null,
+		} ?? switch (path) {
 			'navigation.libraries' => 'Libraries',
 			'navigation.downloads' => 'Downloads',
 			'navigation.liveTv' => 'Live TV',
-			_ => null,
-		} ?? switch (path) {
 			'navigation.explore' => 'Explore',
 			'navigation.accounts' => 'Accounts',
 			'explore.title' => 'Explore',
@@ -13635,11 +13639,11 @@ extension on Translations {
 			'watchTogether.notices.left' => ({required Object name}) => '${name} left',
 			'watchTogether.notices.controlRefused' => 'Only the host can control playback',
 			'watchTogether.notices.searchFailed' => 'Some servers couldn\'t be searched for the room\'s video',
+			_ => null,
+		} ?? switch (path) {
 			'watchTogether.notices.playBlocked' => 'Press play to start',
 			'watchTogether.notices.shareFailed' => 'Couldn\'t share this video with the room',
 			'watchTogether.notices.downloadNotShared' => 'Downloads aren\'t shared with the room while their server is offline',
-			_ => null,
-		} ?? switch (path) {
 			'watchTogether.notices.openFailed' => 'Couldn\'t open the room\'s video',
 			'watchTogether.ended.ended' => 'The host ended the room',
 			'watchTogether.ended.kicked' => 'You were removed from the room',
@@ -14149,11 +14153,11 @@ extension on Translations {
 			'addServer.searchingLocalMediaBrowserServers' => ({required Object product}) => 'Looking for local ${product} servers...',
 			'addServer.localMediaBrowserServers' => ({required Object product}) => 'Local ${product} servers',
 			'addServer.username' => 'Username',
+			_ => null,
+		} ?? switch (path) {
 			'addServer.password' => 'Password',
 			'addServer.signIn' => 'Sign in',
 			'addServer.change' => 'Change',
-			_ => null,
-		} ?? switch (path) {
 			'addServer.required' => 'Required',
 			'addServer.couldNotReachServer' => ({required Object error}) => 'Could not reach the server: ${error}',
 			'addServer.signInFailed' => ({required Object error}) => 'Sign-in failed: ${error}',

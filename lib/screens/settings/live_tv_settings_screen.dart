@@ -174,14 +174,6 @@ class LiveTvSettingsScreen extends StatelessWidget {
                       title: t.settings.guideShowEpisodeLine,
                       subtitle: t.settings.guideShowEpisodeLineDescription,
                     ),
-                    // 1.6.52 (a7): ExoPlayer for the mini player only.
-                    // Default OFF — mpv stays the preview's default.
-                    SettingSwitchTile(
-                      pref: SettingsService.miniPlayerExoPlayer,
-                      icon: Symbols.play_circle_rounded,
-                      title: t.settings.miniPlayerExoPlayer,
-                      subtitle: t.settings.miniPlayerExoPlayerDescription,
-                    ),
                   ],
                 );
                 return Column(

@@ -11,6 +11,7 @@ import '../../models/livetv_channel.dart';
 import '../../mpv/models.dart';
 import '../../mpv/player/player.dart';
 import '../../mpv/player/player_native.dart';
+import '../../mpv/player/video_output_status.dart';
 import '../../mpv/player/video_rect_support.dart';
 import '../../mpv/video.dart';
 import '../../providers/multi_server_provider.dart';
@@ -110,6 +111,13 @@ class LiveTvMiniPlayerDiagnostic {
     this.msToFirstVideoPacket,
     this.memoForced = false,
     this.surfaceReadyAtOpen,
+    // 1.6.54 (§9.1/§9.3): how many times the rect was sent for this
+    // tune and the biggest per-edge move (C3), and whether a real
+    // frame was ever trusted — the diagnostic must be able to tell a
+    // watchdog reveal from a trusted frame.
+    this.rectSendCount = 0,
+    this.rectMaxDeltaPx = 0,
+    this.trustedFrame = false,
   });
 
   /// When the tune started.
@@ -180,6 +188,19 @@ class LiveTvMiniPlayerDiagnostic {
   /// (`hasReadyVideoOutput()`). Null when the backend has no readiness
   /// signal (non-mpv).
   final bool? surfaceReadyAtOpen;
+
+  /// How many times the video rect was sent for this tune (C3).
+  final int rectSendCount;
+
+  /// The biggest per-edge pixel move between two rect sends for this
+  /// tune (C3) — the #38 tune moved 2 px; a tune that still shows
+  /// black with a 0 here has no rect churn to blame.
+  final int rectMaxDeltaPx;
+
+  /// Whether a restart or latch was ever TRUSTED as a real frame for
+  /// this tune. A watchdog reveal leaves this false: the surface was
+  /// uncovered with no frame behind it.
+  final bool trustedFrame;
 }
 
 /// Owns the single player behind the Live TV mini-player (build #12).
@@ -230,11 +251,11 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
 
   static Player _defaultPlayerFactory() {
     final settings = SettingsService.instance;
-    // 1.6.52 (a7): the mini-player-only ExoPlayer flag, DEFAULT OFF —
-    // mpv stays the preview's default. The global opt-in still applies.
+    // 1.6.54 (§9.7): the mini-player-only ExoPlayer flag is gone — it
+    // 403'd on the provider (no tunnel proxy) and fell back to the same
+    // black mpv path. The global opt-in still applies.
     return Player(
-      useExoPlayer:
-          settings.read(SettingsService.useExoPlayer) || settings.read(SettingsService.miniPlayerExoPlayer),
+      useExoPlayer: settings.read(SettingsService.useExoPlayer),
       hardwareDecoding: settings.read(SettingsService.enableHardwareDecoding),
       miniPlayer: true,
     );
@@ -426,6 +447,55 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   /// 1.6.52 (a5): whether the memo forced this tune to software decode.
   bool _memoForcedForTune = false;
 
+  /// 1.6.54 (§9.3): how long a surface must sit untouched before a
+  /// restart on it counts as a frame. Matches the native predicate's
+  /// settle window (MpvPlayerCore) and the Dart status contract
+  /// (VideoOutputStatus.surfaceSettleMs) — one number, three places.
+  static const Duration _surfaceStabilityWindow = Duration(milliseconds: 500);
+
+  /// 1.6.54 (§9.3): whether a restart or latch was ever TRUSTED as a
+  /// real frame for this tune. This — not the shared base's latched
+  /// `hasRenderedFrame`, which fires on every reconfiguration restart —
+  /// is what satisfies the open deadline and the fullscreen handoff.
+  /// A watchdog reveal never sets it.
+  bool _trustedFrameSeen = false;
+
+  /// 1.6.54 (§9.3): when the surface last changed for this tune
+  /// (surface-lost event, fresh player, or a rect send that actually
+  /// moved the geometry). Null when nothing changed this tune — the
+  /// surface is then stable by definition. A restart that arrives
+  /// inside the stability window after this moment is a
+  /// reconfiguration restart until proven otherwise.
+  DateTime? _lastSurfaceChangeAt;
+
+  /// 1.6.54 (§9.3): mpv `frame-count` (frames actually displayed) at
+  /// open, and the last value read since. Advancement past the
+  /// baseline is frame proof that beats surface instability and even
+  /// an outstanding rejection: frames were displayed, whatever else
+  /// reconfigured. Null when the backend cannot report it — the
+  /// stability rule then decides alone.
+  int? _frameCountAtOpen;
+  int? _lastFrameCount;
+
+  /// 1.6.54 (§9.3): the settle re-check — one outstanding timer that
+  /// re-evaluates the latched frame once the surface has been stable
+  /// for [_surfaceStabilityWindow]. The distrust is "not yet", not
+  /// "never": a healthy tune whose restart raced a resize still
+  /// reveals, ~500 ms late, instead of failing at the deadline.
+  Timer? _stabilityRecheckTimer;
+
+  /// 1.6.54 (§9.3): an async frame-count verification is in flight.
+  /// At most one per tune at a time — the restart handler and the
+  /// latch both funnel through it.
+  bool _frameCheckInFlight = false;
+
+  /// 1.6.54 (§9.1, C3): rect sends for this tune — count and biggest
+  /// per-edge move, plus the last sent geometry for the delta. A
+  /// resend of identical geometry is not a send that moved anything.
+  int _rectSendCountForTune = 0;
+  int _rectMaxDeltaPxForTune = 0;
+  ({int left, int top, int right, int bottom})? _lastSentRectForTune;
+
   /// 1.6.52 (a2): the generation the open deadline / watchdog timers
   /// belong to, so a first-video-packet re-arm cannot arm timers for a
   /// superseded tune.
@@ -515,6 +585,9 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
           : _firstVideoPacketAt!.difference(startedAt).inMilliseconds,
       memoForced: _memoForcedForTune,
       surfaceReadyAtOpen: _surfaceReadyAtOpen,
+      rectSendCount: _rectSendCountForTune,
+      rectMaxDeltaPx: _rectMaxDeltaPxForTune,
+      trustedFrame: _trustedFrameSeen,
     );
   }
 
@@ -523,9 +596,26 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   void _reveal(LiveTvMiniPlayerReveal method) {
     if (_revealMethod != LiveTvMiniPlayerReveal.none) return;
     _revealMethod = method;
+    // 1.6.54 (§9.3): only a real-frame reveal (event / latch) is a
+    // trusted frame. A watchdog reveal uncovers the surface with no
+    // frame behind it — the deadline must still fire for a dead tune,
+    // and the fullscreen handoff must still refuse it.
+    if (method == LiveTvMiniPlayerReveal.event || method == LiveTvMiniPlayerReveal.latch) {
+      _trustedFrameSeen = true;
+    }
     hasFirstFrame.value = true;
     _firstFrameWatchdog?.cancel();
     _firstFrameWatchdog = null;
+    // 1.6.54 (§9.1, C2/C5): the reveal-time presentation state, in the
+    // submitted log — surface generation, rect churn, active video
+    // output, and (async, right behind this line) the attached surface
+    // identity, OSD visibility and restoring flag.
+    appLogger.i(
+      'LiveTvMiniPlayer: reveal by $method for ${_channel?.displayName ?? '?'} '
+      '(generation $_surfaceGeneration, rectSends=$_rectSendCountForTune, '
+      'rectMaxDeltaPx=${_rectMaxDeltaPxForTune}px, vo=${_voTarget ?? '?'}, trustedFrame=$_trustedFrameSeen)',
+    );
+    unawaited(_logRevealVideoOutputStatus());
     // 1.6.52 (a1): a real first frame ends the verbose tune window —
     // restore the log level. A watchdog reveal does NOT: the tune is
     // still live until the deadline, and its lines are still needed.
@@ -564,19 +654,152 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   /// the open deadline already guard on this; the latch did not, so
   /// audio starting (playing → true) uncovered a black surface. A
   /// rejected latch is logged, not silently trusted.
+  ///
+  /// 1.6.54 (§9.3): the guard is now the full trust rule, shared with
+  /// the restart handler — see [_restartDistrustReason]. The base
+  /// latch is deliberately NOT fixed in player_base.dart: the base has
+  /// no surface-generation or rect context and cannot tell a
+  /// reconfiguration restart from a frame restart, and the latch is
+  /// shared by fullscreen, the Video widget and the handoff — changing
+  /// it there would move every consumer's first-frame signal. The
+  /// mini player is the only consumer with the resize/retune
+  /// transitions that make restarts untrustworthy, so the gate lives
+  /// here, where the tune, the surface and the rejection flag live.
+  /// A distrusted latch neither reveals nor cancels the deadline — it
+  /// schedules a settle re-check instead.
   void _checkLatch() {
     final player = _player;
     if (player == null) return;
     if (player.state.hasRenderedFrame) {
-      if (_voFormatRejectedForTune) {
+      final distrust = _restartDistrustReason();
+      if (distrust != null) {
         appLogger.w(
-          'LiveTvMiniPlayer: latched frame distrusted — vo-format-rejected for this tune, no reveal',
+          'LiveTvMiniPlayer: latched frame distrusted — $distrust, no reveal',
         );
+        _scheduleStabilityRecheck();
         return;
       }
       // A real frame: the open-stall deadline is satisfied (1.6.25 Q-4).
+      _trustedFrameSeen = true;
       _cancelOpenDeadline();
       _reveal(LiveTvMiniPlayerReveal.latch);
+    }
+  }
+
+  /// Whether the frame counter has advanced past the open baseline —
+  /// mpv counted frames displayed, so frames ARE presenting. Null when
+  /// the backend cannot report the counter: the stability rule then
+  /// decides alone, never a guess.
+  bool _frameCountAdvanced() =>
+      _frameCountAtOpen != null && _lastFrameCount != null && _lastFrameCount! > _frameCountAtOpen!;
+
+  /// Milliseconds since the surface last changed for this tune, or
+  /// null when nothing changed this tune.
+  int? _msSinceLastSurfaceChange() {
+    final at = _lastSurfaceChangeAt;
+    if (at == null) return null;
+    return DateTime.now().difference(at).inMilliseconds;
+  }
+
+  /// Null when a restart / latch may be trusted as a real frame;
+  /// otherwise the reason it must not reveal or cancel the deadline.
+  /// Frame proof beats everything else: counted frames were displayed,
+  /// whatever reconfiguration also happened. Without it, a rejection
+  /// distrusts (the vo-switch restart), and a restart inside the
+  /// stability window after a surface change distrusts (issue #38: the
+  /// restart 78 ms after a surfaceChanged, 11 ms before the rect
+  /// re-application). A restart on a surface stable for the window is
+  /// trusted — that is the frame-present signal when no counter is
+  /// readable.
+  String? _restartDistrustReason() {
+    if (_frameCountAdvanced()) return null;
+    if (_voFormatRejectedForTune) return 'vo-format-rejected for this tune';
+    final sinceChange = _msSinceLastSurfaceChange();
+    if (sinceChange != null && sinceChange < _surfaceStabilityWindow.inMilliseconds) {
+      return 'surface changed ${sinceChange}ms ago (generation $_surfaceGeneration)';
+    }
+    return null;
+  }
+
+  /// Parse a "left,top,right,bottom@dpr" rect string, or null when it
+  /// does not parse — a malformed rect is a diagnostic gap, never a
+  /// tune failure.
+  static ({int left, int top, int right, int bottom})? _parseRect(String rect) {
+    final at = rect.indexOf('@');
+    final numbers = (at >= 0 ? rect.substring(0, at) : rect).split(',');
+    if (numbers.length != 4) return null;
+    final values = numbers.map(int.tryParse).toList();
+    if (values.any((v) => v == null)) return null;
+    return (left: values[0]!, top: values[1]!, right: values[2]!, bottom: values[3]!);
+  }
+
+  /// Mark the surface changed for this tune (surface-lost event, fresh
+  /// player, or a rect send that actually moved the geometry). Restarts
+  /// inside the stability window after this moment are distrusted.
+  void _noteSurfaceChanged(String reason) {
+    _lastSurfaceChangeAt = DateTime.now();
+    _recordDiagnostic();
+    appLogger.i('LiveTvMiniPlayer: surface changed ($reason, generation $_surfaceGeneration)');
+  }
+
+  /// Re-evaluate the latched frame once the surface has been stable
+  /// for [_surfaceStabilityWindow]. At most one outstanding timer.
+  /// A rejection-only distrust is NOT re-scheduled on a timer: waiting
+  /// cannot clear it — only frame proof (the async read below) or a
+  /// new restart can. An instability distrust re-schedules for the
+  /// remainder of the window, and the open deadline bounds the loop —
+  /// a tune that never settles still fails visibly at the deadline.
+  void _scheduleStabilityRecheck() {
+    if (_disposed || _stabilityRecheckTimer != null) return;
+    if (_status != LiveTvMiniPlayerStatus.active && _status != LiveTvMiniPlayerStatus.tuning) return;
+    if (_revealMethod != LiveTvMiniPlayerReveal.none) return;
+    unawaited(_verifyFrameCountAsync());
+    final sinceChange = _msSinceLastSurfaceChange();
+    if (sinceChange == null || sinceChange >= _surfaceStabilityWindow.inMilliseconds) return;
+    final waitMs = _surfaceStabilityWindow.inMilliseconds - sinceChange;
+    _stabilityRecheckTimer = Timer(Duration(milliseconds: waitMs), () {
+      _stabilityRecheckTimer = null;
+      if (_disposed || _status != LiveTvMiniPlayerStatus.active) return;
+      if (_revealMethod != LiveTvMiniPlayerReveal.none) return;
+      _checkLatch();
+    });
+  }
+
+  /// One async frame-count read: if the counter advanced past the open
+  /// baseline, frames are presenting and the latched frame is trusted
+  /// immediately — no waiting for the surface to settle.
+  Future<void> _verifyFrameCountAsync() async {
+    if (_frameCheckInFlight) return;
+    _frameCheckInFlight = true;
+    try {
+      final player = _player;
+      if (player == null) return;
+      final count = int.tryParse(await player.getProperty('frame-count') ?? '');
+      if (count == null) return;
+      _lastFrameCount = count;
+      if (_restartObserved && _revealMethod == LiveTvMiniPlayerReveal.none) {
+        _checkLatch();
+      }
+    } catch (_) {
+      // A backend that cannot report the counter keeps the stability
+      // rule — the re-check timer above still runs.
+    } finally {
+      _frameCheckInFlight = false;
+    }
+  }
+
+  /// 1.6.54 (§9.1, C2/C5): the attached surface identity, OSD
+  /// visibility and restoring flag at reveal, in the submitted log.
+  /// Fire-and-forget from [_reveal] — the line lands right behind the
+  /// reveal line; a backend with no status reports unknown.
+  Future<void> _logRevealVideoOutputStatus() async {
+    final player = _player;
+    if (player == null) return;
+    try {
+      final status = await player.videoOutputStatus();
+      appLogger.i('LiveTvMiniPlayer: video output at reveal: ${status.describe()}');
+    } catch (_) {
+      // The reveal already happened; a missing status must not fail it.
     }
   }
 
@@ -611,6 +834,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   void _onSurfaceLost() {
     _surfaceGeneration++;
     _surfaceLostForTune = true;
+    _noteSurfaceChanged('surface-lost');
     appLogger.w('LiveTvMiniPlayer: surface lost (generation $_surfaceGeneration)');
     _recordDiagnostic();
   }
@@ -621,17 +845,41 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   /// timeout (the caller opens anyway and logs that the surface was
   /// not ready, instead of failing silently inside mpv). Non-mpv
   /// backends have no readiness signal and read as ready.
+  ///
+  /// 1.6.54 (§9.4): the gate now polls the full predicate
+  /// ([VideoOutputStatus]) — the 1.6.52 boolean only measured surface
+  /// attachment, so it read true in the same second the video output
+  /// rejected the format (issue #38). The status also names the
+  /// blocking clause, so a timeout logs WHY instead of only that it
+  /// timed out. A rejection Dart already knows about fails the gate
+  /// even if the native reason was cleared by a new file starting; a
+  /// channel that predates the status call falls back to the boolean
+  /// signal, which is the same predicate natively.
   Future<bool> _waitForReadyVideoOutput(Player player) async {
     if (player is! PlayerNative) return true;
     final stopwatch = Stopwatch()..start();
+    VideoOutputStatus? lastStatus;
     while (stopwatch.elapsed < const Duration(milliseconds: 500)) {
+      if (_voFormatRejectedForTune) return false;
       try {
-        if (await player.hasReadyVideoOutput()) return true;
+        final status = await player.videoOutputStatus();
+        lastStatus = status;
+        if (status.ready) return true;
       } catch (_) {
-        return true;
+        try {
+          if (await player.hasReadyVideoOutput()) return true;
+        } catch (_) {
+          return true;
+        }
       }
       await Future.delayed(const Duration(milliseconds: 50));
     }
+    final reason = _voFormatRejectedForTune
+        ? 'format-rejected'
+        : (lastStatus?.blockingReason ?? 'timeout');
+    appLogger.w(
+      'LiveTvMiniPlayer: video output not ready within 500ms ($reason) for ${_channel?.displayName ?? '?'}',
+    );
     return false;
   }
 
@@ -727,7 +975,17 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     _firstFrameWatchdog?.cancel();
     _firstFrameWatchdog = null;
     _cancelOpenDeadline();
+    _stabilityRecheckTimer?.cancel();
+    _stabilityRecheckTimer = null;
+    _frameCheckInFlight = false;
     _restartObserved = false;
+    _trustedFrameSeen = false;
+    _lastSurfaceChangeAt = null;
+    _frameCountAtOpen = null;
+    _lastFrameCount = null;
+    _rectSendCountForTune = 0;
+    _rectMaxDeltaPxForTune = 0;
+    _lastSentRectForTune = null;
     _voFormatRejectedForTune = false;
     _revealMethod = LiveTvMiniPlayerReveal.none;
     _tuneStartedAt = DateTime.now();
@@ -775,7 +1033,11 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       _openDeadlineTimer = null;
       if (_disposed || generation != _generation) return;
       if (_status != LiveTvMiniPlayerStatus.active) return;
-      if (_restartObserved) return;
+      // 1.6.54 (§9.3): only a TRUSTED frame satisfies the deadline. A
+      // distrusted restart (reconfiguration, no frame behind it) must
+      // not — issue #38's retry tune sat black with audio because the
+      // trusted restart cancelled it.
+      if (_trustedFrameSeen) return;
       // The packet arrived after this timer was armed: the budget runs
       // from the packet, so re-arm for the remainder instead of failing
       // a tune that only just got its video.
@@ -786,35 +1048,44 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
             _openDeadlineTimer = null;
             if (_disposed || generation != _generation) return;
             if (_status != LiveTvMiniPlayerStatus.active) return;
-            if (_restartObserved) return;
-            final player = _player;
-            if (!_voFormatRejectedForTune && player != null && player.state.hasRenderedFrame) return;
-            appLogger.w('LiveTvMiniPlayer: open deadline fired — no first frame in ${openDeadline.inSeconds}s');
-            _fail('no first frame in ${openDeadline.inSeconds}s');
+            if (_trustedFrameSeen) return;
+            _failOpenDeadline();
           });
           return;
         }
       }
-      final player = _player;
-      // 1.6.42: a vo-switch restart latches hasRenderedFrame in the
-      // shared base without a frame ever rendering — after a format
-      // rejection the latch is not proof, so the deadline must still
-      // fire for a dead tune instead of trusting it. A healthy GL-vo
-      // switch that genuinely renders is the accepted casualty here:
-      // it fails visibly at the deadline and Retry (memo-aware since
-      // this build) starts it on the GL vo directly.
-      if (!_voFormatRejectedForTune && player != null && player.state.hasRenderedFrame) return;
-      // 1.6.45 I11: the tune deadline already exists (10 s) — log when
-      // it fires, so a dead tune names itself in the submitted log
-      // instead of only showing as a failed card.
-      appLogger.w('LiveTvMiniPlayer: open deadline fired — no first frame in ${openDeadline.inSeconds}s');
-      _fail('no first frame in ${openDeadline.inSeconds}s');
+      _failOpenDeadline();
     });
+  }
+
+  /// The deadline fired with no trusted frame: log the presentation
+  /// state (C1/C2/C3) and fail visibly — a tune with no real frame
+  /// shows the failed card with a Retry instead of sitting black with
+  /// audio. A healthy GL-vo switch that genuinely renders is no longer
+  /// the casualty it was in 1.6.42: frame proof (the counter advancing)
+  /// trusts it before the deadline.
+  void _failOpenDeadline() {
+    // 1.6.45 I11: the tune deadline already exists (10 s) — log when
+    // it fires, so a dead tune names itself in the submitted log
+    // instead of only showing as a failed card.
+    appLogger.w(
+      'LiveTvMiniPlayer: open deadline fired — no first frame in ${openDeadline.inSeconds}s '
+      'for ${_channel?.displayName ?? '?'} '
+      '(generation $_surfaceGeneration, restartObserved=$_restartObserved, '
+      'rectSends=$_rectSendCountForTune, rectMaxDeltaPx=${_rectMaxDeltaPxForTune}px, '
+      'vo=${_voTarget ?? '?'}, decoder=${_decoderName ?? '?'})',
+    );
+    _fail('no first frame in ${openDeadline.inSeconds}s');
   }
 
   void _cancelOpenDeadline() {
     _openDeadlineTimer?.cancel();
     _openDeadlineTimer = null;
+  }
+
+  void _cancelStabilityRecheck() {
+    _stabilityRecheckTimer?.cancel();
+    _stabilityRecheckTimer = null;
   }
 
   /// Arm the background-stop grace (1.6.25 F2). Fires only while the app
@@ -935,6 +1206,29 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   void noteVideoRectSent(String rect) {
     _videoRect = rect;
     _lastKnownVideoRect = rect;
+    // 1.6.54 (§9.1, C3): count the send and measure the move. Only a
+    // send that actually moved the geometry counts as a surface
+    // change — a retune resend of identical geometry moves nothing.
+    // The rect is "left,top,right,bottom@dpr" in physical pixels.
+    final parsed = _parseRect(rect);
+    if (parsed != null) {
+      final previous = _lastSentRectForTune;
+      if (previous != null) {
+        final delta = [
+          (parsed.left - previous.left).abs(),
+          (parsed.top - previous.top).abs(),
+          (parsed.right - previous.right).abs(),
+          (parsed.bottom - previous.bottom).abs(),
+        ].reduce((a, b) => a > b ? a : b);
+        if (delta > 0) {
+          _rectMaxDeltaPxForTune = delta > _rectMaxDeltaPxForTune ? delta : _rectMaxDeltaPxForTune;
+          _noteSurfaceChanged('video-rect ${previous.left},${previous.top},${previous.right},${previous.bottom} -> '
+              '${parsed.left},${parsed.top},${parsed.right},${parsed.bottom}');
+        }
+      }
+      _lastSentRectForTune = parsed;
+    }
+    _rectSendCountForTune++;
     // 1.6.52 (a3): the widget re-sends on a retune resend, so the
     // completer for the current tune may already be completed — a
     // second complete() throws. Guard it; the outcome is recorded by
@@ -1048,20 +1342,27 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
         await _rectSentCompleter?.future.timeout(const Duration(milliseconds: 500));
         rectWaitCompleted = true;
       } on TimeoutException {
-        // 1.6.52 (a3): the log line must distinguish "widget not
-        // mounted" from "geometry unchanged" — today it cannot, and
-        // the retune case always misreads as not-mounted.
-        if (rectWaitHadKnownGeometry) {
+        // 1.6.54 (§9.2): the widget reports whether it is mounted for
+        // this player, so the log line distinguishes "widget not
+        // mounted" from "mounted, geometry unchanged" instead of
+        // guessing from whether a rect was ever sent.
+        if (!Video.isMountedFor(player)) {
+          _rectWaitOutcome = 'timeout-not-mounted';
+          appLogger.w(
+            'LiveTvMiniPlayer: no video rect within 500ms for ${channel.displayName} — '
+            'opening without one (the widget is not mounted for this player)',
+          );
+        } else if (rectWaitHadKnownGeometry) {
           _rectWaitOutcome = 'timeout-unchanged';
           appLogger.w(
             'LiveTvMiniPlayer: no video rect within 500ms for ${channel.displayName} — '
             'opening without one (geometry unchanged since last tune; last-known-good rect stands)',
           );
         } else {
-          _rectWaitOutcome = 'timeout-not-mounted';
+          _rectWaitOutcome = 'timeout-mounted-no-rect';
           appLogger.w(
             'LiveTvMiniPlayer: no video rect within 500ms for ${channel.displayName} — '
-            'opening without one (the widget may not be mounted)',
+            'opening without one (the widget is mounted but no rect landed yet)',
           );
         }
       }
@@ -1177,6 +1478,16 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       if (probeDue) {
         appLogger.i('LiveTvMiniPlayer: memo probe tune for ${channel.displayName} — hardware decode on');
       }
+      // 1.6.54 (§9.6): the video-output choice, explicit and logged on
+      // every path. A first tune of a non-memo'd channel passes NO vo
+      // override and runs plane-first (mediacodec,gpu); the arbiter
+      // targets gpu, not gpu-next — the submitted log must show which
+      // path each tune took, so the E4 probe can be decided from it.
+      // No video-output change in this build: the probe decides.
+      appLogger.i(
+        'LiveTvMiniPlayer: opening ${channel.displayName} startOnGlVo=$startOnGlVo '
+        'forceSoftwareDecode=${startOnGlVo && !probeDue} memoForced=$memoForced probeDue=$probeDue',
+      );
       // 1.6.52 (a1): verbose mpv logging for the tune window — the
       // decoder-probe and VO-init lines the submitted logs are missing.
       await _setTuneLogLevel('verbose');
@@ -1232,11 +1543,19 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   /// (`video-codec`, `hwdec-current`, `vo`) and record them in the
   /// diagnostic, so the next "still software decoding" report names
   /// the decoder and the output instead of guessing.
+  ///
+  /// 1.6.54 (§9.1, C1): the active `vo` is also written to the
+  /// SUBMITTED log — the diagnostic already read it, but the value
+  /// never left the device, which is why issue #38 could not prove
+  /// whether `gpu-next` was ever active on the mini-player instance.
+  /// The mpv frame counter is baselined here too: advancement past
+  /// this value is the frame proof the latch trusts.
   Future<void> _recordOpenDecode(Player player, int generation) async {
     try {
       final codec = await player.getProperty('video-codec');
       final hwdec = await player.getProperty('hwdec-current');
       final vo = await player.getProperty('vo');
+      final frameCount = int.tryParse(await player.getProperty('frame-count') ?? '');
       if (_disposed || generation != _generation) return;
       if (codec != null && codec.isNotEmpty) {
         _decoderName = hwdec == null || hwdec.isEmpty ? codec : '$codec ($hwdec)';
@@ -1244,6 +1563,14 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
         _decoderName = hwdec == 'no' ? 'software decode' : 'hardware decode ($hwdec)';
       }
       if (vo != null && vo.isNotEmpty) _voTarget = vo;
+      if (frameCount != null) {
+        _frameCountAtOpen = frameCount;
+        _lastFrameCount = frameCount;
+      }
+      appLogger.i(
+        'LiveTvMiniPlayer: open decode for ${_channel?.displayName ?? '?'}: '
+        'decoder=${_decoderName ?? '?'} vo=${_voTarget ?? '?'} frame-count=${frameCount ?? '?'}',
+      );
       _recordDiagnostic();
     } catch (_) {
       // A backend that cannot report its decoder keeps the diagnostic
@@ -1339,12 +1666,16 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   /// is outstanding for the tune. Anything else falls back to today's
   /// cold fullscreen — a preview with audio but no picture must never
   /// be carried over, or fullscreen would show black too.
+  ///
+  /// 1.6.54 (§9.3): "a frame actually rendered" is the TRUSTED frame,
+  /// not the shared base's latched `hasRenderedFrame` — a distrusted
+  /// reconfiguration restart used to hand a black preview over.
   bool get canHandOff {
     final player = _player;
     return _status == LiveTvMiniPlayerStatus.active &&
         player != null &&
         _session != null &&
-        player.state.hasRenderedFrame &&
+        _trustedFrameSeen &&
         !_voFormatRejectedForTune;
   }
 
@@ -1450,6 +1781,15 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     if (existing != null) return existing;
     final player = _playerFactory();
     _player = player;
+    // 1.6.54 (§9.3): a fresh player brings a fresh surface, but that
+    // is the tune's STARTING surface, not a teardown — deliberately NO
+    // surface-change stamp here. Stamping it distrusted the first
+    // restart of EVERY tune (it arrives milliseconds after creation)
+    // and delayed every reveal by the settle window. The dangerous
+    // event is a surface being destroyed and recreated DURING a tune
+    // (surface-lost, or a rect send that moves the geometry) — those
+    // stamp separately, and restarts after them are distrusted until
+    // the surface settles.
     _wirePlayerSubscriptions(player);
     return player;
   }
@@ -1501,13 +1841,30 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       // visibly at the deadline instead of sitting black with audio.
       // 1.6.52 (a1): log whether this restart was trusted as a frame —
       // a distrusted restart must be visible, not silent.
-      if (_voFormatRejectedForTune) {
-        appLogger.w('LiveTvMiniPlayer: playback-restart distrusted (vo-format-rejected for this tune)');
+      // 1.6.54 (§9.3): the distrust is now the full trust rule, not
+      // just the rejection — a restart that arrives because the surface
+      // just changed is a reconfiguration restart too (issue #38: 78 ms
+      // after a surfaceChanged). It neither reveals nor cancels the
+      // deadline; the settle re-check re-evaluates the latched frame
+      // once the surface is stable, and the frame-count read can
+      // trust it sooner when frames are actually presenting.
+      _restartObserved = true;
+      final distrust = _restartDistrustReason();
+      if (distrust != null) {
+        appLogger.w(
+          'LiveTvMiniPlayer: playback-restart distrusted ($distrust) '
+          '(generation $_surfaceGeneration, frameCount=${_lastFrameCount ?? '?'})',
+        );
+        _scheduleStabilityRecheck();
+        _recordDiagnostic();
         return;
       }
-      appLogger.i('LiveTvMiniPlayer: playback-restart trusted as first frame');
-      _restartObserved = true;
+      appLogger.i(
+        'LiveTvMiniPlayer: playback-restart trusted as first frame '
+        '(generation $_surfaceGeneration, frameCount=${_lastFrameCount ?? '?'})',
+      );
       // A real first frame: the open-stall deadline is satisfied (Q-4).
+      _trustedFrameSeen = true;
       _cancelOpenDeadline();
       _reveal(LiveTvMiniPlayerReveal.event);
     });
@@ -1688,6 +2045,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     _firstFrameWatchdog?.cancel();
     _firstFrameWatchdog = null;
     _cancelOpenDeadline();
+    _cancelStabilityRecheck();
     _recordDiagnostic();
     // The tune ended — clear the start so a later failure cannot be
     // timed against this tune.
@@ -1714,6 +2072,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     _firstFrameWatchdog?.cancel();
     _firstFrameWatchdog = null;
     _cancelOpenDeadline();
+    _cancelStabilityRecheck();
     _cancelBackgroundStopTimer();
     _backgrounded = false;
     _wasPlayingBeforeBackground = false;
@@ -1737,6 +2096,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     _firstFrameWatchdog?.cancel();
     _firstFrameWatchdog = null;
     _cancelOpenDeadline();
+    _cancelStabilityRecheck();
     _cancelBackgroundStopTimer();
     _backgrounded = false;
     _wasPlayingBeforeBackground = false;

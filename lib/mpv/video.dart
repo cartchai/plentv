@@ -54,6 +54,15 @@ class Video extends StatefulWidget {
     _resendRequested.add(player);
   }
 
+  /// 1.6.54 (§9.2): the players whose [Video] is currently mounted, so a
+  /// caller waiting on a rect can tell "the widget is not mounted" from
+  /// "mounted, geometry unchanged". The 1.6.52 rect wait could only guess
+  /// from whether a rect was ever sent — a first tune whose layout had
+  /// not landed yet misread as not-mounted.
+  static final Set<Player> _mountedPlayers = <Player>{};
+
+  static bool isMountedFor(Player player) => _mountedPlayers.contains(player);
+
   const Video({
     super.key,
     required this.player,
@@ -68,6 +77,16 @@ class Video extends StatefulWidget {
 }
 
 class _VideoState extends State<Video> {
+  // 1.6.54 (§9.2): before the first frame has presented, a sub-threshold
+  // rectangle change must not re-send the rect. Resizing the container
+  // destroys and recreates the SurfaceView surface — issue #38 proved a
+  // 2-px shift 11 ms after the trusted restart tore down the surface the
+  // frame had just presented to. The freeze holds until a frame
+  // presents; after that, layout changes track the hole as before.
+  // The threshold is per edge, against the last SENT rect, so cumulative
+  // drift past it still re-sends (a slow slide must not strand the
+  // picture off the hole).
+  static const int _preFirstFrameRectTolerancePx = 4;
   // The integer physical bounds last handed to the native side, and the scale
   // that went with them. Cached as what was *sent*, not as the logical rect it
   // was derived from, because the rounding in _updateVideoRect is what decides
@@ -84,6 +103,7 @@ class _VideoState extends State<Video> {
   @override
   void initState() {
     super.initState();
+    Video._mountedPlayers.add(widget.player);
     // The player's latched state is the source of truth at mount (build
     // #13): without an external notifier the first frame is learned from
     // the playbackRestart broadcast, and an event fired BEFORE this
@@ -109,6 +129,8 @@ class _VideoState extends State<Video> {
       _syncExternalFirstFrame();
     }
     if (oldWidget.player != widget.player) {
+      Video._mountedPlayers.remove(oldWidget.player);
+      Video._mountedPlayers.add(widget.player);
       _listenForPlaybackRestart();
       _syncExternalFirstFrame();
       // A replacement player may already have rendered (same missed-
@@ -126,6 +148,7 @@ class _VideoState extends State<Video> {
 
   @override
   void dispose() {
+    Video._mountedPlayers.remove(widget.player);
     widget.hasFirstFrame?.removeListener(_syncExternalFirstFrame);
     _playbackRestartSubscription?.cancel();
     super.dispose();
@@ -234,6 +257,23 @@ class _VideoState extends State<Video> {
         _sentRight == right &&
         _sentBottom == bottom &&
         _sentDevicePixelRatio == dpr) {
+      return;
+    }
+    // 1.6.54 (§9.2): freeze the rect until the first frame presents.
+    // A sub-threshold move is layout settling, not a real move — and
+    // every re-send resizes the container and destroys the surface.
+    // The sent-rect cache is deliberately NOT updated here: the next
+    // layout pass re-measures against what was actually sent, so drift
+    // that accumulates past the threshold still re-sends. A device
+    // pixel ratio change is a real change (new buffer resolution) and
+    // always sends. The first send is unaffected: nothing was sent yet.
+    if (_hasSentRect &&
+        !_hasFirstFrame &&
+        _sentDevicePixelRatio == dpr &&
+        (left - _sentLeft).abs() <= _preFirstFrameRectTolerancePx &&
+        (top - _sentTop).abs() <= _preFirstFrameRectTolerancePx &&
+        (right - _sentRight).abs() <= _preFirstFrameRectTolerancePx &&
+        (bottom - _sentBottom).abs() <= _preFirstFrameRectTolerancePx) {
       return;
     }
 

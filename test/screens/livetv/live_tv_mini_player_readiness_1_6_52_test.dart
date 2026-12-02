@@ -23,6 +23,7 @@ import 'package:plezy/connection/connection.dart';
 import 'package:plezy/media/iptv_client.dart';
 import 'package:plezy/models/livetv_channel.dart';
 import 'package:plezy/mpv/player/player_native.dart';
+import 'package:plezy/mpv/player/video_output_status.dart';
 import 'package:plezy/providers/multi_server_provider.dart';
 import 'package:plezy/screens/livetv/live_tv_mini_player.dart';
 import 'package:plezy/services/iptv/iptv_catalog_cache.dart';
@@ -56,8 +57,25 @@ class _GatedPlayerNative extends PlayerNative {
 
   bool ready = false;
 
+  /// 1.6.54 (§9.4): an outstanding format rejection for the tune.
+  bool rejected = false;
+
   @override
   Future<bool> hasReadyVideoOutput() async => ready;
+
+  // 1.6.54 (§9.4): the gate polls the full status, not the boolean —
+  // the stub answers from the same flags.
+  @override
+  Future<VideoOutputStatus> videoOutputStatus() async => VideoOutputStatus(
+        ready: ready && !rejected,
+        hasAttachedRealSurface: ready,
+        attachedSurfaceGeneration: ready ? 0 : -1,
+        currentSurfaceGeneration: 0,
+        videoOutputRestoring: false,
+        formatRejected: rejected,
+        msSinceSurfaceChange: ready ? 1000 : -1,
+        osdVisible: null,
+      );
 }
 
 Future<Object?> _channelHandler(MethodCall call) async {
@@ -145,5 +163,31 @@ void main() {
 
     expect(controller.status, LiveTvMiniPlayerStatus.active);
     expect(LiveTvMiniPlayerController.lastDiagnostic?.surfaceReadyAtOpen, isTrue);
+  });
+
+  test('a tune against a status with an outstanding format rejection records not-ready at open (1.6.54 §9.4)', () async {
+    // The 1.6.52 boolean read true through a rejection (issue #38,
+    // 08:46:03.050 rejection vs 08:46:03.089 "ready"); the full
+    // predicate must read false while one is outstanding for the tune.
+    final player = sharedPlayer ??= _GatedPlayerNative();
+    player.ready = false;
+    player.rejected = true;
+    addTearDown(() => player.rejected = false);
+    final controller = LiveTvMiniPlayerController(playerFactory: () => player);
+    await withMockPlayerChannels(
+      methodChannelName: 'com.plezy/mpv_player',
+      eventChannelName: 'com.plezy/mpv_player/events',
+      methodHandler: _channelHandler,
+      testBody: () async {
+        await controller.tune(channel: channels.firstWhere((c) => c.key == '100'), multiServer: provider);
+      },
+    );
+
+    expect(controller.status, LiveTvMiniPlayerStatus.active);
+    expect(
+      LiveTvMiniPlayerController.lastDiagnostic?.surfaceReadyAtOpen,
+      isFalse,
+      reason: 'the full predicate reads false while a format rejection is outstanding',
+    );
   });
 }

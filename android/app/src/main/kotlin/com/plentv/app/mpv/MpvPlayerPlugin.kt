@@ -271,6 +271,11 @@ open class MpvPlayerPlugin(
       // readiness — a real surface attached, not a placeholder, and not
       // restoring after a resize.
       "hasReadyVideoOutput" -> result.success(playerCore?.isVideoOutputReady() ?: false)
+      // 1.6.54 (§9.4): the full predicate plus the raw fields behind
+      // it — the Dart gate logs which clause failed, and the reveal
+      // log records the attached surface, OSD visibility and
+      // restoring flag.
+      "videoOutputStatus" -> result.success(playerCore?.videoOutputStatus() ?: mapOf("ready" to false))
       "setVideoFrameRate" -> handleSetVideoFrameRate(call, result)
       "clearVideoFrameRate" -> handleClearVideoFrameRate(result)
       "holdVideoDecoder" -> handleHoldVideoDecoder(call, result)
