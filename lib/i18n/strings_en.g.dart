@@ -1882,6 +1882,27 @@ class Translations$settings$en {
 
 	/// en: 'Zoom'
 	String get scopeZoom => 'Zoom';
+
+	/// en: 'Where the guide opens'
+	String get guideOpenPosition => 'Where the guide opens';
+
+	/// en: 'First channel'
+	String get guideOpenChannel1 => 'First channel';
+
+	/// en: 'Where I left off'
+	String get guideOpenResume => 'Where I left off';
+
+	/// en: 'Show episode name in programme cells'
+	String get guideShowEpisodeLine => 'Show episode name in programme cells';
+
+	/// en: 'Under each programme title, show the episode name or number (for example S1E2) instead of the description. Programmes with no episode name or number show no second line.'
+	String get guideShowEpisodeLineDescription => 'Under each programme title, show the episode name or number (for example S1E2) instead of the description. Programmes with no episode name or number show no second line.';
+
+	/// en: 'Mini-player uses ExoPlayer'
+	String get miniPlayerExoPlayer => 'Mini-player uses ExoPlayer';
+
+	/// en: 'Play the guide preview with ExoPlayer instead of the usual player. Off is the usual player. Only for the preview — full screen stays on the usual player.'
+	String get miniPlayerExoPlayerDescription => 'Play the guide preview with ExoPlayer instead of the usual player. Off is the usual player. Only for the preview — full screen stays on the usual player.';
 }
 
 // Path: themeEditor
@@ -5032,6 +5053,14 @@ class Translations$about$en {
 	List<String> get changelog2276 => [
 		'The app no longer waits more than 15 seconds on the startup screen for a slow server to answer — it opens and keeps connecting in the background instead of sitting on the logo',
 		'Downloads now show their titles a moment after the app opens, instead of holding the startup screen while each one is looked up',
+	];
+	List<String> get changelog2371 => [
+		'New: the beta guide now lands straight in the guide when you pick Live TV — the remote goes to the guide rows instead of sitting in the side menu. You can also pick where the guide opens in Settings → Live TV: the first channel, or where you left off last time.',
+		'Fixed: the mini player no longer uncovers a black box with sound when the picture never arrived — a tune with no real first frame now shows the failed card with a Retry instead. It also waits for the video surface to be ready before it starts, and its watchdog and deadline now wait for the first video packet instead of firing while the channel is still arriving (about 6 seconds on this provider). The preview on a phone also decodes with the picture filter on instead of skipping it, so it looks less blocky.',
+		'New: the top info pane\'s description is bigger — 28 px, the same size as the guide text — so you can read it from the couch. And programme cells no longer show the description under the title; Settings → Live TV has a switch to show the episode name or number there instead (off by default, and programmes with no episode name or number show no second line).',
+		'Fixed: the startup crash report no longer counts every healthy heartbeat as a blocked screen — it now measures how late each beat really was. The log you send now includes the newest lines instead of the ones from when you opened the Logs screen, and the crash trace now puts the blocked thread first so the next crash names what was stuck. Discover also stops loading the home screen twice at startup, and reloads after coming back to the app now wait for the first frame.',
+		'Fixed: the long-press description box on the Logs screen now uses the Android system keyboard, so you can voice type the description on the TV instead of the app\'s own keyboard.',
+		'New: opening Live TV the first time is quicker — the guide paints first and the programme listings warm up after it, instead of holding the first screen while they load.',
 	];
 }
 
@@ -8882,6 +8911,24 @@ class Translations$iptv$en {
 
 	/// en: 'Response body'
 	String get refusalsBody => 'Response body';
+
+	/// en: 'Decoder: ${decoder}'
+	String miniPlayerDecoder({required Object decoder}) => 'Decoder: ${decoder}';
+
+	/// en: 'Video output: ${vo}'
+	String miniPlayerVo({required Object vo}) => 'Video output: ${vo}';
+
+	/// en: 'Rect wait: ${outcome}'
+	String miniPlayerRectOutcome({required Object outcome}) => 'Rect wait: ${outcome}';
+
+	/// en: 'First video packet: ${ms} ms'
+	String miniPlayerTimeToVideo({required Object ms}) => 'First video packet: ${ms} ms';
+
+	/// en: 'Memo forced software decode'
+	String get miniPlayerMemoForced => 'Memo forced software decode';
+
+	/// en: 'Surface ready at open: ${ready}'
+	String miniPlayerSurfaceReady({required Object ready}) => 'Surface ready at open: ${ready}';
 }
 
 // Path: iptvCategories
@@ -11638,6 +11685,13 @@ extension on Translations {
 			'settings.playerScopeTitle' => 'Per show or movie',
 			'settings.exportDialogTitle' => 'Export PlenTV settings',
 			'settings.scopeZoom' => 'Zoom',
+			'settings.guideOpenPosition' => 'Where the guide opens',
+			'settings.guideOpenChannel1' => 'First channel',
+			'settings.guideOpenResume' => 'Where I left off',
+			'settings.guideShowEpisodeLine' => 'Show episode name in programme cells',
+			'settings.guideShowEpisodeLineDescription' => 'Under each programme title, show the episode name or number (for example S1E2) instead of the description. Programmes with no episode name or number show no second line.',
+			'settings.miniPlayerExoPlayer' => 'Mini-player uses ExoPlayer',
+			'settings.miniPlayerExoPlayerDescription' => 'Play the guide preview with ExoPlayer instead of the usual player. Off is the usual player. Only for the preview — full screen stays on the usual player.',
 			'themeEditor.builtIn' => 'Built-in',
 			'themeEditor.presets' => 'Presets',
 			'themeEditor.custom' => 'Custom',
@@ -12038,6 +12092,8 @@ extension on Translations {
 			'stereo3d.subtitleDepthOnScreen' => 'On screen',
 			'stereo3d.subtitleDepthFollow' => 'Follow view',
 			'stereo3d.screenLock' => 'Screen lock',
+			_ => null,
+		} ?? switch (path) {
 			'stereo3d.screenLockWorld' => 'Fixed in the room',
 			'stereo3d.screenLockHead' => 'Follows your head',
 			'stereo3d.screenPreset' => 'Screen preset',
@@ -12045,8 +12101,6 @@ extension on Translations {
 			'stereo3d.screenPresetCinema' => 'Cinema',
 			'stereo3d.screenPresetCustom' => 'Custom',
 			'stereo3d.refreshRate' => 'Refresh rate',
-			_ => null,
-		} ?? switch (path) {
 			'stereo3d.foveatedRendering' => 'Foveated rendering',
 			'stereo3d.foveatedRenderingDescription' => 'Render the edges of your view at lower resolution to save battery and heat. Turn it off if the edges look blurry.',
 			'stereo3d.dynamicResolution' => 'Dynamic resolution',
@@ -12552,6 +12606,8 @@ extension on Translations {
 			'about.changelog2304.11' => 'Starting a video now frees memory first, so playback starts from a lower memory level',
 			'about.changelog2304.12' => 'Downloads now load their details a few at a time instead of all at once, so the app uses less memory at startup',
 			'about.changelog2304.13' => 'The optional ExoPlayer player now gives memory back when the phone is under pressure, like the main player already does',
+			_ => null,
+		} ?? switch (path) {
 			'about.changelog2305.0' => 'The app is now built as a release build instead of a debug build, so it is smaller and starts faster',
 			'about.changelog2305.1' => 'When storage is nearly full the app now limits the guide and artwork instead of filling the disk, and refuses a catalog refresh that cannot fit',
 			'about.changelog2305.2' => 'After three crashes the rescue screen now offers opening the app without IPTV, so a bad guide cannot trap you at startup',
@@ -12559,8 +12615,6 @@ extension on Translations {
 			'about.changelog2305.4' => 'On a slow or flaky connection the TV guide download now picks up where it stopped instead of starting over, and shows its progress while it downloads',
 			'about.changelog2305.5' => 'A catalog sync that is interrupted now picks up where it stopped instead of starting over, and on mobile data it waits for Wi-Fi unless you allow it',
 			'about.changelog2305.6' => 'Updating the app now resumes a stalled download instead of starting over, and warns you before downloading if your storage is nearly full',
-			_ => null,
-		} ?? switch (path) {
 			'about.changelog2305.7' => 'Series details now load on a slow connection instead of giving up after 30 seconds',
 			'about.changelog2305.8' => 'Updates now download just the version made for your device instead of one file for every device, so the download is smaller',
 			'about.changelog2305.9' => 'The app now knows what kind of device it is on — a small stick, a low-memory TV, or a powerful phone — and sizes its memory, guide, and pictures to fit',
@@ -12988,6 +13042,12 @@ extension on Translations {
 			'about.changelog2291.3' => 'A feed that loads with no channels, or with no programmes in the loaded window, now says so plainly instead of just reporting no matches',
 			'about.changelog2276.0' => 'The app no longer waits more than 15 seconds on the startup screen for a slow server to answer — it opens and keeps connecting in the background instead of sitting on the logo',
 			'about.changelog2276.1' => 'Downloads now show their titles a moment after the app opens, instead of holding the startup screen while each one is looked up',
+			'about.changelog2371.0' => 'New: the beta guide now lands straight in the guide when you pick Live TV — the remote goes to the guide rows instead of sitting in the side menu. You can also pick where the guide opens in Settings → Live TV: the first channel, or where you left off last time.',
+			'about.changelog2371.1' => 'Fixed: the mini player no longer uncovers a black box with sound when the picture never arrived — a tune with no real first frame now shows the failed card with a Retry instead. It also waits for the video surface to be ready before it starts, and its watchdog and deadline now wait for the first video packet instead of firing while the channel is still arriving (about 6 seconds on this provider). The preview on a phone also decodes with the picture filter on instead of skipping it, so it looks less blocky.',
+			'about.changelog2371.2' => 'New: the top info pane\'s description is bigger — 28 px, the same size as the guide text — so you can read it from the couch. And programme cells no longer show the description under the title; Settings → Live TV has a switch to show the episode name or number there instead (off by default, and programmes with no episode name or number show no second line).',
+			'about.changelog2371.3' => 'Fixed: the startup crash report no longer counts every healthy heartbeat as a blocked screen — it now measures how late each beat really was. The log you send now includes the newest lines instead of the ones from when you opened the Logs screen, and the crash trace now puts the blocked thread first so the next crash names what was stuck. Discover also stops loading the home screen twice at startup, and reloads after coming back to the app now wait for the first frame.',
+			'about.changelog2371.4' => 'Fixed: the long-press description box on the Logs screen now uses the Android system keyboard, so you can voice type the description on the TV instead of the app\'s own keyboard.',
+			'about.changelog2371.5' => 'New: opening Live TV the first time is quicker — the guide paints first and the programme listings warm up after it, instead of holding the first screen while they load.',
 			'serverSelection.noServersFoundForAccount' => ({required Object username, required Object email}) => 'No servers found for ${username} (${email})',
 			'serverSelection.failedToLoadServers' => ({required Object error}) => 'Failed to load servers: ${error}',
 			'serverSelection.noValidServers' => 'No usable servers were found on this account',
@@ -13060,6 +13120,8 @@ extension on Translations {
 			'navigation.liveTv' => 'Live TV',
 			'navigation.explore' => 'Explore',
 			'navigation.accounts' => 'Accounts',
+			_ => null,
+		} ?? switch (path) {
 			'explore.title' => 'Explore',
 			'explore.selectSource' => 'Select source',
 			'explore.rows.watchlist' => 'Watchlist',
@@ -13073,8 +13135,6 @@ extension on Translations {
 			'explore.rows.suggestedAnime' => 'Suggested Anime',
 			'explore.rows.airingAnime' => 'Top Airing Anime',
 			'explore.rows.popularAnime' => 'Most Popular Anime',
-			_ => null,
-		} ?? switch (path) {
 			'explore.rows.trending' => 'Trending',
 			'explore.rows.upcomingMovies' => 'Upcoming Movies',
 			'explore.rows.upcomingShows' => 'Upcoming Shows',
@@ -13574,6 +13634,8 @@ extension on Translations {
 			'watchTogether.notices.downloadNotShared' => 'Downloads aren\'t shared with the room while their server is offline',
 			'watchTogether.notices.openFailed' => 'Couldn\'t open the room\'s video',
 			'watchTogether.ended.ended' => 'The host ended the room',
+			_ => null,
+		} ?? switch (path) {
 			'watchTogether.ended.kicked' => 'You were removed from the room',
 			'watchTogether.ended.expired' => 'The room expired',
 			'watchTogether.ended.replaced' => 'You joined this room on another device',
@@ -13587,8 +13649,6 @@ extension on Translations {
 			'watchTogether.errors.rateLimited' => 'Too many attempts. Wait a moment and try again.',
 			'watchTogether.errors.clientBlocked' => 'This version of PlenTV can\'t use the relay. Update the app.',
 			'watchTogether.errors.forbidden' => 'Only the host can do that.',
-			_ => null,
-		} ?? switch (path) {
 			'watchTogether.errors.notInRoom' => 'You\'re not in a room.',
 			'watchTogether.errors.alreadyInRoom' => 'You\'re already in a room.',
 			'watchTogether.errors.resumeFailed' => 'Couldn\'t rejoin the room.',
@@ -14088,6 +14148,8 @@ extension on Translations {
 			'addServer.change' => 'Change',
 			'addServer.required' => 'Required',
 			'addServer.couldNotReachServer' => ({required Object error}) => 'Could not reach the server: ${error}',
+			_ => null,
+		} ?? switch (path) {
 			'addServer.signInFailed' => ({required Object error}) => 'Sign-in failed: ${error}',
 			'addServer.quickConnectFailed' => ({required Object error}) => 'Quick Connect failed: ${error}',
 			'addServer.addPlexTitle' => 'Sign in with Plex',
@@ -14101,8 +14163,6 @@ extension on Translations {
 			'addServer.signInWithPlexCardSubtitleScoped' => 'Authorize a Plex account. Home users become profiles.',
 			'addServer.connectToMediaBrowserCard' => ({required Object product}) => 'Connect to ${product}',
 			'addServer.connectToMediaBrowserCardSubtitle' => 'Enter your server URL, username, and password.',
-			_ => null,
-		} ?? switch (path) {
 			'addServer.connectToMediaBrowserCardSubtitleScoped' => ({required Object product, required Object name}) => 'Sign in to your ${product} server. Binds to ${name}.',
 			'addServer.borrowFromAnotherProfile' => 'Borrow from another profile',
 			'addServer.borrowFromAnotherProfileSubtitle' => 'Reuse another profile\'s connection. PIN-protected profiles require a PIN.',
@@ -14510,6 +14570,12 @@ extension on Translations {
 			'iptv.refusalsUserAgent' => 'User-Agent',
 			'iptv.refusalsHeaders' => 'Response headers',
 			'iptv.refusalsBody' => 'Response body',
+			'iptv.miniPlayerDecoder' => ({required Object decoder}) => 'Decoder: ${decoder}',
+			'iptv.miniPlayerVo' => ({required Object vo}) => 'Video output: ${vo}',
+			'iptv.miniPlayerRectOutcome' => ({required Object outcome}) => 'Rect wait: ${outcome}',
+			'iptv.miniPlayerTimeToVideo' => ({required Object ms}) => 'First video packet: ${ms} ms',
+			'iptv.miniPlayerMemoForced' => 'Memo forced software decode',
+			'iptv.miniPlayerSurfaceReady' => ({required Object ready}) => 'Surface ready at open: ${ready}',
 			'iptvCategories.title' => ({required Object name}) => '${name} categories',
 			'iptvCategories.intro' => 'Turn off a category to hide its channels and on-demand titles. Changes apply right away.',
 			'iptvCategories.hiddenTotal' => ({required Object count}) => '${count} categories hidden',

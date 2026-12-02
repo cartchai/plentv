@@ -106,9 +106,9 @@ open class MpvPlayerPlugin(
   // Test seams, mirroring ExoPlayerPlugin.createMpvCore/initializeMpvCore:
   // MpvPlayer's companion loads libmpv, so substituting both is the only way
   // a JVM test can drive this plugin's initialization path.
-  internal var createCore: (Context, Boolean, Float, String) -> MpvPlayerCore =
-    { context, hardwareDecoding, subtitleRenderScale, logLevel ->
-      MpvPlayerCore(context, audioOnly, hardwareDecoding, subtitleRenderScale, logLevel)
+  internal var createCore: (Context, Boolean, Float, String, Boolean) -> MpvPlayerCore =
+    { context, hardwareDecoding, subtitleRenderScale, logLevel, isMiniPlayer ->
+      MpvPlayerCore(context, audioOnly, hardwareDecoding, subtitleRenderScale, logLevel, isMiniPlayer)
     }
   internal var initializeCore: (MpvPlayerCore, (Boolean) -> Unit) -> Unit = { core, onInitialized ->
     core.initialize(onInitialized)
@@ -267,6 +267,10 @@ open class MpvPlayerPlugin(
       "setVisible" -> handleSetVisible(call, result)
       "updateFrame" -> handleUpdateFrame(result)
       "setVideoRect" -> handleSetVideoRect(call, result)
+      // 1.6.52 (a3): Dart gates open/retune/resume on video-output
+      // readiness — a real surface attached, not a placeholder, and not
+      // restoring after a resize.
+      "hasReadyVideoOutput" -> result.success(playerCore?.isVideoOutputReady() ?: false)
       "setVideoFrameRate" -> handleSetVideoFrameRate(call, result)
       "clearVideoFrameRate" -> handleClearVideoFrameRate(result)
       "holdVideoDecoder" -> handleHoldVideoDecoder(call, result)
@@ -304,6 +308,10 @@ open class MpvPlayerPlugin(
     // (MpvPlayerCore.initialVideoOutput). Absent on the audio-only core and
     // from older callers; hardware decode is the setting's default.
     val hardwareDecoding = call.argument<Boolean>("hardwareDecoding") ?: true
+    // 1.6.52 (a5): the mini-player preview core — software-decoded
+    // previews skip the loop-filter/fast quality trade above the LOW
+    // tier. Absent from older callers; false is the default.
+    val isMiniPlayer = call.argument<Boolean>("isMiniPlayer") ?: false
     // Subtitle "Render Resolution" for the vo=mediacodec OSD plane (Full / ¾ / ½ /
     // ⅓ / ¼ of the surface); the same fraction the ExoPlayer overlay applies.
     // Absent from older callers and the audio-only core; full is the default.
@@ -367,7 +375,7 @@ open class MpvPlayerPlugin(
         }
 
         gen = ++sessionGeneration
-        core = createCore(coreContext, hardwareDecoding, subtitleRenderScale, logLevel).apply {
+        core = createCore(coreContext, hardwareDecoding, subtitleRenderScale, logLevel, isMiniPlayer).apply {
           delegate = this@MpvPlayerPlugin
         }
         playerCore = core

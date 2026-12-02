@@ -417,6 +417,12 @@ Future<String?> showTextInputDialog(
   bool allowEmpty = false,
   bool multiline = false,
   bool obscureText = false,
+  // 1.6.52 (g): which keyboard the dialog asks for. The default keeps
+  // the current behaviour (multiline fields get the in-app Flutter
+  // keyboard overlay). Pass [TvTextInputPresentation.platform] when
+  // the system IME must appear — the Logs-screen description dialog
+  // needs the Android system keyboard so voice typing works.
+  TvTextInputPresentation? tvTextInputPresentation,
 }) {
   return showScopedDialog<String>(
     context: context,
@@ -432,6 +438,7 @@ Future<String?> showTextInputDialog(
       allowEmpty: allowEmpty,
       multiline: multiline,
       obscureText: obscureText,
+      tvTextInputPresentation: tvTextInputPresentation,
     ),
   );
 }
@@ -448,6 +455,7 @@ class _TextInputDialog extends StatefulWidget {
   final bool allowEmpty;
   final bool multiline;
   final bool obscureText;
+  final TvTextInputPresentation? tvTextInputPresentation;
 
   const _TextInputDialog({
     required this.title,
@@ -461,6 +469,7 @@ class _TextInputDialog extends StatefulWidget {
     this.allowEmpty = false,
     this.multiline = false,
     this.obscureText = false,
+    this.tvTextInputPresentation,
   }) : assert(!multiline || !obscureText, 'A text input dialog cannot be both multiline and obscure.');
 
   @override
@@ -535,9 +544,11 @@ class _TextInputDialogState extends State<_TextInputDialog> with ControllerDispo
       controller: _controller,
       focusNode: _fieldFocusNode,
       autofocus: true,
-      tvTextInputPresentation: widget.multiline
-          ? TvTextInputPresentation.flutterOverlay
-          : TvTextInputPresentation.automatic,
+      tvTextInputPresentation:
+          widget.tvTextInputPresentation ??
+          (widget.multiline
+              ? TvTextInputPresentation.flutterOverlay
+              : TvTextInputPresentation.automatic),
       decoration: InputDecoration(labelText: widget.labelText, hintText: widget.hintText, errorText: _errorText),
       keyboardType: widget.keyboardType ?? (widget.multiline ? TextInputType.multiline : null),
       inputFormatters: widget.inputFormatters,

@@ -351,16 +351,128 @@ void main() {
     expect(client.hubCalls, 1, reason: 'the prime rode along with the load already running');
     expect(discoverProvider.isLoadInFlight, isFalse);
 
-    // A prime with nothing in flight (reconnect-from-offline) must still refetch.
+    // A prime with nothing in flight and FRESH hubs must not refetch
+    // (1.6.52 F5): the pass that landed 1 ms ago is fresh, so priming
+    // must not start a second one. A prime is still owed when the hubs
+    // are stale or never committed — see the F5 test below.
     screen.primeRefresh();
     await tester.pump();
     client.release();
     await tester.pump();
     await tester.pump();
 
-    expect(client.hubCalls, 2);
+    expect(client.hubCalls, 1, reason: 'a prime right after the pass landed must not run the fan-out again');
   });
 
+  testWidgets('primeRefresh skips fresh hubs but refetches once they are stale (1.6.52 F5)', (tester) async {
+    // The F5 double-load: priming 1 ms after a pass lands must not run
+    // the whole home fan-out again — but a prime is still owed once the
+    // hubs are stale, so the gate is freshness, not a blanket skip.
+    await SettingsService.getInstance();
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 720);
+    addTearDown(() {
+      tester.view.resetDevicePixelRatio();
+      tester.view.resetPhysicalSize();
+    });
+
+    var currentTime = DateTime(2026, 1, 1, 12);
+    final hub = MediaHub(id: 'hub_1', title: 'Recommended', type: 'movie', items: const [], size: 0);
+    final client = _GatedHubsFakeClient(hubs: [hub]);
+    final multiServerProvider = testMultiServer(clients: [client]).provider;
+    final hiddenLibrariesProvider = HiddenLibrariesProvider();
+    final librariesProvider = LibrariesProvider();
+    final watchTogetherProvider = WatchTogetherProvider();
+    final companionRemoteProvider = CompanionRemoteProvider();
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    final connectionRegistry = _FakeConnectionRegistry(db);
+    final profileConnectionRegistry = _FakeProfileConnectionRegistry(db);
+    final storage = await StorageService.getInstance();
+    final plexHome = PlexHomeService(
+      connections: connectionRegistry,
+      profileConnections: profileConnectionRegistry,
+      storage: storage,
+      plexHomeUserFetcher: (_) async => const [],
+    );
+    final activeProfileProvider = ActiveProfileProvider(
+      registry: _FakeProfileRegistry(db),
+      plexHome: plexHome,
+      connections: connectionRegistry,
+      profileConnections: profileConnectionRegistry,
+      storage: storage,
+    );
+    final discoverProvider = DiscoverProvider(
+      multiServerProvider,
+      hiddenLibrariesProvider,
+      librariesProvider,
+      profileId: null,
+      isProfileBinding: () => false,
+      now: () => currentTime,
+    );
+    addTearDown(() async {
+      discoverProvider.dispose();
+      activeProfileProvider.dispose();
+      companionRemoteProvider.dispose();
+      watchTogetherProvider.dispose();
+      librariesProvider.dispose();
+      hiddenLibrariesProvider.dispose();
+      await plexHome.dispose();
+      await db.close();
+    });
+
+    await tester.pumpWidget(
+      TranslationProvider(
+        child: MultiProvider(
+          providers: [
+            ChangeNotifierProvider<MultiServerProvider>.value(value: multiServerProvider),
+            ChangeNotifierProvider<HiddenLibrariesProvider>.value(value: hiddenLibrariesProvider),
+            ChangeNotifierProvider<LibrariesProvider>.value(value: librariesProvider),
+            ChangeNotifierProvider<DiscoverProvider>.value(value: discoverProvider),
+            ChangeNotifierProvider<WatchTogetherProvider>.value(value: watchTogetherProvider),
+            ChangeNotifierProvider<CompanionRemoteProvider>.value(value: companionRemoteProvider),
+            ChangeNotifierProvider<ActiveProfileProvider>.value(value: activeProfileProvider),
+          ],
+          child: MaterialApp(
+            theme: monoTheme(MonoPalette.dark),
+            home: MainScreenFocusScope(
+              focusSidebar: () {},
+              sideNavigationWidth: SideNavigationRailState.expandedWidth,
+              reservedSideNavigationWidth: SideNavigationRailState.tvCollapsedWidth,
+              foregroundLeft: 0,
+              foregroundWidth: 1280,
+              viewportWidth: 1280,
+              child: const SizedBox(width: 1280, height: 720, child: DiscoverScreen()),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // Let the initState load pass commit, stamping hub freshness at T0.
+    client.release();
+    await tester.pump();
+    await tester.pump();
+    expect(client.hubCalls, 1);
+    expect(discoverProvider.isLoadInFlight, isFalse);
+
+    final screen = tester.state(find.byType(DiscoverScreen)) as FullRefreshable;
+
+    // Fresh: a prime 1 ms after the pass landed starts no second pass.
+    screen.primeRefresh();
+    await tester.pump();
+    await tester.pump();
+    expect(client.hubCalls, 1, reason: 'a fresh prime must not refetch hubs');
+
+    // Stale: the same prime now runs the full pass.
+    currentTime = currentTime.add(DiscoverProvider.staleAfter + const Duration(seconds: 1));
+    screen.primeRefresh();
+    await tester.pump();
+    client.release();
+    await tester.pump();
+    await tester.pump();
+    expect(client.hubCalls, 2, reason: 'a stale prime must refetch the home hubs');
+  });
   testWidgets('Refreshable.refresh refetches hubs only once they are stale (#1646)', (tester) async {
     // The stale-resume gate goes through Refreshable.refresh(). A fresh
     // refresh must stay Continue Watching-only (zero hub calls), but once the

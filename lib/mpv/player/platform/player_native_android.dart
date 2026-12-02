@@ -13,5 +13,5 @@ import '../video_rect_support.dart';
 /// rect-less for iOS/macOS (and the audio-only player), where no native
 /// handler exists and `Video` must keep its plain branch.
 class PlayerNativeAndroid extends PlayerNative with VideoRectSupport {
-  PlayerNativeAndroid({super.hardwareDecoding, super.liveLowLatency});
+  PlayerNativeAndroid({super.hardwareDecoding, super.liveLowLatency, super.isMiniPlayer});
 }

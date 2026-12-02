@@ -63,6 +63,7 @@ final class _FirstFrameFakePlayer implements Player {
   final _error = StreamController<mpv_models.PlayerError>.broadcast();
   final _fileLoadFailed = StreamController<void>.broadcast();
   final _playbackRestart = StreamController<void>.broadcast();
+  final _hwdecCurrent = StreamController<String>.broadcast();
 
   @override
   PlayerStreams get streams => PlayerStreams(
@@ -85,7 +86,15 @@ final class _FirstFrameFakePlayer implements Player {
     playbackRestart: _playbackRestart.stream,
     fileLoadFailed: _fileLoadFailed.stream,
     backendSwitched: const Stream<void>.empty(),
+    hwdecCurrent: _hwdecCurrent.stream,
   );
+
+  /// Drive a first-video-packet into the controller (the decoder
+  /// opened — `hwdec-current` arrived), as the backend would. No
+  /// restart, no rendered frame: only the packet.
+  void emitVideoPacket() {
+    _hwdecCurrent.add('mediacodec');
+  }
 
   @override
   PlayerState state = const PlayerState();
@@ -160,6 +169,7 @@ final class _FirstFrameFakePlayer implements Player {
     await _error.close();
     await _fileLoadFailed.close();
     await _playbackRestart.close();
+    await _hwdecCurrent.close();
   }
 
   @override
@@ -218,8 +228,11 @@ void main() {
         players.add(player);
         return player;
       },
-      // Short grace so the watchdog tests run in real time.
+      // Short grace so the watchdog tests run in real time. Short
+      // deadline too, so the no-video tune fails inside the test
+      // instead of holding the 10 s default.
       firstFrameWatchdogGrace: const Duration(milliseconds: 100),
+      openDeadline: const Duration(milliseconds: 300),
     );
   });
 
@@ -257,31 +270,47 @@ void main() {
     expect(controller.firstFrameReveal, LiveTvMiniPlayerReveal.event);
   });
 
-  test('(c) restart NEVER fires: the watchdog reveals while playing', () async {
+  test('(c) restart NEVER fires and no video packet ever arrives: the watchdog does NOT reveal — the deadline fails the tune (1.6.52 a2)', () async {
     await controller.tune(channel: news(), multiServer: provider);
     await flushEvents();
 
     expect(controller.hasFirstFrame.value, isFalse);
 
-    // The grace is 100ms in this test; wait past it.
+    // The grace is 100ms in this test; wait past it with no packet:
+    // the watchdog is armed from the first video packet, so it must
+    // not fire before the demuxer has delivered video.
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    await flushEvents();
+
+    expect(controller.hasFirstFrame.value, isFalse);
+    expect(controller.status, LiveTvMiniPlayerStatus.active);
+
+    // Past the 300ms open deadline the tune fails with the failed
+    // card + Retry instead of a permanent black box with sound.
     await Future<void>.delayed(const Duration(milliseconds: 300));
     await flushEvents();
 
-    expect(controller.hasFirstFrame.value, isTrue);
-    expect(controller.firstFrameReveal, LiveTvMiniPlayerReveal.watchdog);
+    expect(controller.hasFirstFrame.value, isFalse);
+    expect(controller.status, LiveTvMiniPlayerStatus.failed);
     expect(controller.firstFrameRestartObserved, isFalse);
   });
 
-  test('(d) restart dropped by the backend (mismatched source id): watchdog still reveals', () async {
+  test('(d) restart dropped by the backend (mismatched source id) but the video packet arrived: the watchdog still reveals (1.6.52 a2)', () async {
     // At the controller level a dropped restart is indistinguishable from
     // one that never arrives — the event simply never reaches the
-    // subscription. The watchdog is what saves the phone from a permanent
-    // black box in that case.
+    // subscription. The difference from (c) is the demuxer DID deliver
+    // video, so the packet-anchored watchdog is armed and saves the
+    // phone from a permanent black box.
     await controller.tune(channel: news(), multiServer: provider);
     await flushEvents();
     expect(controller.hasFirstFrame.value, isFalse);
 
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    players.single.emitVideoPacket();
+    await flushEvents();
+
+    // Past the 100ms grace from the packet (and before the 300ms
+    // deadline) the watchdog reveals.
+    await Future<void>.delayed(const Duration(milliseconds: 200));
     await flushEvents();
 
     expect(controller.hasFirstFrame.value, isTrue);
@@ -335,8 +364,11 @@ void main() {
   });
 
   testWidgets('mini-player Video cover lifts when the controller reveals (wiring)', (tester) async {
-    // No restart ever arrives: the only reveal is the watchdog.
+    // No restart ever arrives — but the video packet does, so the
+    // packet-anchored watchdog is the reveal (1.6.52 a2: no packet,
+    // no watchdog — the deadline would fail the tune instead).
     await controller.tune(channel: news(), multiServer: provider);
+    players.single.emitVideoPacket();
     await tester.pumpWidget(
       TranslationProvider(
         child: MaterialApp(

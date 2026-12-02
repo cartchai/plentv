@@ -1345,5 +1345,50 @@ void main() {
       expect(submitCalls, 0, reason: 'holding OK must open the prompt, not submit');
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('the description prompt uses the Android system keyboard on TV (1.6.52 g)', (tester) async {
+      // The prompt is multiline, and multiline used to get the app's own
+      // Flutter keyboard overlay — which has no voice typing. On TV the
+      // prompt must ask for the platform keyboard (Leanback/Gboard TV)
+      // instead, so no overlay is ever pushed.
+      TvDetectionService.debugSetAppleTVOverride(null);
+      await TvDetectionService.getInstance(forceTv: true);
+      TvDetectionService.setForceTVSync(true);
+      addTearDown(() {
+        TvDetectionService.debugSetAppleTVOverride(null);
+        TvDetectionService.setForceTVSync(false);
+      });
+      await pumpLogs(tester);
+
+      await tester.longPress(find.text(t.logs.uploadLogs));
+      await tester.pumpAndSettle();
+
+      expect(find.text(t.logs.uploadDescriptionTitle), findsOneWidget);
+      expect(find.byType(TextField), findsOneWidget);
+      expect(
+        find.byWidgetPredicate((w) => w.runtimeType.toString().contains('TvVirtualKeyboard')),
+        findsNothing,
+        reason: 'the system keyboard must appear, not the in-app overlay',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a submit carries lines written after the screen opened (1.6.52 F2)', (tester) async {
+      // The freeze, the thaw and the focus move all happen while the
+      // Logs screen is open — a submit must carry them, not the snapshot
+      // taken when the screen opened.
+      await pumpLogs(tester);
+
+      appLogger.i('after-open line');
+      await tester.tap(find.text(t.logs.uploadLogs));
+      await driveSubmit(tester);
+
+      expect(submitCalls, 1);
+      final posted = jsonDecode(submittedBody!) as Map<String, dynamic>;
+      final body = posted['body'] as String;
+      expect(body, contains('description-submit seed line'));
+      expect(body, contains('after-open line'));
+      expect(tester.takeException(), isNull);
+    });
   });
 }

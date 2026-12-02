@@ -1744,6 +1744,36 @@ class _MiniPlayerDiagnosticTile extends StatelessWidget {
                       t.iptv.miniPlayerFailReason(reason: diagnostic.failReason!),
                       style: theme.textTheme.bodyMedium,
                     ),
+                  // 1.6.52 (a1): what the tune actually decoded with, which
+                  // video output was active, how the rect wait ended, how
+                  // long video took to arrive, and whether the memo
+                  // forced software decode.
+                  if (diagnostic.decoderName != null)
+                    Text(
+                      t.iptv.miniPlayerDecoder(decoder: diagnostic.decoderName!),
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                  if (diagnostic.voTarget != null)
+                    Text(
+                      t.iptv.miniPlayerVo(vo: diagnostic.voTarget!),
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                  if (diagnostic.rectWaitOutcome != null)
+                    Text(
+                      t.iptv.miniPlayerRectOutcome(outcome: diagnostic.rectWaitOutcome!),
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                  if (diagnostic.msToFirstVideoPacket != null)
+                    Text(
+                      t.iptv.miniPlayerTimeToVideo(ms: diagnostic.msToFirstVideoPacket!),
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                  if (diagnostic.memoForced) Text(t.iptv.miniPlayerMemoForced, style: theme.textTheme.bodyMedium),
+                  if (diagnostic.surfaceReadyAtOpen != null)
+                    Text(
+                      t.iptv.miniPlayerSurfaceReady(ready: diagnostic.surfaceReadyAtOpen! ? 'yes' : 'no'),
+                      style: theme.textTheme.bodyMedium,
+                    ),
                 ],
               ],
             ),

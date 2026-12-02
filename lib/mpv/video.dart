@@ -33,7 +33,26 @@ class Video extends StatefulWidget {
   /// positioned). [rect] is the exact "left,top,right,bottom@dpr" the
   /// native plane received (build #17), so the diagnostic proves the
   /// rect equals the laid-out hole.
+  ///
+  /// 1.6.52 (a3): also called again on a retune resend (see
+  /// [requestRectResend]) — the controller creates a fresh rect
+  /// completer per tune, so it needs the callback per tune, not once
+  /// per widget lifetime.
   final void Function(String rect)? onVideoRectSent;
+
+  /// 1.6.52 (a3): ask the [Video] for [player] to re-send its rect on
+  /// the next layout pass, even when the geometry is unchanged. The
+  /// rect cache short-circuits identical geometry (correct for layout,
+  /// wrong for a retune: the controller's fresh completer then waits
+  /// the full 500 ms for a rect that will never come). The widget
+  /// clears the cache for this player once, re-sends, and the callback
+  /// fires again so the waiting tune completes from the last-known-good
+  /// geometry.
+  static final Set<Player> _resendRequested = <Player>{};
+
+  static void requestRectResend(Player player) {
+    _resendRequested.add(player);
+  }
 
   const Video({
     super.key,
@@ -60,7 +79,6 @@ class _VideoState extends State<Video> {
   int _sentBottom = 0;
   double _sentDevicePixelRatio = 0;
   bool _hasFirstFrame = false;
-  bool _videoRectSent = false;
   StreamSubscription<void>? _playbackRestartSubscription;
 
   @override
@@ -103,7 +121,6 @@ class _VideoState extends State<Video> {
       // replacement surface stays sizeless — invisible, with no Texture
       // fallback left to cover for it.
       _hasSentRect = false;
-      _videoRectSent = false;
     }
   }
 
@@ -204,6 +221,13 @@ class _VideoState extends State<Video> {
     // surface at the old buffer resolution: soft at half resolution after
     // docking to a HiDPI output, overdrawn at double after undocking. The Steam
     // Deck's dock is exactly this.
+    // 1.6.52 (a3): a retune asked for a re-send (the controller's fresh
+    // completer cannot be satisfied from the cache). Clear the cache
+    // once so this pass re-sends the last-known-good geometry instead
+    // of short-circuiting on it.
+    if (Video._resendRequested.remove(widget.player)) {
+      _hasSentRect = false;
+    }
     if (_hasSentRect &&
         _sentLeft == left &&
         _sentTop == top &&
@@ -226,8 +250,11 @@ class _VideoState extends State<Video> {
         .then((_) {
           // First successful rect: the native plane now knows where to
           // draw (build #15 — the mini-player diagnostic reads this).
-          if (mounted && !_videoRectSent) {
-            _videoRectSent = true;
+          // 1.6.52 (a3): the callback fires on every successful send,
+          // not only the first — a retune's fresh completer needs it
+          // again. The controller guards against completing an
+          // already-completed completer.
+          if (mounted) {
             widget.onVideoRectSent?.call('$left,$top,$right,$bottom@$dpr');
           }
         })

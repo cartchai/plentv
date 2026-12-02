@@ -232,4 +232,24 @@ class LiveTvProgram {
     }
     return title;
   }
+
+  /// 1.6.52 (c): the episode name/number for the programme cell's
+  /// second line, or null when the programme has none. The EPG fields
+  /// that carry it are the Plex episode fields: [index] /
+  /// [parentIndex] (episode / season number) and [title] (the
+  /// episode's own name when [grandparentTitle] names the series).
+  /// Xtream / XMLTV programmes have no episode data at all — their
+  /// title is the show title and their description is the only text —
+  /// so they read null and show no second line. The number form
+  /// ("S1E2") is preferred: the episode name is already inside
+  /// [displayTitle] when it exists.
+  String? get episodeLine {
+    if (index != null) {
+      return parentIndex != null ? 'S${parentIndex}E$index' : 'E$index';
+    }
+    if (grandparentTitle != null && title.isNotEmpty && title != grandparentTitle) {
+      return title;
+    }
+    return null;
+  }
 }

@@ -153,6 +153,35 @@ class LiveTvSettingsScreen extends StatelessWidget {
                         if (hasDvr) ButtonSegment(value: 'recordings', label: Text(t.liveTv.recordings)),
                       ],
                     ),
+                    // 1.6.52 (e): where the beta guide opens — first
+                    // channel, or where he left off (last focused
+                    // channel + window, persisted by the guide).
+                    SettingSegmentedTile<String>(
+                      pref: SettingsService.liveTvGuideOpenPosition,
+                      icon: Symbols.location_on_rounded,
+                      title: t.settings.guideOpenPosition,
+                      segments: [
+                        ButtonSegment(value: 'channel1', label: Text(t.settings.guideOpenChannel1)),
+                        ButtonSegment(value: 'resume', label: Text(t.settings.guideOpenResume)),
+                      ],
+                    ),
+                    // 1.6.52 (c): programme cells show the episode
+                    // name/number under the title instead of the
+                    // description. Default OFF.
+                    SettingSwitchTile(
+                      pref: SettingsService.liveTvGuideShowEpisodeLine,
+                      icon: Symbols.subtitles_rounded,
+                      title: t.settings.guideShowEpisodeLine,
+                      subtitle: t.settings.guideShowEpisodeLineDescription,
+                    ),
+                    // 1.6.52 (a7): ExoPlayer for the mini player only.
+                    // Default OFF — mpv stays the preview's default.
+                    SettingSwitchTile(
+                      pref: SettingsService.miniPlayerExoPlayer,
+                      icon: Symbols.play_circle_rounded,
+                      title: t.settings.miniPlayerExoPlayer,
+                      subtitle: t.settings.miniPlayerExoPlayerDescription,
+                    ),
                   ],
                 );
                 return Column(

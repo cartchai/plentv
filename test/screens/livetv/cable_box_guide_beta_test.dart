@@ -18,6 +18,7 @@ import 'package:plezy/media/live_tv_support.dart';
 import 'package:plezy/media/media_backend.dart';
 import 'package:plezy/media/server_capabilities.dart';
 import 'package:plezy/mixins/tab_visibility_aware.dart';
+import 'package:plezy/mixins/refreshable.dart';
 import 'package:plezy/models/livetv_channel.dart';
 import 'package:plezy/models/livetv_program.dart';
 import 'package:plezy/mpv/models.dart' as mpv_models;
@@ -615,6 +616,102 @@ void main() {
     expect(find.text('Morning News'), findsOneWidget);
 
     await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.52 (b) info-pane description is couch-readable at 28 px', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // RIGHT from the channel cell lands on the airing programme; the
+    // info pane (top-right) shows its description.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    // The description appears only in the info pane now (cells show no
+    // descriptions) — at 1280x720 the scale is 2/3, so 28 px reads
+    // 28 * 2/3. The old 15 px read 10 at this size.
+    final description = tester.widget<Text>(find.text('Morning headlines and weather'));
+    expect(description.style?.fontSize, closeTo(28 * 2 / 3, 0.01));
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.52 (c) programme cells show no description and no second line by default', (tester) async {
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // The description appears exactly once — in the info pane, which
+    // takes the focused programme (row 0) at mount. The old cell showed
+    // it a second time under 'Morning News' at 15 px; the single
+    // occurrence must be the info pane's 28 px text.
+    expect(find.text('Morning headlines and weather'), findsOneWidget);
+    final description = tester.widget<Text>(find.text('Morning headlines and weather'));
+    expect(description.style?.fontSize, closeTo(28 * 2 / 3, 0.01));
+    expect(find.text('Morning News'), findsNWidgets(2));
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.52 (c) episode line on, Xtream programme still shows no second line', (tester) async {
+    // Xtream / XMLTV programmes have no episode name/number, so the
+    // opt-in line has nothing to show for them — even with the setting
+    // on, the cell stays one line.
+    await SettingsService.getInstance();
+    await SettingsService.instance.write(SettingsService.liveTvGuideShowEpisodeLine, true);
+    final harness = _CableBoxHarness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester, 2);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    expect(find.text('Morning headlines and weather'), findsOneWidget);
+    final description = tester.widget<Text>(find.text('Morning headlines and weather'));
+    expect(description.style?.fontSize, closeTo(28 * 2 / 3, 0.01));
+    expect(find.text('Morning News'), findsNWidgets(2));
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('1.6.52 (e) selecting Live TV in beta mode moves focus into the guide', (tester) async {
+    // The beta gate needs a TV/tablet-sized surface (same as the
+    // toggle test): at the default 800x600 the old guide shows.
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 720);
+    addTearDown(() {
+      tester.view.resetDevicePixelRatio();
+      tester.view.resetPhysicalSize();
+    });
+
+    final toggle = await _pumpLiveTvScreen(tester, betaOn: true);
+    addTearDown(toggle.dispose);
+    expect(find.byType(CableBoxGuideScreen), findsOneWidget);
+
+    // The post-frame focus after channels load already lands on the
+    // guide with the fix (the old code left it on the action bar — the
+    // beta branch was a no-op through the never-built old-guide key).
+    // Move focus away, then take the tab-select path: it must hand
+    // focus back to the guide.
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'cable_box_guide');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, isNot('cable_box_guide'));
+    final screen = tester.state(find.byType(LiveTvScreen)) as FocusableTab;
+    screen.focusActiveTabIfReady();
+    await tester.pump();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'cable_box_guide');
+
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('groups column opens from the left, filters by category, and closes', (tester) async {
@@ -1702,7 +1799,7 @@ void main() {
     await harness.drainPendingEpg(tester);
   });
 
-  testWidgets('1.6.49 programme title is 28px and summary 15px', (tester) async {
+  testWidgets('1.6.49 programme title is 28px; info-pane summary is 28px and cells show no summary (1.6.52 b+c)', (tester) async {
     final harness = _CableBoxHarness();
     addTearDown(harness.dispose);
     await harness.init();
@@ -1721,13 +1818,15 @@ void main() {
         .toList();
     expect(titleSizes.any((s) => (s - 28 * 720 / 1080).abs() < 0.01), isTrue);
     expect(titleSizes.any((s) => (s - 34 * 720 / 1080).abs() < 0.01), isTrue);
-    // The summary shows in the cell and in the info pane, both 15 px.
+    // 1.6.52 (b+c): the summary shows ONLY in the info pane, at
+    // 28 px (was 15 px in the cell and in the pane) — programme
+    // cells no longer show a description line.
     final summarySizes = tester
         .widgetList<Text>(find.text('Morning headlines and weather'))
         .map((t) => t.style?.fontSize ?? 0)
         .toList();
-    expect(summarySizes, isNotEmpty);
-    expect(summarySizes.every((s) => (s - 15 * 720 / 1080).abs() < 0.01), isTrue);
+    expect(summarySizes, hasLength(1));
+    expect(summarySizes.every((s) => (s - 28 * 720 / 1080).abs() < 0.01), isTrue);
 
     await harness.drainPendingEpg(tester);
   });

@@ -413,7 +413,7 @@ class DebugLogExportService {
   /// breaks the dump. 1.6.45: the unavailable line now says WHY there
   /// is no trace (the native `traceStatus`), instead of silently
   /// omitting the section — the #21/#23 gap. [maxTraceChars] caps the
-  /// render (32 KiB for the file, 8 KiB for a submitted issue).
+  /// render (32 KiB for the file and for a submitted issue, 1.6.52 F3).
   static Future<String> buildAnrTraceSection({
     Map<String, Object?>? previousExitReport,
     required String baseLogsText,
@@ -443,9 +443,12 @@ class DebugLogExportService {
   /// the same evidence as the exported file: the ANR trace section and
   /// the JVM crash section. Before this, a manual submit after an ANR
   /// could never carry the trace (the #21/#23 gap) or a JVM crash. The
-  /// ANR section is capped at 8 KiB here so the 60 KiB submit budget
-  /// still holds — the trimmer keeps the header, not the tail. The
-  /// trace is consumed on read: the first submit after an ANR gets it.
+  /// ANR section is capped at 32 KiB here (1.6.52 F3: raised from 8 KiB
+  /// — the old cap could cut the Dart UI thread out of the trace
+  /// entirely, and the ordering fix keeps it first) so the 60 KiB
+  /// submit budget still holds — the trimmer keeps the header, not the
+  /// tail. The trace is consumed on read: the first submit after an
+  /// ANR gets it.
   static Future<String> buildSubmitLogText({
     required String formattedLogs,
     Map<String, Object?>? previousExitReport,
@@ -454,7 +457,7 @@ class DebugLogExportService {
       await buildAnrTraceSection(
         previousExitReport: previousExitReport,
         baseLogsText: formattedLogs,
-        maxTraceChars: 8 * 1024,
+        maxTraceChars: 32 * 1024,
       ),
       '== JVM crash ==\n${await buildJvmCrashSection()}',
     ];
@@ -536,9 +539,13 @@ class DebugLogExportService {
   /// is parked in `nativePollOnce` — that it looked idle at capture,
   /// which names no root cause. Pure and testable.
   static String _renderAnrTrace(String trace, {int maxTraceChars = 32 * 1024}) {
-    final text = trace.length > maxTraceChars ? trace.substring(0, maxTraceChars) : trace;
+    // 1.6.52 (F3): parse the FULL trace first, order the thread blocks
+    // (main, then R-state/runnable, then lock holders, then the rest),
+    // and only then cap the render — the old code truncated the raw
+    // text before parsing, so a long trace could cap the Dart UI
+    // thread out of the submitted issue entirely.
     final blocks = <({String name, List<String> lines})>[];
-    for (final line in text.split('\n')) {
+    for (final line in trace.split('\n')) {
       if (line.startsWith('"')) {
         final end = line.indexOf('"', 1);
         blocks.add((name: end == -1 ? line : line.substring(1, end), lines: <String>[line]));
@@ -548,8 +555,8 @@ class DebugLogExportService {
     }
     final out = <String>[];
     final main = blocks.where((block) => block.name == 'main').firstOrNull;
+    String? waitingLock;
     if (main != null) {
-      String? waitingLock;
       var frames = 0;
       for (final line in main.lines) {
         final trimmed = line.trim();
@@ -575,7 +582,32 @@ class DebugLogExportService {
       if (idle) out.add('main thread idle at capture');
     }
     out.add('--- trace ---');
-    out.add(text);
+    // Order the blocks: main first, then runnable (R-state) threads —
+    // the blocked thread is usually one of them — then the threads
+    // holding a lock the main thread waits on, then everything else.
+    // A lock holder is a block whose lines lock the address the main
+    // thread waits for.
+    bool isRunnable(({String name, List<String> lines}) block) {
+      final header = block.lines.firstOrNull ?? '';
+      return header.contains(' Runnable') || header.contains('state=R');
+    }
+
+    bool isLockHolder(({String name, List<String> lines}) block) {
+      if (waitingLock == null || block.name == 'main') return false;
+      return block.lines.any((line) => line.contains('- locked <$waitingLock>'));
+    }
+
+    final ordered = <({String name, List<String> lines})>[];
+    if (main != null) ordered.add(main);
+    ordered.addAll(blocks.where((b) => b.name != 'main' && isRunnable(b)));
+    ordered.addAll(blocks.where((b) => b.name != 'main' && !isRunnable(b) && isLockHolder(b)));
+    ordered.addAll(blocks.where((b) => b.name != 'main' && !isRunnable(b) && !isLockHolder(b)));
+    final rendered = ordered.expand((block) => block.lines).join('\n');
+    if (rendered.length > maxTraceChars) {
+      out.add('${rendered.substring(0, maxTraceChars)}\n... trace truncated at $maxTraceChars chars (${ordered.length} threads, main first)');
+    } else {
+      out.add(rendered);
+    }
     return out.join('\n');
   }
 

@@ -195,6 +195,8 @@ typedef _CableBoxProgramRowKey = ({
   int visibleEnd,
   String pastFingerprint,
   String scopeKey,
+  // 1.6.52 (c): the episode-line switch changes the second line.
+  bool showEpisodeLine,
 });
 
 typedef _CableBoxChannelCellKey = (String scopeKey, bool isFocused, bool isFavorite, double rowHeight);
@@ -305,15 +307,39 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   late final LiveTvMiniPlayerController _miniPlayer;
   bool _miniPlayerVisible = false;
 
+  // 1.6.52 (d): first-open timing (F8) — when the guide opened, when
+  // its first frame painted, and whether the first programme row has
+  // landed yet. The first-paint → first-row time is the number the
+  // Streamer test has to report.
+  DateTime? _guideOpenStartedAt;
+  DateTime? _guideFirstPaintAt;
+  bool _guideFirstRowNoted = false;
+
   // 1.6.46 S4: the size factor at mount, so the settings listener below
   // only rebuilds on a real size change.
   double _lastGuideSizeFactor = 1.0;
   late final ValueListenable<String> _guideSizeListenable;
 
+  // 1.6.52 (c): the episode-line switch at mount, so the settings
+  // listener below only rebuilds on a real toggle.
+  bool _lastShowEpisodeLine = false;
+  late final ValueListenable<bool> _episodeLineListenable;
+
+  /// 1.6.52 (c): whether programme cells show the episode name/number
+  /// as their second line (default OFF).
+  bool get _showEpisodeLine => SettingsService.instance.read(SettingsService.liveTvGuideShowEpisodeLine);
+
   void _onSettingsChanged() {
     final factor = cableBoxGuideSizeFactor();
     if (factor == _lastGuideSizeFactor) return;
     _lastGuideSizeFactor = factor;
+    setStateIfMounted(() {});
+  }
+
+  void _onEpisodeLineSettingChanged() {
+    final show = _showEpisodeLine;
+    if (show == _lastShowEpisodeLine) return;
+    _lastShowEpisodeLine = show;
     setStateIfMounted(() {});
   }
 
@@ -624,6 +650,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     _lastGuideSizeFactor = cableBoxGuideSizeFactor();
     _guideSizeListenable = SettingsService.instance.listenable(SettingsService.liveTvGuideSize);
     _guideSizeListenable.addListener(_onSettingsChanged);
+    _lastShowEpisodeLine = _showEpisodeLine;
+    _episodeLineListenable = SettingsService.instance.listenable(SettingsService.liveTvGuideShowEpisodeLine);
+    _episodeLineListenable.addListener(_onEpisodeLineSettingChanged);
     // 1.6.46 L4 (repair): the playback-stop re-arm. The version-bump
     // listener cannot do this job — marking idle does not bump the EPG
     // version — so listen to the activity notifier directly: when
@@ -633,7 +662,23 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     IptvPlaybackActivity.instance.isPlayingNotifier.addListener(_onPlaybackActivityChanged);
     _selectedGroup = widget.initialFavorites ? const CableBoxFavoritesGroup() : const CableBoxAllChannelsGroup();
     _initTimeRange();
-    _loadPrograms();
+    // 1.6.52 (e): resume where he left off, when the setting says so.
+    _restoreGuidePosition();
+    // 1.6.52 (d): first Live TV open must feel instant — the programme
+    // load, the cache warm-up and the sweep all used to start in
+    // initState, ahead of the first paint. They now start after the
+    // first frame lands, so the guide paints first and the rows fill
+    // in after it. The first-paint → first-row time is noted for the
+    // submitted log (F8).
+    _guideOpenStartedAt = DateTime.now();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _guideFirstPaintAt = DateTime.now();
+      MainThreadWatchdog.instance.note('guide-first-paint');
+      _loadPrograms();
+      unawaited(_warmEpgFromCache());
+      _scheduleEpgSweep();
+    });
     // 1.6.49 (g)-A: the guide slides in from the right when it
     // becomes active (first mount here; tab return and fullscreen
     // return replay it). The controller starts at the enter tween's
@@ -645,16 +690,14 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     });
     // 1.6.46 L2: bulk-warm the first ~40 rows from the persisted cache
     // (async, off the row builder) — servable rows appear on first
-    // paint instead of trickling in one by one.
-    unawaited(_warmEpgFromCache());
+    // paint instead of trickling in one by one. 1.6.52 (d): deferred
+    // to the post-first-frame callback above, with the programme load
+    // and the sweep, so none of them holds the first paint.
     _gridHorizontalController.addListener(_syncGridToHeader);
     _headerHorizontalController.addListener(_syncHeaderToGrid);
     _gridVerticalController.addListener(_onGuideVerticalScroll);
     _nowTickTimer = Timer.periodic(const Duration(seconds: 30), (_) => _onNowTick());
     WidgetsBinding.instance.addObserver(this);
-    // The idle sweep starts 2 s after the guide opens (and re-arms on
-    // scroll and group change).
-    _scheduleEpgSweep();
     // First-run hint toast, once ever: "Long OK: open menu / Left: show
     // groups / Long Left: jump to now".
     final service = SettingsService.instance;
@@ -717,6 +760,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   void pauseEpgSweep() {
     _epgSweepVisible = false;
     _hiddenSince ??= DateTime.now();
+    // 1.6.52 (e): leaving the guide is leaving the position — save it
+    // for the 'resume' open.
+    _saveGuidePosition();
   }
 
   /// 1.6.44 F3/F6: the parent's TabVisibilityAware hook resumes the
@@ -725,6 +771,67 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     if (_epgSweepVisible) return;
     _epgSweepVisible = true;
     _onEpgSweepShown();
+  }
+
+  /// 1.6.52 (e): explicit focus into the guide, for tab selection in
+  /// the beta scaffold — the guide's own `autofocus` fires on mount
+  /// only, and MainScreen keeps tabs mounted, so re-selection never
+  /// re-fires it and focus stays in the rail. The parent calls this on
+  /// tab select instead of the old-guide no-op through `_guideTabKey`.
+  void focusGuide() {
+    if (!mounted) return;
+    _guideFocusNode.requestFocus();
+    // 1.6.52 (e): focus probe — the log names where focus actually
+    // landed on tab select, instead of assuming autofocus did it.
+    appLogger.i(
+      'CableBoxGuide: focusGuide primaryFocus=${FocusManager.instance.primaryFocus?.debugLabel ?? 'none'}',
+    );
+  }
+
+  /// 1.6.52 (e): persist the last guide position for the 'resume' open
+  /// — the focused channel's key + the window start. Best-effort and
+  /// silent: a position write must never take the guide down.
+  void _saveGuidePosition() {
+    try {
+      final service = SettingsService.instance;
+      final channels = _filteredChannels;
+      final key = _focusedRow >= 0 && _focusedRow < channels.length
+          ? liveTvChannelScopeKey(channels[_focusedRow])
+          : '';
+      unawaited(service.write(SettingsService.liveTvGuideLastChannelKey, key));
+      unawaited(
+        service.write(
+          SettingsService.liveTvGuideLastGridStartEpoch,
+          _gridStart.millisecondsSinceEpoch ~/ 1000,
+        ),
+      );
+    } catch (_) {
+      // Position persistence is best-effort.
+    }
+  }
+
+  /// 1.6.52 (e): restore the saved position when the open setting says
+  /// 'resume'. The channel must still exist (else channel 1); the
+  /// window must still cover now (else the fresh window). Runs once,
+  /// in initState, after the time range is set.
+  void _restoreGuidePosition() {
+    final service = SettingsService.instance;
+    if (service.read(SettingsService.liveTvGuideOpenPosition) != 'resume') return;
+    final savedKey = service.read(SettingsService.liveTvGuideLastChannelKey);
+    final savedStartEpoch = service.read(SettingsService.liveTvGuideLastGridStartEpoch);
+    if (savedStartEpoch > 0) {
+      final savedStart = DateTime.fromMillisecondsSinceEpoch(savedStartEpoch * 1000);
+      final now = DateTime.now();
+      if (!savedStart.isAfter(now) && now.difference(savedStart) < const Duration(hours: 6)) {
+        _gridStart = savedStart;
+        _gridEnd = _gridStart.add(const Duration(hours: _gridHours));
+      }
+    }
+    if (savedKey.isNotEmpty) {
+      final channels = _filteredChannels;
+      final index = channels.indexWhere((c) => liveTvChannelScopeKey(c) == savedKey);
+      if (index >= 0) _focusedRow = index;
+    }
   }
 
   /// 1.6.49 (g)-A: slide the whole guide in from the right (~125 ms,
@@ -806,6 +913,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
 
   @override
   void dispose() {
+    // 1.6.52 (e): the guide going away saves the position for the
+    // 'resume' open.
+    _saveGuidePosition();
     _programLoadGeneration++;
     _epgCompletionBatcher.dispose();
     _epgSweepIdleTimer?.cancel();
@@ -813,6 +923,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     WidgetsBinding.instance.removeObserver(this);
     _miniPlayer.removeListener(_onMiniPlayerChanged);
     _guideSizeListenable.removeListener(_onSettingsChanged);
+    _episodeLineListenable.removeListener(_onEpisodeLineSettingChanged);
     IptvPlaybackActivity.instance.isPlayingNotifier.removeListener(_onPlaybackActivityChanged);
     // 1.6.46 S4: remove the EPG version listeners BEFORE disposing
     // the mini-player — its dispose marks playback idle, and the
@@ -3284,7 +3395,13 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                     program.summary ?? '',
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: const Color(0xFFD7DADD), fontSize: 15 * _hScale),
+                    // 1.6.52 (b): 28 px, the same size as the guide text
+                    // (the info title is 34) — the old 15 px description
+                    // was unreadable from the couch.
+                    style: TextStyle(
+                      color: const Color(0xFFD7DADD),
+                      fontSize: 28 * _guideSizeFactor * _hScale,
+                    ),
                   ),
                 ] else if (channel != null) ...[
                   Text(
@@ -4198,6 +4315,18 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     // Lazy per-visible-row EPG fetch (same rule as the usual guide).
     _ensureIptvEpg(channel);
     final programs = _getProgramsForChannel(channel);
+    // 1.6.52 (d/F8): the first programme row landing — first-paint →
+    // first-row time, in the submitted log.
+    if (programs.isNotEmpty && !_guideFirstRowNoted) {
+      _guideFirstRowNoted = true;
+      final now = DateTime.now();
+      final fromOpen = _guideOpenStartedAt == null ? null : now.difference(_guideOpenStartedAt!).inMilliseconds;
+      final fromPaint = _guideFirstPaintAt == null ? null : now.difference(_guideFirstPaintAt!).inMilliseconds;
+      MainThreadWatchdog.instance.note('guide-first-row');
+      appLogger.i(
+        'CableBoxGuide: first row after ${fromOpen ?? '?'}ms from open (${fromPaint ?? '?'}ms from first paint)',
+      );
+    }
     final scopeKey = liveTvChannelScopeKey(channel);
     final isRefused = _iptvEpgRefused.contains(scopeKey);
     final isFailed = _iptvEpgFailed.contains(scopeKey);
@@ -4232,6 +4361,9 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       visibleEnd: visibleEnd,
       pastFingerprint: fingerprint.toString(),
       scopeKey: scopeKey,
+      // 1.6.52 (c): the second line depends on the episode-line
+      // switch — a toggle must rebuild the rows, not serve the memo.
+      showEpisodeLine: _showEpisodeLine,
     );
     final cached = _programRowMemo[row];
     if (cached != null && cached.$1 == key) return cached.$2;
@@ -4368,23 +4500,35 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                         ),
                       ],
                     ),
-                    if (width > 140 * _wScale)
-                      Text(
-                        program.summary ?? '',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: isFocused ? Colors.black54 : _mutedText,
-                          fontSize: 15 * _guideSizeFactor * _hScale,
-                          // 1.6.42: pinned line height, see the title
-                          // above — the two lines must fit the row.
-                          height: 1.15,
-                        ),
-                      ),
+                    if (width > 140 * _wScale) _buildProgramCellSecondLine(program, isFocused),
                   ],
                 )
               : null,
         ),
+      ),
+    );
+  }
+
+  /// 1.6.52 (c): the programme cell's second line. The description is
+  /// gone — no second line by default. When the setting is on, the line
+  /// is the episode name/number ([LiveTvProgram.episodeLine]); a
+  /// programme with no episode name/number shows no second line.
+  /// Returns a zero-size widget (not null) so the Column keeps its
+  /// shape — callers gate on width, not on this.
+  Widget _buildProgramCellSecondLine(LiveTvProgram program, bool isFocused) {
+    if (!_showEpisodeLine) return const SizedBox.shrink();
+    final episodeLine = program.episodeLine;
+    if (episodeLine == null || episodeLine.isEmpty) return const SizedBox.shrink();
+    return Text(
+      episodeLine,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        color: isFocused ? Colors.black54 : _mutedText,
+        fontSize: 15 * _guideSizeFactor * _hScale,
+        // 1.6.42: pinned line height, see the title above — the two
+        // lines must fit the row.
+        height: 1.15,
       ),
     );
   }

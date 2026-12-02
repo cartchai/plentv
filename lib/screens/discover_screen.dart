@@ -669,6 +669,12 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     // gave up because no server was online yet, or one skipped because the
     // profile was still binding) a real refresh is still owed.
     if (_discover.isLoadInFlight) return;
+    // 1.6.52 (F5): a pass that landed 1 ms ago is fresh — priming must
+    // not start a second one. `refreshIfStale()` alone cannot say
+    // this: it returns false for fresh hubs AND for never-committed
+    // hubs, and only the first of those may skip the refresh.
+    if (_discover.hasFreshHubs) return;
+    if (_discover.refreshIfStale()) return;
     fullRefresh();
   }
 

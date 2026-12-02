@@ -979,6 +979,36 @@ class SettingsService extends BaseSharedPreferencesService {
   /// [SettingsBuilder]. Phone keeps the usual guide either way.
   static const cableBoxGuideBeta = BoolPref('cable_box_guide_beta', defaultValue: false);
 
+  /// 1.6.52 (e): where the beta guide opens — 'channel1' (first channel,
+  /// top of the guide) or 'resume' (where he left off: last focused
+  /// channel + guide window, persisted by the guide itself). Default
+  /// 'channel1'.
+  static const liveTvGuideOpenPosition = StringPref('live_tv_guide_open_position', defaultValue: 'channel1');
+
+  /// 1.6.52 (e): last guide position for the 'resume' open — the focused
+  /// channel's key. Device-local, NOT backed up: it is a UI position,
+  /// not data. Empty = nothing to resume to.
+  static const liveTvGuideLastChannelKey = StringPref('live_tv_guide_last_channel_key', defaultValue: '');
+
+  /// 1.6.52 (e): last guide position for the 'resume' open — the guide
+  /// window's start, epoch seconds. 0 = nothing to resume to.
+  static const liveTvGuideLastGridStartEpoch = IntPref('live_tv_guide_last_grid_start_epoch', defaultValue: 0);
+
+  /// 1.6.52 (c): show the episode name/number as the second line under
+  /// a programme title in the beta guide's cells, instead of the
+  /// description. Default OFF — no second line unless he turns it on.
+  /// A programme with no episode name/number shows no second line.
+  static const liveTvGuideShowEpisodeLine = BoolPref('live_tv_guide_show_episode_line', defaultValue: false);
+
+  /// 1.6.52 (a7): use ExoPlayer for the mini player only (the preview
+  /// in the guide). Default OFF — the mini player stays on mpv, and the
+  /// fullscreen player, subtitles, OSD, DV and ambient lighting stay on
+  /// mpv either way. The device test decides whether this ever turns on:
+  /// ExoPlayer decodes MediaCodec-direct-to-surface with a true
+  /// first-frame signal, but it does not fix the surface/rect race, so
+  /// the mpv path stays the default until the probe says otherwise.
+  static const miniPlayerExoPlayer = BoolPref('mini_player_exoplayer', defaultValue: false);
+
   /// Cable box guide (beta) — 1.6.37, device-local, NOT backed up: the
   /// first-run hint toast shows once, then this flips true.
   static const cableBoxGuideHintShown = BoolPref('cable_box_guide_hint_shown', defaultValue: false);
@@ -2078,6 +2108,11 @@ class SettingsService extends BaseSharedPreferencesService {
     liveTvDefaultTab,
     liveTvGuideSize,
     cableBoxGuideBeta,
+    liveTvGuideOpenPosition,
+    liveTvGuideLastChannelKey,
+    liveTvGuideLastGridStartEpoch,
+    liveTvGuideShowEpisodeLine,
+    miniPlayerExoPlayer,
     iptvShowCatchUpBadge,
     iptvXtreamUserAgent,
     iptvXtreamUserAgentCustom,

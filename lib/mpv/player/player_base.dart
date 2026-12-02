@@ -85,6 +85,13 @@ abstract class PlayerBase with PlayerStreamControllersMixin implements Player {
   @override
   bool get lastOpenUsedProxy => false;
 
+  /// 1.6.52 (a3): whether the native video output is ready. Meaningful
+  /// only on the mpv backend ([PlayerNative] overrides this with the
+  /// channel call); every other backend reports false, and the
+  /// mini-player opens anyway on a false answer.
+  @override
+  Future<bool> hasReadyVideoOutput() async => false;
+
   /// Gapless-audio arming — meaningful only on the audio players, which
   /// override this. Video backends ignore it.
   @override
@@ -495,6 +502,10 @@ abstract class PlayerBase with PlayerStreamControllersMixin implements Player {
         // the software fallback once per flip — the export's log section
         // then shows the fallback instead of leaving it inferred.
         if (value is String) {
+          // 1.6.52 (a1): the first value for a tune is the mini
+          // player's first-video-packet signal — forward it so the
+          // controller can anchor its watchdog and deadline on it.
+          hwdecCurrentController.add(value);
           final changed = LastDecodeStats.recordHwdec(value);
           if (changed && value == 'no') {
             appLogger.i('[$logPrefix] hwdec-current=no (software decode)');
@@ -688,6 +699,14 @@ abstract class PlayerBase with PlayerStreamControllersMixin implements Player {
         }
         break;
 
+      case 'surface-lost':
+        // 1.6.52 (a3/a8): the native video surface was destroyed while
+        // the output was using it. The controller retunes through the
+        // readiness gate instead of resuming into a black box.
+        appLogger.w('[$logPrefix] surface-lost');
+        surfaceLostController.add(null);
+        break;
+
       case 'end-file':
         if (sourceId != null && _activeSourceId != null && sourceId != _activeSourceId) break;
         final loadAbandoned = _primaryMediaLoadStarted && !_primaryFileLoaded;
@@ -753,6 +772,17 @@ abstract class PlayerBase with PlayerStreamControllersMixin implements Player {
         break;
 
       case 'vo-format-rejected':
+        // 1.6.52 (a5): a rejection from a superseded source is not
+        // evidence about the channel now playing — the tune that earned
+        // it was abandoned mid-flight, and the memo key already names
+        // the new channel. Drop it (and the retry it would trigger)
+        // instead of memoizing the wrong channel.
+        if (sourceId != null && _activeSourceId != null && sourceId != _activeSourceId) {
+          appLogger.w(
+            '[$logPrefix] vo-format-rejected dropped: source=$sourceId active=$_activeSourceId',
+          );
+          break;
+        }
         // 1.2.18 C-10 (extended 1.2.22 §63.3 to VOD): the plane rejected
         // this file's format. Attribute it to the live channel or VOD
         // item playing — the screen sets the key at open and clears it
@@ -789,6 +819,12 @@ abstract class PlayerBase with PlayerStreamControllersMixin implements Player {
           break;
         }
         _state = _state.copyWith(hasRenderedFrame: true);
+        // 1.6.52 (a1): log every restart with its source id — a restart
+        // the mini player trusts as a frame must be visible, and one it
+        // distrusts (vo-switch, rejected) must be visible too, not
+        // silent. Whether it was trusted is the controller's call and
+        // is logged there.
+        appLogger.i('[$logPrefix] playback-restart source=$sourceId active=$_activeSourceId');
         // 1.2.22 §63.3: a frame rendered — the black-frame window is
         // over, and any fallback note goes away with it.
         _clearDecoderFallbackNote();

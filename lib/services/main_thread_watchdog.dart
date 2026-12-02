@@ -407,9 +407,20 @@ class MainThreadWatchdog {
     worstGapOp: snapshot.worstGapOp,
   );
 
+  /// 1.6.52 (F1): the lateness of a beat-to-beat gap — a 2 s gap is a
+  /// healthy heartbeat (the timer fires every 2 s), not a block. The
+  /// block is only the time BEYOND the interval. Every "long task"
+  /// the app ever reported as a raw gap was overstated by 2 s, and
+  /// every healthy 2 s beat was logged as a "UI block".
+  static int latenessMsForGap(int gapMs) => gapMs - heartbeatInterval.inMilliseconds;
+
   /// 1.6.45 I5: one summary line for the `WATCHDOG long-task gap=`
   /// lines in a log text — the blocks the live run survived, counted
   /// the same way [SlowOpLog.summarizeLogText] counts slow ops.
+  /// 1.6.52 (F1): only lines whose gap LATENESS clears the threshold
+  /// count, and the longest reported is the worst lateness. A healthy
+  /// 2 s heartbeat (gap=2000ms) counts as nothing; a 6.1 s gap is a
+  /// 4.1 s block.
   static String summarizeGapLines(String logsText) {
     var count = 0;
     int? worst;
@@ -417,10 +428,12 @@ class MainThreadWatchdog {
     for (final line in logsText.split('\n')) {
       final match = RegExp(r'WATCHDOG long-task gap=(\d+)ms lastOp=(\S+)').firstMatch(line);
       if (match == null) continue;
+      final gapMs = int.tryParse(match.group(1)!) ?? 0;
+      final latenessMs = latenessMsForGap(gapMs);
+      if (latenessMs <= longTaskGapThresholdMs) continue;
       count++;
-      final ms = int.tryParse(match.group(1)!) ?? 0;
-      if (worst == null || ms > worst) {
-        worst = ms;
+      if (worst == null || latenessMs > worst) {
+        worst = latenessMs;
         worstOp = match.group(2);
       }
     }
@@ -463,13 +476,18 @@ class MainThreadWatchdog {
     _lastBeatAt = now;
     if (previous != null) {
       final gapMs = now.difference(previous).inMilliseconds;
-      if (gapMs > longTaskGapThresholdMs) {
-        if (_worstGapMs == null || gapMs > _worstGapMs!) {
-          _worstGapMs = gapMs;
+      // 1.6.52 (F1): the block is the lateness, not the raw gap — a
+      // healthy 2 s heartbeat is gap=2000ms and lateness 0, not a
+      // "UI block". Log only when the lateness clears the threshold,
+      // and store the lateness as the worst gap.
+      final latenessMs = latenessMsForGap(gapMs);
+      if (latenessMs > longTaskGapThresholdMs) {
+        if (_worstGapMs == null || latenessMs > _worstGapMs!) {
+          _worstGapMs = latenessMs;
           _worstGapOp = _lastOp?.label;
         }
         try {
-          appLogger.w('WATCHDOG long-task gap=${gapMs}ms lastOp=${_lastOp?.label ?? 'none'}');
+          appLogger.w('WATCHDOG long-task gap=${gapMs}ms late=${latenessMs}ms lastOp=${_lastOp?.label ?? 'none'}');
         } catch (_) {
           // Telemetry must never break the beat it measures.
         }

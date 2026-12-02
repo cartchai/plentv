@@ -35,6 +35,8 @@ mixin PlayerStreamControllersMixin {
   final trackTransitionController = StreamController<String>.broadcast();
   final decoderFallbackNoteController = StreamController<String>.broadcast();
   final voFormatRejectedController = StreamController<void>.broadcast();
+  final hwdecCurrentController = StreamController<String>.broadcast();
+  final surfaceLostController = StreamController<void>.broadcast();
 
   PlayerStreams createStreams() {
     return PlayerStreams(
@@ -69,6 +71,8 @@ mixin PlayerStreamControllersMixin {
       trackTransition: trackTransitionController.stream,
       decoderFallbackNote: decoderFallbackNoteController.stream,
       voFormatRejected: voFormatRejectedController.stream,
+      hwdecCurrent: hwdecCurrentController.stream,
+      surfaceLost: surfaceLostController.stream,
     );
   }
 
@@ -104,5 +108,7 @@ mixin PlayerStreamControllersMixin {
     await trackTransitionController.close();
     await decoderFallbackNoteController.close();
     await voFormatRejectedController.close();
+    await hwdecCurrentController.close();
+    await surfaceLostController.close();
   }
 }

@@ -35,7 +35,7 @@ class PlayerNative extends PlayerBase {
   /// initializes: the fork's vo=mediacodec (with gpu behind it) for hardware
   /// sessions, gpu-next for software ones (see
   /// MpvPlayerCore.initialVideoOutput; #2010). Other platforms ignore it.
-  PlayerNative({this._hardwareDecoding = true, this._liveLowLatency = false})
+  PlayerNative({this._hardwareDecoding = true, this._liveLowLatency = false, this.isMiniPlayer = false})
     : methodChannel = const MethodChannel('com.plezy/mpv_player'),
       eventChannel = const EventChannel('com.plezy/mpv_player/events'),
       audioOnly = false;
@@ -49,11 +49,17 @@ class PlayerNative extends PlayerBase {
       eventChannel = const EventChannel('com.plezy/mpv_audio_player/events'),
       audioOnly = true,
       _hardwareDecoding = true,
-      _liveLowLatency = false;
+      _liveLowLatency = false,
+      isMiniPlayer = false;
 
   /// Whether this session intends to hardware-decode; carried on
   /// `initialize` for the Android core's vo decision.
   final bool _hardwareDecoding;
+
+  /// 1.6.52 (a5): this core backs the mini-player preview — carried on
+  /// `initialize` so the core can scope the loop-filter/fast quality
+  /// trade off the preview on anything above the LOW tier.
+  final bool isMiniPlayer;
 
   /// Test-only override for the phone gate below (1.2.18 C-11): tests
   /// run on a Linux host where [Platform.isAndroid] is false, so the
@@ -295,6 +301,7 @@ class PlayerNative extends PlayerBase {
       // ignore them.
       final result = await invoke<Object>('initialize', {
         if (!audioOnly) 'hardwareDecoding': _hardwareDecoding,
+        if (!audioOnly) 'isMiniPlayer': isMiniPlayer,
         if (!audioOnly && Platform.isAndroid)
           'subtitleRenderScale': SettingsService.instance
               .read(SettingsService.subtitleRenderResolution)
@@ -727,7 +734,16 @@ class PlayerNative extends PlayerBase {
       // no plane attempt, no rebuild. mpv still tries hardware decode
       // inside it (`mediacodec-copy`); the per-file policy arbiter can
       // still raise the vo (e.g. DV reshape to gpu-next) from here.
-      if (startOnGlVo) ...const ['vo=gpu'],
+      // 1.6.52 (a4): the mini player (forceSoftwareDecode, passed only
+      // by the preview) starts on `vo=gpu-next` instead — mpv 0.41's
+      // default, already the app's software-session route and DV-reshape
+      // target, and generally faster than the legacy `vo=gpu` the
+      // Streamer failure was seen on. Fullscreen memo'd opens keep
+      // `vo=gpu`: that path is proven working there. The probe on the
+      // real Streamer decides whether gpu-next presents; the
+      // instrumentation in the mini player is what makes that
+      // measurable. Do NOT swap VOs blindly — this is the probe.
+      if (startOnGlVo) ...['vo=${forceSoftwareDecode ? 'gpu-next' : 'gpu'}'],
       // 1.6.49 (e, issue #30): the GL vo alone does not save a stream
       // the plane rejected for software-decoded frames — the gpu VO's
       // hwdec interop fails the same way (`Failed to create HW uploader
@@ -745,7 +761,12 @@ class PlayerNative extends PlayerBase {
       // report (which names MpvPlayerCore init): the core cannot know
       // live/VOD at init time, and the live signal lives here, next to
       // cache-pause-wait — same mechanism, exact gating.
-      if (isLive && _isLiveDisplayResamplePhone)
+      // 1.6.52 (a5): never interpolate a software-decoded open — the
+      // interpolator synthesises frames from late and dropped
+      // neighbours, smearing the damage instead of smoothing it. The
+      // mini player passes forceSoftwareDecode for exactly those opens;
+      // a hardware-decoded live open keeps the smooth-motion setup.
+      if (isLive && _isLiveDisplayResamplePhone && !forceSoftwareDecode)
         ...const ['video-sync=display-resample', 'interpolation=yes', 'tscale=oversample'],
     ];
     // Always the 4-argument form (`loadfile <url> replace <index> <options>`),
@@ -1237,6 +1258,17 @@ class PlayerNative extends PlayerBase {
         }
       },
     );
+  }
+
+  @override
+  Future<bool> hasReadyVideoOutput() async {
+    if (_nativeCoreUnavailable) return false;
+    try {
+      await _ensureInitialized();
+      return await invoke<bool>('hasReadyVideoOutput') ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 
   @override

@@ -641,7 +641,14 @@
     "playerScopeLibrary": "Per library",
     "playerScopeTitle": "Per show or movie",
     "exportDialogTitle": "Export PlenTV settings",
-    "scopeZoom": "Zoom"
+    "scopeZoom": "Zoom",
+    "guideOpenPosition": "Where the guide opens",
+    "guideOpenChannel1": "First channel",
+    "guideOpenResume": "Where I left off",
+    "guideShowEpisodeLine": "Show episode name in programme cells",
+    "guideShowEpisodeLineDescription": "Under each programme title, show the episode name or number (for example S1E2) instead of the description. Programmes with no episode name or number show no second line.",
+    "miniPlayerExoPlayer": "Mini-player uses ExoPlayer",
+    "miniPlayerExoPlayerDescription": "Play the guide preview with ExoPlayer instead of the usual player. Off is the usual player. Only for the preview — full screen stays on the usual player."
   },
   "themeEditor": {
     "builtIn": "Built-in",
@@ -1805,7 +1812,8 @@
       "New: on a Meta Quest headset, 3D movies (side-by-side and over-under, half and full) now play in real 3D — one picture per eye — on a screen floating over the real room, with a brightness slider for the room and the full set of 3D settings. The app still opens as a 2D panel you can launch while a game is running, like YouTube. VR180 and VR360 videos play wrapped around you, and the VR player has hand tracking, a controls panel over the movie, screen presets, subtitle depth, playback speed, chapters and a sleep timer. On phones and TVs nothing changes — 3D files still play flat, showing both eyes, so you can tell it is a 3D file"
     ],
     "changelog2346": [
-      "Fixed: signing in now waits for the VPN tunnel to finish starting instead of going out direct while it is still coming up; the background catalog sync no longer runs direct on a schedule while the VPN is on — it waits for the next foreground sync, which rides the tunnel; and the M3U playlist check, the M3U health check, the guide-source check and the live-channel check now all go through the tunnel too"    ],
+      "Fixed: signing in now waits for the VPN tunnel to finish starting instead of going out direct while it is still coming up; the background catalog sync no longer runs direct on a schedule while the VPN is on — it waits for the next foreground sync, which rides the tunnel; and the M3U playlist check, the M3U health check, the guide-source check and the live-channel check now all go through the tunnel too"
+    ],
     "changelog2345": [
       "Fixed: signing in to an Xtream connection now goes through the VPN tunnel when it is on, so a TV that could not log in while the tunnel was up can sign in now; and the sign-in attempt is now written to the debug log, so a failed login shows up there instead of failing silently"
     ],
@@ -2330,6 +2338,14 @@
     "changelog2276": [
       "The app no longer waits more than 15 seconds on the startup screen for a slow server to answer — it opens and keeps connecting in the background instead of sitting on the logo",
       "Downloads now show their titles a moment after the app opens, instead of holding the startup screen while each one is looked up"
+    ],
+    "changelog2371": [
+      "New: the beta guide now lands straight in the guide when you pick Live TV — the remote goes to the guide rows instead of sitting in the side menu. You can also pick where the guide opens in Settings → Live TV: the first channel, or where you left off last time.",
+      "Fixed: the mini player no longer uncovers a black box with sound when the picture never arrived — a tune with no real first frame now shows the failed card with a Retry instead. It also waits for the video surface to be ready before it starts, and its watchdog and deadline now wait for the first video packet instead of firing while the channel is still arriving (about 6 seconds on this provider). The preview on a phone also decodes with the picture filter on instead of skipping it, so it looks less blocky.",
+      "New: the top info pane's description is bigger — 28 px, the same size as the guide text — so you can read it from the couch. And programme cells no longer show the description under the title; Settings → Live TV has a switch to show the episode name or number there instead (off by default, and programmes with no episode name or number show no second line).",
+      "Fixed: the startup crash report no longer counts every healthy heartbeat as a blocked screen — it now measures how late each beat really was. The log you send now includes the newest lines instead of the ones from when you opened the Logs screen, and the crash trace now puts the blocked thread first so the next crash names what was stuck. Discover also stops loading the home screen twice at startup, and reloads after coming back to the app now wait for the first frame.",
+      "Fixed: the long-press description box on the Logs screen now uses the Android system keyboard, so you can voice type the description on the TV instead of the app's own keyboard.",
+      "New: opening Live TV the first time is quicker — the guide paints first and the programme listings warm up after it, instead of holding the first screen while they load."
     ]
   },
   "serverSelection": {
@@ -3605,7 +3621,7 @@
     "duplicateConnectionMessage": "You already have a connection to this server ('${name}', added ${addedDate}). Update it with these details, or add a separate one?",
     "duplicateUpdateExisting": "Update existing",
     "duplicateAddSeparate": "Add separate",
-   "tunnelStillStarting": "The VPN tunnel is still starting. Please wait a moment and try again.",
+    "tunnelStillStarting": "The VPN tunnel is still starting. Please wait a moment and try again.",
     "addIptv": "Add"
   },
   "deepLinks": {
@@ -3991,7 +4007,13 @@
     "refusalsNetwork": "Network",
     "refusalsUserAgent": "User-Agent",
     "refusalsHeaders": "Response headers",
-    "refusalsBody": "Response body"
+    "refusalsBody": "Response body",
+    "miniPlayerDecoder": "Decoder: ${decoder}",
+    "miniPlayerVo": "Video output: ${vo}",
+    "miniPlayerRectOutcome": "Rect wait: ${outcome}",
+    "miniPlayerTimeToVideo": "First video packet: ${ms} ms",
+    "miniPlayerMemoForced": "Memo forced software decode",
+    "miniPlayerSurfaceReady": "Surface ready at open: ${ready}"
   },
   "iptvCategories": {
     "title": "${name} categories",

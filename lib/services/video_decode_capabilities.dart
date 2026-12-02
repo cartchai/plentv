@@ -152,6 +152,22 @@ class VideoDecodeCapabilities {
     return refused.isEmpty ? probe : '$probe refused=${refused.join(',')}';
   }
 
+  /// 1.6.52 (a1/E5): the AVC decoder dump — every H.264 decoder on the
+  /// device as "name (hw|sw)", or null when the platform cannot answer
+  /// (desktop, stale native build). The debug-log header carries it so
+  /// "no H.264 hardware decoder" is a measurement, not an assertion.
+  static Future<String?> getAvcDecoderDump() async {
+    try {
+      final dump = await deviceChannel.invokeMethod<String>('getAvcDecoderDump');
+      if (dump == null || dump.isEmpty) return null;
+      return dump;
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
   /// Test-only: drop the memoized probe, optionally seeding measured results
   /// so the sync accessors can be exercised without a platform channel.
   @visibleForTesting

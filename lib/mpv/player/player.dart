@@ -87,6 +87,14 @@ abstract class Player {
   /// that never apply the proxy always report false.
   bool get lastOpenUsedProxy => false;
 
+  /// 1.6.52 (a3): whether the native video output is ready to present
+  /// — a real surface attached, not a placeholder, and not restoring
+  /// after a resize. mpv overrides this over the method channel
+  /// (`MpvPlayerCore.hasReadyVideoOutput()`); every other backend
+  /// reports false, and callers must treat false as "unknown, open
+  /// anyway after the bounded wait" — never as a reason to stall.
+  Future<bool> hasReadyVideoOutput() async => false;
+
   /// Open a media source for playback.
   ///
   /// [media] - The media source to open. Its [Media.start] is timeline time.
@@ -443,7 +451,11 @@ abstract class Player {
   ///
   /// [liveLowLatency] is the session's live low-latency zapping setting
   /// (1.2.18 C-9): live opens hold back one segment instead of three.
-  factory Player({bool? useExoPlayer, bool hardwareDecoding = true, bool liveLowLatency = false}) {
+  ///
+  /// [miniPlayer] marks the guide's mini-player preview core (1.6.52
+  /// a5): software-decoded previews skip the loop-filter/fast quality
+  /// trade on anything above the LOW tier.
+  factory Player({bool? useExoPlayer, bool hardwareDecoding = true, bool liveLowLatency = false, bool miniPlayer = false}) {
     if (Platform.isAndroid) {
       // Default to MPV on Android, with ExoPlayer as the opt-in alternative.
       // The caller should pass useExoPlayer based on SettingsService.useExoPlayer.
@@ -455,7 +467,7 @@ abstract class Player {
       // `Video` sends the native surface container's rect (mini-player
       // hole vs fullscreen). The plain PlayerNative stays rect-less for
       // iOS/macOS, where no native setVideoRect handler exists.
-      return PlayerNativeAndroid(hardwareDecoding: hardwareDecoding, liveLowLatency: liveLowLatency); // MPV (default)
+      return PlayerNativeAndroid(hardwareDecoding: hardwareDecoding, liveLowLatency: liveLowLatency, isMiniPlayer: miniPlayer); // MPV (default)
     }
     if (Platform.isMacOS || Platform.isIOS) {
       return PlayerNative(liveLowLatency: liveLowLatency);

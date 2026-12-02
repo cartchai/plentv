@@ -61,6 +61,13 @@ class MpvPlayerCore private constructor(
    * that a command without a native player fails.
    */
   private val commandRunnerOverride: (suspend (Array<String>) -> Long?)?,
+  /**
+   * 1.6.52 (a5): this core backs the guide's mini-player preview (a
+   * 16:9 hole, not fullscreen). Software-decoded previews skip the
+   * loop-filter/fast quality trade on anything above the LOW tier —
+   * the preview is small and the phone does not need the CPU saving.
+   */
+  private val isMiniPlayer: Boolean = false,
   initializedForTesting: Boolean
 ) : SurfaceHolder.Callback,
   SurfacePlayerCore {
@@ -69,8 +76,9 @@ class MpvPlayerCore private constructor(
     audioOnly: Boolean = false,
     hardwareDecoding: Boolean = true,
     osdRenderScale: Float = 1f,
-    initialLogLevel: String = "warn"
-  ) : this(context, audioOnly, hardwareDecoding, osdRenderScale, initialLogLevel, null, null, false)
+    initialLogLevel: String = "warn",
+    isMiniPlayer: Boolean = false
+  ) : this(context, audioOnly, hardwareDecoding, osdRenderScale, initialLogLevel, null, null, isMiniPlayer, false)
 
   internal constructor(
     context: Context,
@@ -272,10 +280,9 @@ class MpvPlayerCore private constructor(
      * the AAR's lock commit) registers `ndk_async` ("Drive the NDK
      * MediaCodec asynchronously"), so this `async=1` errors "Option async
      * not found" on every mediacodec open and the async mode above is
-     * never actually enabled. Renaming to `ndk_async` is a real behaviour
-     * change (it enables async decode from API 31), so it is a follow-up
-     * with a phone gate, not part of 1.2.22 — the write stays as 1.2.21
-     * had it.
+     * never actually enabled. 1.6.52 (a4): renamed to `ndk_async` — a
+     * real behaviour change (it enables async decode from API 31),
+     * phone-gated by the API 31 check above.
      *
      * `priority=0`: realtime (MediaFormat `priority`), what Media3 declares
      * beside an operating rate and what some vendors require beside one (a
@@ -284,7 +291,7 @@ class MpvPlayerCore private constructor(
      */
     internal fun initialDecoderEntries(sdkInt: Int): List<Pair<String, String>> = buildList {
       add("ndk_codec" to "0")
-      if (sdkInt >= Build.VERSION_CODES.S) add("async" to "1")
+      if (sdkInt >= Build.VERSION_CODES.S) add("ndk_async" to "1")
       add("priority" to "0")
     }
 
@@ -1207,8 +1214,17 @@ class MpvPlayerCore private constructor(
                   // thread cap bounds the worst case. A user's mpv.conf
                   // line for any of them wins (config applies at init,
                   // after these API defaults).
-                  setOption("vd-lavc-skiploopfilter", "all")
-                  setOption("vd-lavc-fast", "yes")
+                  // 1.6.52 (a5): scoped off the mini-player preview on
+                  // anything above the LOW tier — a software-decoded
+                  // preview on a phone must decode with the loop filter
+                  // on; skipping deblocking leaves a visibly blocky,
+                  // patchy picture on low-bitrate IPTV. The low-end TV
+                  // (Fire Stick-class) still needs the CPU saving, so
+                  // the gate is by device tier, not global.
+                  if (!(isMiniPlayer && deviceTier != DeviceTier.LOW)) {
+                    setOption("vd-lavc-skiploopfilter", "all")
+                    setOption("vd-lavc-fast", "yes")
+                  }
                   setOption("vd-lavc-threads", lavcThreadCap().toString())
                   if (displayFpsOverride != null) {
                     setOption("display-fps-override", displayFpsOverride)
@@ -1543,6 +1559,11 @@ class MpvPlayerCore private constructor(
 
   override fun surfaceCreated(holder: SurfaceHolder) {
     PlayerDebugLog.d(TAG) { "Surface created" }
+    // 1.6.52 (a1): surface lifecycle at info level in submitted logs —
+    // the next "still black" report must show whether the surface
+    // existed when the VO initialised, instead of leaving the surface
+    // side of the story invisible.
+    emitLog("info", "surface", "Surface created (generation=$videoSurfaceGeneration)")
     if (disposing) return
 
     val surface = holder.surface
@@ -1566,6 +1587,7 @@ class MpvPlayerCore private constructor(
 
   override fun surfaceDestroyed(holder: SurfaceHolder) {
     PlayerDebugLog.d(TAG) { "Surface destroyed" }
+    emitLog("info", "surface", "Surface destroyed")
     pendingSurface = null
     if (disposing) {
       awaitNativeDisposal()
@@ -2252,6 +2274,15 @@ class MpvPlayerCore private constructor(
       lp.gravity = android.view.Gravity.TOP or android.view.Gravity.START
     }
     container.layoutParams = lp
+    // 1.6.52 (a1): the rect actually applied, at info level in
+    // submitted logs — a picture in the wrong place (or nowhere) must
+    // name the rect it was given.
+    val applied = requestedVideoRect
+    if (applied != null) {
+      emitLog("info", "surface", "Video rect applied ${applied.left},${applied.top},${applied.right},${applied.bottom}")
+    } else {
+      emitLog("info", "surface", "Video rect cleared (full window)")
+    }
   }
 
   private fun rememberSurfaceSize(width: Int, height: Int) {
@@ -2274,6 +2305,9 @@ class MpvPlayerCore private constructor(
   // Audio-only mode has no video output to wait for — playback and resume
   // paths gated on output readiness must always proceed there.
   private fun hasReadyVideoOutput(): Boolean = audioOnly || (videoOutputFailure == null && hasAttachedRealSurface() && !videoOutputRestoring)
+
+  /** 1.6.52 (a3): the readiness signal, exposed over the method channel — Dart gates open/retune/resume on it. */
+  fun isVideoOutputReady(): Boolean = hasReadyVideoOutput()
 
   private fun isCurrentVideoOutputEpoch(epoch: Long): Boolean = !disposing && videoOutputFailure == null && epoch == videoOutputEpoch
 
@@ -2367,6 +2401,7 @@ class MpvPlayerCore private constructor(
             PlayerDebugLog.d(TAG) { "Restored MPV real surface after placeholder ($reason)" }
           }
           PlayerDebugLog.d(TAG) { "Video output ready after $reason" }
+          emitLog("info", "surface", "Video output ready after $reason")
         }
       } catch (e: CancellationException) {
         PlayerDebugLog.d(TAG) { "Canceled pending MPV video output refresh ($reason, epoch=$refreshEpoch)" }
@@ -2425,6 +2460,11 @@ class MpvPlayerCore private constructor(
   private fun handoffDestroyedSurface(reason: String, videoLost: Boolean) {
     val p = player ?: return
     if (videoOutputFailure != null) return
+    // 1.6.52 (a3/a8): surface loss reaches Dart as an event, so the
+    // controller can retune instead of holding a stale "active".
+    if (videoLost) {
+      delegate?.onEvent("surface-lost", null)
+    }
     // Only an acknowledged GPU transition proves no OSD attachment can still
     // be in flight. Published attachments alone miss placeholder→real handoffs.
     if (!videoLost && activeGpuVoTarget != null && appliedGpuVoTarget != null && attachedOsdSurface == null) {

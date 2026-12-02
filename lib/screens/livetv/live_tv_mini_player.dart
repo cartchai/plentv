@@ -10,6 +10,7 @@ import '../../media/media_backend.dart';
 import '../../models/livetv_channel.dart';
 import '../../mpv/models.dart';
 import '../../mpv/player/player.dart';
+import '../../mpv/player/player_native.dart';
 import '../../mpv/player/video_rect_support.dart';
 import '../../mpv/video.dart';
 import '../../providers/multi_server_provider.dart';
@@ -97,6 +98,18 @@ class LiveTvMiniPlayerDiagnostic {
     this.videoRect,
     this.msToReveal,
     this.failReason,
+    // 1.6.52 (a1): what the tune actually decoded with, which video
+    // output was active, which surface generation the open saw, how the
+    // rect wait ended, how long video took to arrive, and whether the
+    // memo forced software decode. The Settings → IPTV "Mini-player"
+    // row reads this struct — extended, not a second readout.
+    this.decoderName,
+    this.voTarget,
+    this.surfaceGeneration,
+    this.rectWaitOutcome,
+    this.msToFirstVideoPacket,
+    this.memoForced = false,
+    this.surfaceReadyAtOpen,
   });
 
   /// When the tune started.
@@ -132,6 +145,41 @@ class LiveTvMiniPlayerDiagnostic {
   /// is a short stage label or the player error's cause tag, never a raw
   /// URL (a stream URL carries the provider login).
   final String? failReason;
+
+  /// Decoder actually used for the tune, e.g. "h264 (mediacodec)" or
+  /// "h264 (software)" — from `video-codec` + `hwdec-current` after
+  /// open. Null before the first packet.
+  final String? decoderName;
+
+  /// Active video-output target at open (the `vo` property), e.g.
+  /// "gpu-next" or "mediacodec,gpu". Null when unread.
+  final String? voTarget;
+
+  /// Dart-side surface generation at open — incremented on every
+  /// surface-lost event and every fresh player, so a tune that opened
+  /// against a dying surface names it.
+  final int? surfaceGeneration;
+
+  /// How the rect wait ended: 'sent' (fresh rect), 'cached'
+  /// (last-known-good geometry re-sent on a retune),
+  /// 'timeout-not-mounted' (the widget never sent a rect) or
+  /// 'timeout-unchanged' (mounted before, geometry unchanged, the
+  /// resend did not land in time).
+  final String? rectWaitOutcome;
+
+  /// Milliseconds from tune start to the first video packet (the first
+  /// `hwdec-current` value — the decoder opened). Null when no video
+  /// packet ever arrived.
+  final int? msToFirstVideoPacket;
+
+  /// Whether the decoder-failure memo forced this tune to software
+  /// decode (a probe tune re-probing hardware reads false).
+  final bool memoForced;
+
+  /// Whether the native video output reported ready at open time
+  /// (`hasReadyVideoOutput()`). Null when the backend has no readiness
+  /// signal (non-mpv).
+  final bool? surfaceReadyAtOpen;
 }
 
 /// Owns the single player behind the Live TV mini-player (build #12).
@@ -159,9 +207,12 @@ class LiveTvMiniPlayerDiagnostic {
 /// checks the player's latched `hasRenderedFrame` after every open and
 /// on every playing transition, and — as a backstop that cannot depend on
 /// any backend event — reveals the surface on a watchdog timer once the
-/// stream has played for [firstFrameWatchdogGrace] with no frame
-/// reported. A brief black flash is acceptable; a permanent black box is
-/// the bug.
+/// stream has played for [firstFrameWatchdogGrace] after the first video
+/// packet (the demuxer delivering video) with no frame reported. The
+/// watchdog is armed from the packet, not from wall time since open, so
+/// a slow provider's video is not pre-empted by it; a tune that never
+/// gets video is the open deadline's job and fails with the failed card.
+/// A brief black flash is acceptable; a permanent black box is the bug.
 class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObserver {
   LiveTvMiniPlayerController({
     Player Function()? playerFactory,
@@ -179,9 +230,13 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
 
   static Player _defaultPlayerFactory() {
     final settings = SettingsService.instance;
+    // 1.6.52 (a7): the mini-player-only ExoPlayer flag, DEFAULT OFF —
+    // mpv stays the preview's default. The global opt-in still applies.
     return Player(
-      useExoPlayer: settings.read(SettingsService.useExoPlayer),
+      useExoPlayer:
+          settings.read(SettingsService.useExoPlayer) || settings.read(SettingsService.miniPlayerExoPlayer),
       hardwareDecoding: settings.read(SettingsService.enableHardwareDecoding),
+      miniPlayer: true,
     );
   }
 
@@ -257,6 +312,8 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   StreamSubscription<PlayerError>? _errorSubscription;
   StreamSubscription<void>? _fileLoadFailedSubscription;
   StreamSubscription<void>? _playbackRestartSubscription;
+  StreamSubscription<String>? _hwdecSubscription;
+  StreamSubscription<void>? _surfaceLostSubscription;
 
   /// 1.6.42: the hardware plane rejected the current tune's format
   /// (`vo-format-rejected`) — the vo-switch restart that follows is not
@@ -328,6 +385,51 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   LiveTvMiniPlayerReveal _revealMethod = LiveTvMiniPlayerReveal.none;
   DateTime? _tuneStartedAt;
   bool _videoRectSent = false;
+
+  /// 1.6.52 (a2): when the first video packet arrived for the current
+  /// tune (first `hwdec-current` value — the decoder opened). The
+  /// watchdog and the open deadline anchor on this, not on wall time
+  /// since open: on this provider video arrives at ~6 s and the 5 s
+  /// watchdog used to fire first.
+  DateTime? _firstVideoPacketAt;
+
+  /// 1.6.52 (a3): the native surface was lost during the current tune
+  /// (surface-lost event). A resume must retune through the readiness
+  /// gate instead of resuming audio into a black box.
+  bool _surfaceLostForTune = false;
+
+  /// 1.6.52 (a3): Dart-side surface generation — incremented on every
+  /// surface-lost event and every fresh player, so the diagnostic can
+  /// say which surface generation an open saw.
+  int _surfaceGeneration = 0;
+
+  /// 1.6.52 (a3): the last rect the widget successfully sent, kept
+  /// across tunes (NOT reset per tune) — a retune with unchanged
+  /// layout re-sends this geometry instead of waiting 500 ms for a
+  /// rect that the widget's cache will never re-send.
+  String? _lastKnownVideoRect;
+
+  /// 1.6.52 (a1): how the rect wait ended for the current tune —
+  /// 'sent' / 'cached' / 'timeout-not-mounted' / 'timeout-unchanged'.
+  String? _rectWaitOutcome;
+
+  /// 1.6.52 (a3): whether the native video output reported ready at
+  /// open time. Null when the backend has no readiness signal.
+  bool? _surfaceReadyAtOpen;
+
+  /// 1.6.52 (a1): decoder actually used, e.g. "h264 (mediacodec)".
+  String? _decoderName;
+
+  /// 1.6.52 (a1): active video-output target at open, e.g. "gpu-next".
+  String? _voTarget;
+
+  /// 1.6.52 (a5): whether the memo forced this tune to software decode.
+  bool _memoForcedForTune = false;
+
+  /// 1.6.52 (a2): the generation the open deadline / watchdog timers
+  /// belong to, so a first-video-packet re-arm cannot arm timers for a
+  /// superseded tune.
+  int _activeGeneration = 0;
 
   /// The rect actually sent for the current tune (build #17), as
   /// "left,top,right,bottom@dpr" in physical pixels.
@@ -404,6 +506,15 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
           ? null
           : DateTime.now().difference(startedAt).inMilliseconds,
       failReason: _failReason,
+      decoderName: _decoderName,
+      voTarget: _voTarget,
+      surfaceGeneration: _surfaceGeneration,
+      rectWaitOutcome: _rectWaitOutcome,
+      msToFirstVideoPacket: _firstVideoPacketAt == null || startedAt == null
+          ? null
+          : _firstVideoPacketAt!.difference(startedAt).inMilliseconds,
+      memoForced: _memoForcedForTune,
+      surfaceReadyAtOpen: _surfaceReadyAtOpen,
     );
   }
 
@@ -415,6 +526,12 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     hasFirstFrame.value = true;
     _firstFrameWatchdog?.cancel();
     _firstFrameWatchdog = null;
+    // 1.6.52 (a1): a real first frame ends the verbose tune window —
+    // restore the log level. A watchdog reveal does NOT: the tune is
+    // still live until the deadline, and its lines are still needed.
+    if (method != LiveTvMiniPlayerReveal.watchdog) {
+      unawaited(_setTuneLogLevel('warn'));
+    }
     // 1.6.45: the preview's first frame (or the lack of one) — the
     // tune's end, with its duration. The watchdog reveal is NOT a
     // frame (no frame rendered), so it gets its own label.
@@ -440,29 +557,162 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   /// not have seen (e.g. a frame rendered before the player was created is
   /// impossible — but a restart the source-id gate dropped leaves the
   /// latch false too, so this also catches a latch set by any other path).
+  ///
+  /// 1.6.52 (a2): the latch must NOT reveal when the tune's format was
+  /// rejected — the vo-switch restart latches `hasRenderedFrame` in the
+  /// shared base without a frame ever rendering. The restart handler and
+  /// the open deadline already guard on this; the latch did not, so
+  /// audio starting (playing → true) uncovered a black surface. A
+  /// rejected latch is logged, not silently trusted.
   void _checkLatch() {
     final player = _player;
     if (player == null) return;
     if (player.state.hasRenderedFrame) {
+      if (_voFormatRejectedForTune) {
+        appLogger.w(
+          'LiveTvMiniPlayer: latched frame distrusted — vo-format-rejected for this tune, no reveal',
+        );
+        return;
+      }
       // A real frame: the open-stall deadline is satisfied (1.6.25 Q-4).
       _cancelOpenDeadline();
       _reveal(LiveTvMiniPlayerReveal.latch);
     }
   }
 
+  /// 1.6.52 (a2): the first video packet arrived — the decoder opened,
+  /// so the demuxer has delivered video. Anchor the watchdog and the
+  /// open deadline on this moment, not on wall time since open: on this
+  /// provider video arrives at ~6 s, after the 5 s watchdog. Re-arming
+  /// both timers from here gives a slow-but-healthy tune its full
+  /// budget instead of killing it for the provider's latency.
+  void _noteFirstVideoPacket(String hwdecCurrent) {
+    if (_videoPacketSeenForTune()) return;
+    _firstVideoPacketAt = DateTime.now();
+    final startedAt = _tuneStartedAt;
+    final ms = startedAt == null ? null : _firstVideoPacketAt!.difference(startedAt).inMilliseconds;
+    appLogger.i(
+      'LiveTvMiniPlayer: first video packet after ${ms ?? '?'}ms (hwdec-current=$hwdecCurrent) — re-arming watchdog + deadline',
+    );
+    _recordDiagnostic();
+    final generation = _activeGeneration;
+    if (_status == LiveTvMiniPlayerStatus.active || _status == LiveTvMiniPlayerStatus.tuning) {
+      _armWatchdog();
+      _armOpenDeadline(generation);
+    }
+  }
+
+  bool _videoPacketSeenForTune() => _firstVideoPacketAt != null;
+
+  /// 1.6.52 (a3/a8): the native surface was lost. Bump the generation
+  /// so the diagnostic names it, and mark the tune — a resume must
+  /// retune through the readiness gate instead of resuming audio into
+  /// a black box.
+  void _onSurfaceLost() {
+    _surfaceGeneration++;
+    _surfaceLostForTune = true;
+    appLogger.w('LiveTvMiniPlayer: surface lost (generation $_surfaceGeneration)');
+    _recordDiagnostic();
+  }
+
+  /// 1.6.52 (a3): wait, bounded, for the native video output to be
+  /// ready — a real surface attached, not a placeholder, and not
+  /// restoring after a resize. Returns true when ready, false on
+  /// timeout (the caller opens anyway and logs that the surface was
+  /// not ready, instead of failing silently inside mpv). Non-mpv
+  /// backends have no readiness signal and read as ready.
+  Future<bool> _waitForReadyVideoOutput(Player player) async {
+    if (player is! PlayerNative) return true;
+    final stopwatch = Stopwatch()..start();
+    while (stopwatch.elapsed < const Duration(milliseconds: 500)) {
+      try {
+        if (await player.hasReadyVideoOutput()) return true;
+      } catch (_) {
+        return true;
+      }
+      await Future.delayed(const Duration(milliseconds: 50));
+    }
+    return false;
+  }
+
+  /// 1.6.52 (a1): verbose mpv logging for the tune window only — `vo`,
+  /// `vd`, `autoconvert`, `vf` at verbose, so the next submitted log
+  /// contains the decoder-probe and VO-init lines the Streamer/Phone
+  /// logs are missing. Restored to `warn` when the tune ends.
+  Future<void> _setTuneLogLevel(String level) async {
+    final player = _player;
+    if (player == null) return;
+    try {
+      await player.setLogLevel(level);
+    } catch (_) {
+      // A backend that cannot change its level keeps its own.
+    }
+  }
+
+  /// 1.6.52 (a5): one-shot interpolation triage for the preview — the
+  /// fullscreen screen's `software_decode_triage` extended to the
+  /// preview. 5 s after open, if the decoder is software and frames
+  /// are dropping, interpolation is switched off: synthesising frames
+  /// from late and dropped neighbours smears the damage instead of
+  /// smoothing it.
+  void _armInterpolationTriage(Player player, int generation) {
+    unawaited(() async {
+      int? baselineDrops;
+      try {
+        baselineDrops = int.tryParse(await player.getProperty('frame-drop-count') ?? '');
+      } catch (_) {
+        return;
+      }
+      await Future.delayed(const Duration(seconds: 5));
+      if (_disposed || generation != _generation) return;
+      if (_status != LiveTvMiniPlayerStatus.active) return;
+      String? hwdec;
+      int? drops;
+      try {
+        hwdec = await player.getProperty('hwdec-current');
+        drops = int.tryParse(await player.getProperty('frame-drop-count') ?? '');
+      } catch (_) {
+        return;
+      }
+      if (hwdec == 'no' && drops != null && baselineDrops != null && drops > baselineDrops) {
+        try {
+          await player.setProperty('interpolation', 'no');
+          appLogger.i(
+            'LiveTvMiniPlayer: software decode dropping frames ($baselineDrops -> $drops) — interpolation off',
+          );
+        } catch (_) {
+          // A backend that cannot toggle it keeps its own setup.
+        }
+      }
+    }());
+  }
+
   /// Arm the watchdog: once the stream has played for the grace with no
   /// frame reported, reveal anyway and log it — a permanent black box
   /// while audio plays is the bug, a brief flash is not.
+  ///
+  /// 1.6.52 (a2): the grace runs from the first video packet when one
+  /// has arrived; before any packet, the timer fires at the absolute
+  /// cap instead — the watchdog must not fire at 5 s on a provider
+  /// whose video cannot arrive before ~6 s.
   void _armWatchdog() {
     _firstFrameWatchdog?.cancel();
     _firstFrameWatchdog = null;
     if (_revealMethod != LiveTvMiniPlayerReveal.none || !_isPlaying) return;
+    // 1.6.52 (a2, round-2 §10 item 2): the watchdog must not fire
+    // before the demuxer has delivered video — arm it from the first
+    // video packet, not from wall time since open. On this provider
+    // video arrives at ~6 s and the 5 s grace would fire first,
+    // revealing a black surface. A tune that never gets video is the
+    // open deadline's job: it fails the tune with the failed card +
+    // Retry instead of a permanent black box with sound.
+    if (_firstVideoPacketAt == null) return;
     _firstFrameWatchdog = Timer(firstFrameWatchdogGrace, () {
       _firstFrameWatchdog = null;
       if (_disposed || _status != LiveTvMiniPlayerStatus.active) return;
       if (!hasFirstFrame.value) {
         appLogger.w(
-          'LiveTvMiniPlayer: no first frame after ${firstFrameWatchdogGrace.inMilliseconds}ms of playing '
+          'LiveTvMiniPlayer: no first frame ${firstFrameWatchdogGrace.inMilliseconds}ms after the first video packet '
           '(${_channel?.displayName ?? '?'}, restartObserved=$_restartObserved) — revealing by watchdog',
         );
         _reveal(LiveTvMiniPlayerReveal.watchdog);
@@ -487,6 +737,15 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     _lastHttpStatus = null;
     _failReason = null;
     _failureKind = LiveTvMiniPlayerFailureKind.generic;
+    // 1.6.52 (a2/a3): per-tune state resets here. The last-known-good
+    // rect deliberately does NOT reset — the retune re-sends it.
+    _firstVideoPacketAt = null;
+    _surfaceLostForTune = false;
+    _rectWaitOutcome = null;
+    _surfaceReadyAtOpen = null;
+    _decoderName = null;
+    _voTarget = null;
+    _memoForcedForTune = false;
     hasFirstFrame.value = false;
   }
 
@@ -495,13 +754,47 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   /// first frame — a superseded tune, a failure, or a frame all cancel
   /// it first. The watchdog reveal does NOT cancel it: the watchdog
   /// fires with no frame, and a stalled tune must still fail.
+  ///
+  /// 1.6.52 (a2): the budget runs from the first video packet when one
+  /// has arrived (a 6 s time-to-video leaves only ~3.5 s of margin in
+  /// a 10 s wall-clock budget for the vo-switch and the first frame);
+  /// before any packet it runs from tune start, so a tune that never
+  /// delivers video still fails instead of hanging.
   void _armOpenDeadline(int generation) {
     _openDeadlineTimer?.cancel();
-    _openDeadlineTimer = Timer(openDeadline, () {
+    final delay = _firstVideoPacketAt == null
+        ? openDeadline
+        : openDeadline;
+    // Before any packet, the budget is measured from tune start, not
+    // from now — a re-arm must not extend it.
+    final effectiveDelay = _firstVideoPacketAt == null && _tuneStartedAt != null
+        ? openDeadline - DateTime.now().difference(_tuneStartedAt!)
+        : delay;
+    final wait = effectiveDelay.isNegative ? Duration.zero : effectiveDelay;
+    _openDeadlineTimer = Timer(wait, () {
       _openDeadlineTimer = null;
       if (_disposed || generation != _generation) return;
       if (_status != LiveTvMiniPlayerStatus.active) return;
       if (_restartObserved) return;
+      // The packet arrived after this timer was armed: the budget runs
+      // from the packet, so re-arm for the remainder instead of failing
+      // a tune that only just got its video.
+      if (_firstVideoPacketAt != null) {
+        final packetAge = DateTime.now().difference(_firstVideoPacketAt!);
+        if (packetAge < openDeadline) {
+          _openDeadlineTimer = Timer(openDeadline - packetAge, () {
+            _openDeadlineTimer = null;
+            if (_disposed || generation != _generation) return;
+            if (_status != LiveTvMiniPlayerStatus.active) return;
+            if (_restartObserved) return;
+            final player = _player;
+            if (!_voFormatRejectedForTune && player != null && player.state.hasRenderedFrame) return;
+            appLogger.w('LiveTvMiniPlayer: open deadline fired — no first frame in ${openDeadline.inSeconds}s');
+            _fail('no first frame in ${openDeadline.inSeconds}s');
+          });
+          return;
+        }
+      }
       final player = _player;
       // 1.6.42: a vo-switch restart latches hasRenderedFrame in the
       // shared base without a frame ever rendering — after a format
@@ -598,12 +891,57 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     if (!wasPlaying) return;
     final player = _player;
     if (player != null && _status == LiveTvMiniPlayerStatus.active) {
-      unawaited(_playQuietly(player));
+      // 1.6.52 (a3/a8): do not resume audio blind — re-check surface
+      // readiness first (and after any rotation/resize, which also
+      // destroys the surface). If the surface was lost, or is not
+      // ready, retune through the readiness gate instead of resuming
+      // into a black box.
+      unawaited(_resumeOrRetune(player));
     }
   }
+
+  Future<void> _resumeOrRetune(Player player) async {
+    if (_disposed) return;
+    if (_surfaceLostForTune) {
+      appLogger.w('LiveTvMiniPlayer: surface lost while backgrounded — retuning instead of resuming');
+      await _retuneAfterResume();
+      return;
+    }
+    if (player is! PlayerNative) {
+      // No readiness signal on this backend — resume exactly as
+      // before, without an intervening await: the play call itself
+      // runs synchronously, so a resume inside the grace resumes the
+      // paused stream on the same frame (1.6.25 F2).
+      await _playQuietly(player);
+      return;
+    }
+    final ready = await _waitForReadyVideoOutput(player);
+    if (_disposed) return;
+    if (!ready) {
+      appLogger.w('LiveTvMiniPlayer: surface not ready on resume — retuning instead of resuming');
+      await _retuneAfterResume();
+      return;
+    }
+    await _playQuietly(player);
+  }
+
+  Future<void> _retuneAfterResume() async {
+    final channel = _channel;
+    final multiServer = _lastMultiServer;
+    if (channel == null || multiServer == null) return;
+    await tune(channel: channel, multiServer: multiServer);
+  }
+
   void noteVideoRectSent(String rect) {
     _videoRect = rect;
-    _rectSentCompleter?.complete();
+    _lastKnownVideoRect = rect;
+    // 1.6.52 (a3): the widget re-sends on a retune resend, so the
+    // completer for the current tune may already be completed — a
+    // second complete() throws. Guard it; the outcome is recorded by
+    // the tune, not here.
+    if (!(_rectSentCompleter?.isCompleted ?? true)) {
+      _rectSentCompleter?.complete();
+    }
     if (_videoRectSent) return;
     _videoRectSent = true;
     _recordDiagnostic();
@@ -639,6 +977,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     bool forceFreshPlayer = false,
   }) async {
     final generation = ++_generation;
+    _activeGeneration = generation;
     final previousSession = _session;
     _session = null;
     _lastMultiServer = multiServer;
@@ -696,17 +1035,62 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     final player = _ensurePlayer();
     _notify();
     if (player is VideoRectSupport) {
-      await _rectSentCompleter?.future.timeout(
-        const Duration(milliseconds: 500),
-        onTimeout: () {
+      // 1.6.52 (a3): a retune with unchanged layout never gets a fresh
+      // rect from the widget's cache — ask it to re-send the
+      // last-known-good geometry so this tune's completer can complete
+      // from it instead of timing out.
+      if (_lastKnownVideoRect != null) {
+        Video.requestRectResend(player);
+      }
+      final rectWaitHadKnownGeometry = _lastKnownVideoRect != null;
+      var rectWaitCompleted = false;
+      try {
+        await _rectSentCompleter?.future.timeout(const Duration(milliseconds: 500));
+        rectWaitCompleted = true;
+      } on TimeoutException {
+        // 1.6.52 (a3): the log line must distinguish "widget not
+        // mounted" from "geometry unchanged" — today it cannot, and
+        // the retune case always misreads as not-mounted.
+        if (rectWaitHadKnownGeometry) {
+          _rectWaitOutcome = 'timeout-unchanged';
+          appLogger.w(
+            'LiveTvMiniPlayer: no video rect within 500ms for ${channel.displayName} — '
+            'opening without one (geometry unchanged since last tune; last-known-good rect stands)',
+          );
+        } else {
+          _rectWaitOutcome = 'timeout-not-mounted';
           appLogger.w(
             'LiveTvMiniPlayer: no video rect within 500ms for ${channel.displayName} — '
             'opening without one (the widget may not be mounted)',
           );
-        },
-      );
+        }
+      }
       if (generation != _generation) return;
+      if (rectWaitCompleted) {
+        _rectWaitOutcome = rectWaitHadKnownGeometry ? 'cached' : 'sent';
+      }
     }
+    // 1.6.52 (a3): the open must not start until the surface is
+    // attached, valid, and not restoring after the resize. Bound the
+    // wait at 500 ms; on timeout open anyway and log that the surface
+    // was not ready — instead of failing silently inside mpv. The
+    // same gate covers the M3 retry's fresh player (it retunes
+    // through here) and retunes. It sits outside the rect branch
+    // above: a player without rect support still needs a ready surface,
+    // and the gate itself no-ops for non-mpv backends.
+    _surfaceReadyAtOpen = await _waitForReadyVideoOutput(player);
+    // 1.6.52 (a1): the readiness value at open time, in the submitted
+    // log — a tune that opened against a dead surface names it.
+    appLogger.i(
+      'LiveTvMiniPlayer: video output ready at open: $_surfaceReadyAtOpen for ${channel.displayName}',
+    );
+    if (!_surfaceReadyAtOpen!) {
+      appLogger.w(
+        'LiveTvMiniPlayer: opening without a ready video output for ${channel.displayName} '
+        '(surface not ready within 500ms)',
+      );
+    }
+    if (generation != _generation) return;
 
     LiveTvPlaybackSession? session;
     if (client != null) {
@@ -779,7 +1163,23 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       // and a retune during the read invalidates this tune.
       final memo = await _decoderMemo;
       if (generation != _generation) return;
-      final startOnGlVo = forceGlVo || (memo?.shouldStartOnGlVo(channel.key) ?? false);
+      final memoForced = memo?.shouldStartOnGlVo(channel.key) ?? false;
+      // 1.6.52 (a5): the memo ratchet — a memo'd channel is
+      // software-decoded in the preview forever (until a fullscreen
+      // tune or the 7-day TTL clears it), because the preview forces
+      // `hwdec=no` and a clean hardware decode can never fire there.
+      // Once a day, probe it with hardware decode on instead: a clean
+      // decode clears the memo (the player base records it on
+      // `hwdec-current=mediacodec`); a failed probe just re-records.
+      final probeDue = memo?.probeDue(channel.key) ?? false;
+      final startOnGlVo = forceGlVo || memoForced;
+      _memoForcedForTune = memoForced && !probeDue;
+      if (probeDue) {
+        appLogger.i('LiveTvMiniPlayer: memo probe tune for ${channel.displayName} — hardware decode on');
+      }
+      // 1.6.52 (a1): verbose mpv logging for the tune window — the
+      // decoder-probe and VO-init lines the submitted logs are missing.
+      await _setTuneLogLevel('verbose');
       await player.open(
         Media(url, headers: session.streamHeaders),
         play: true,
@@ -792,8 +1192,9 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
         // presents a frame on the Streamer (the gpu VO's hwdec interop
         // fails for the software-decoded frames, same as the plane).
         // Decode in software for this file whenever the preview opens
-        // on the GL vo (memo'd channel or M3 retry).
-        forceSoftwareDecode: startOnGlVo,
+        // on the GL vo (memo'd channel or M3 retry) — except a memo
+        // probe tune, which must decode in hardware to clear the memo.
+        forceSoftwareDecode: startOnGlVo && !probeDue,
       );
     } catch (e) {
       if (generation != _generation) return;
@@ -818,8 +1219,36 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     _checkLatch();
     _armWatchdog();
     _armOpenDeadline(generation);
+    // 1.6.52 (a1/a5): record what the tune actually decoded with, and
+    // arm the interpolation triage for a software fallback that only
+    // shows up after the open.
+    unawaited(_recordOpenDecode(player, generation));
+    _armInterpolationTriage(player, generation);
     _recordDiagnostic();
     _notify();
+  }
+
+  /// 1.6.52 (a1): read the decoder + vo actually in use for this tune
+  /// (`video-codec`, `hwdec-current`, `vo`) and record them in the
+  /// diagnostic, so the next "still software decoding" report names
+  /// the decoder and the output instead of guessing.
+  Future<void> _recordOpenDecode(Player player, int generation) async {
+    try {
+      final codec = await player.getProperty('video-codec');
+      final hwdec = await player.getProperty('hwdec-current');
+      final vo = await player.getProperty('vo');
+      if (_disposed || generation != _generation) return;
+      if (codec != null && codec.isNotEmpty) {
+        _decoderName = hwdec == null || hwdec.isEmpty ? codec : '$codec ($hwdec)';
+      } else if (hwdec != null && hwdec.isNotEmpty) {
+        _decoderName = hwdec == 'no' ? 'software decode' : 'hardware decode ($hwdec)';
+      }
+      if (vo != null && vo.isNotEmpty) _voTarget = vo;
+      _recordDiagnostic();
+    } catch (_) {
+      // A backend that cannot report its decoder keeps the diagnostic
+      // without it — the tune itself is unaffected.
+    }
   }
 
   /// Re-tune the last channel (failed card's Retry, stopped card's
@@ -1070,12 +1499,25 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       // live (force-seekable=no), so no frame ever follows it. Do not
       // reveal, do not cancel the open deadline: a dead tune must fail
       // visibly at the deadline instead of sitting black with audio.
-      if (_voFormatRejectedForTune) return;
+      // 1.6.52 (a1): log whether this restart was trusted as a frame —
+      // a distrusted restart must be visible, not silent.
+      if (_voFormatRejectedForTune) {
+        appLogger.w('LiveTvMiniPlayer: playback-restart distrusted (vo-format-rejected for this tune)');
+        return;
+      }
+      appLogger.i('LiveTvMiniPlayer: playback-restart trusted as first frame');
       _restartObserved = true;
       // A real first frame: the open-stall deadline is satisfied (Q-4).
       _cancelOpenDeadline();
       _reveal(LiveTvMiniPlayerReveal.event);
     });
+    // 1.6.52 (a2): the first `hwdec-current` value is the
+    // first-video-packet signal — the decoder opened, so video packets
+    // have arrived. Anchor the watchdog and the deadline on it.
+    _hwdecSubscription = player.streams.hwdecCurrent.listen(_noteFirstVideoPacket);
+    // 1.6.52 (a3/a8): surface loss reaches Dart as an event, so the
+    // controller can retune instead of holding a stale "active".
+    _surfaceLostSubscription = player.streams.surfaceLost.listen((_) => _onSurfaceLost());
     // 1.6.42: the plane's format rejection, ahead of the restart it
     // causes — the restart handler above consults this flag.
     _voFormatRejectedSubscription = player.streams.voFormatRejected.listen((_) {
@@ -1119,6 +1561,8 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     unawaited(_errorSubscription?.cancel());
     unawaited(_fileLoadFailedSubscription?.cancel());
     unawaited(_playbackRestartSubscription?.cancel());
+    unawaited(_hwdecSubscription?.cancel());
+    unawaited(_surfaceLostSubscription?.cancel());
     unawaited(_voFormatRejectedSubscription?.cancel());
     unawaited(_logSubscription?.cancel());
     _playingSubscription = null;
@@ -1126,6 +1570,8 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     _errorSubscription = null;
     _fileLoadFailedSubscription = null;
     _playbackRestartSubscription = null;
+    _hwdecSubscription = null;
+    _surfaceLostSubscription = null;
     _voFormatRejectedSubscription = null;
     _logSubscription = null;
   }
@@ -1180,6 +1626,9 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   }
 
   void _fail([String? reason, LiveTvMiniPlayerFailureKind kind = LiveTvMiniPlayerFailureKind.generic]) {
+    // 1.6.52 (a1): the tune is over — restore the mpv log level so the
+    // verbose tune window does not flood the log forever.
+    unawaited(_setTuneLogLevel('warn'));
     // 1.6.45: the preview tune failed — name it, with the tune's
     // duration, so a dead preview names its step.
     MainThreadWatchdog.instance.note('preview-tune-failed');

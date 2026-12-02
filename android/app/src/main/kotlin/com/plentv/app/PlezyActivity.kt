@@ -400,6 +400,37 @@ class PlezyActivity : FlutterActivity() {
   }
 
   /** Hardware capability signals used by Dart to pick the visual-effects tier. */
+  /**
+   * 1.6.52 (a1/E5): every H.264 decoder on the device, as
+   * "name (hw|sw)" joined by ", " — the 30-second probe that decides
+   * whether the device even has an AVC hardware decoder. A decoder
+   * whose name starts with a known software prefix (OMX.google,
+   * c2.android) or is flagged as a software-only codec counts as
+   * software; the rest count as hardware. Best-effort: an empty
+   * string when the enumeration throws.
+   */
+  private fun avcDecoderDump(): String {
+    return try {
+      val list = android.media.MediaCodecList(android.media.MediaCodecList.ALL_CODECS)
+      list.codecInfos
+        .filter { !it.isEncoder }
+        .filter { info ->
+          info.supportedTypes.any { type -> type.equals("video/avc", ignoreCase = true) }
+        }
+        .joinToString(", ") { info ->
+          val name = info.name
+          // isSoftwareOnly is API 29+; below it the name prefixes are
+          // the only signal (OMX.google / c2.android are software).
+          val software = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && info.isSoftwareOnly) ||
+            name.startsWith("OMX.google", ignoreCase = true) ||
+            name.startsWith("c2.android", ignoreCase = true)
+          "$name (${if (software) "sw" else "hw"})"
+        }
+    } catch (_: Exception) {
+      ""
+    }
+  }
+
   private fun getPerformanceSignals(): Map<String, Any> {
     val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     val memoryInfo = ActivityManager.MemoryInfo()
@@ -1341,6 +1372,12 @@ class PlezyActivity : FlutterActivity() {
         }
         "getNetworkMeteredState" -> result.success(getNetworkMeteredState())
         "getVideoDecodeCapabilities" -> result.success(MediaCodecQuery.hardwareVideoDecodeSupport())
+        // 1.6.52 (a1/E5): the AVC decoder dump — names + hardware/software
+        // for every H.264 decoder on the device, so "no H.264 hardware
+        // decoder" stops being an assertion and becomes a measurement
+        // (Streamer AND Fold7). Best-effort: an empty string when the
+        // enumeration fails.
+        "getAvcDecoderDump" -> result.success(avcDecoderDump())
         // 1.6.49 (b): all-files access for the in-app .tmb picker —
         // the Streamer has no DocumentsUI, so the picker lists
         // Downloads directly and needs MANAGE_EXTERNAL_STORAGE. The

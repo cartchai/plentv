@@ -347,6 +347,17 @@ class DiscoverProvider extends ChangeNotifier with DisposableChangeNotifierMixin
 
   /// Starts a full reload when the committed hub list is older than
   /// [staleAfter]. Returns true while a full pass is running, queued, or was
+  /// Whether the loaded hubs are fresh (committed within [staleAfter]).
+  /// 1.6.52 (F5): the freshness check [primeRefresh] needs — a pass
+  /// that landed 1 ms ago is fresh, so priming must not start a
+  /// second one.
+  bool get hasFreshHubs {
+    if (isDisposed) return false;
+    final loadedAt = _hubsLoadedAt;
+    if (loadedAt == null) return false;
+    return _now().difference(loadedAt) <= staleAfter;
+  }
+
   /// started here, so callers can skip a Continue Watching-only refresh the
   /// full pass already covers. A busy *delta* pass (online-server merge) does
   /// not count: it never refetches already-loaded servers' hubs, so stale

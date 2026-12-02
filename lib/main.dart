@@ -1495,6 +1495,9 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
   /// startup rule: the app opens from the local file) and never on a
   /// plain window-focus resume on desktop.
   bool _wasBackgrounded = false;
+  // 1.6.52 (F4): when the app was backgrounded, so the resume
+  // breadcrumb can name how long the trip was.
+  DateTime? _backgroundedAt;
 
   /// Periodic RSS watchdog timer (desktop + Android).
   Timer? _memoryCheckTimer;
@@ -2101,45 +2104,69 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
       case AppLifecycleState.resumed:
+        // 1.6.52 (F4): the resume breadcrumb — how long the app was
+        // away, in the watchdog ring, so the next freeze's log names
+        // whether it followed a resume and how long the background
+        // trip was. Without it the ANR trace starts mid-freeze.
+        if (_wasBackgrounded) {
+          final awaySeconds = _backgroundedAt == null
+              ? null
+              : DateTime.now().difference(_backgroundedAt!).inSeconds;
+          MainThreadWatchdog.instance.note(
+            awaySeconds == null ? 'resume' : 'resume-after-${awaySeconds}s',
+          );
+        }
         // App came back to foreground - trigger sync check
         _offlineWatchSyncService.onAppResumed();
         unawaited(TrackerCoordinator.instance.flushWriteQueue());
         // Re-arm the per-server library push channels torn down on pause
         // (and any that exhausted their reconnect attempts).
         _libraryEventService.resume();
-        // Re-probe servers — mobile OS may have dropped TCP connections during doze/sleep.
-        // On desktop, resumed fires on every window focus (alt-tab), so apply a cooldown
-        // to avoid piling up network probes from rapid alt-tabbing.
-        final now = DateTime.now();
-        final cooldown = (Platform.isIOS || Platform.isAndroid)
-            ? const Duration(seconds: 10)
-            : const Duration(minutes: 2);
-        if (now.difference(_lastResumeProbe) >= cooldown) {
-          _lastResumeProbe = now;
-          // Await health check before reconnecting so stale "online" servers
-          // get marked offline and included in the reconnection sweep. Servers
-          // that stayed online but were failed over onto a remote endpoint
-          // while local ones exist get re-raced: a same-interface sleep/wake
-          // never fires the connectivity event that would otherwise do it.
-          unawaited(() async {
-            await _serverManager.checkServerHealth();
-            await _serverManager.reconnectOfflineServers();
-            await _serverManager.reoptimizeDemotedServers(reason: 'resume');
-          }());
-        }
-        // Build v1.0.13 (R4.2): the app was backgrounded — the catalog
-        // may be due for its interval sync. The check is the existing
-        // coalesced sync: 0 requests when up-to-date, and it yields when
-        // the background job is already syncing. Not gated on the probe
-        // cooldown above (a sync is cheaper than a probe and the engine
-        // due-checks). Not run at startup — only on a resume after a
-        // background trip.
-        if (_wasBackgrounded) {
-          _wasBackgrounded = false;
-          unawaited(_serverManager.ensureIptvSearchIndexesSynced());
-        }
+        // 1.6.52 (F6): the post-resume reloads (server probes, catalog
+        // sync) used to start the moment the lifecycle event fired —
+        // ahead of the first resumed frame, on the same thread that has
+        // to paint it. They now wait for the first frame, so the resume
+        // paints first and the reloads land after it.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          // Re-probe servers — mobile OS may have dropped TCP connections during doze/sleep.
+          // On desktop, resumed fires on every window focus (alt-tab), so apply a cooldown
+          // to avoid piling up network probes from rapid alt-tabbing.
+          final now = DateTime.now();
+          final cooldown = (Platform.isIOS || Platform.isAndroid)
+              ? const Duration(seconds: 10)
+              : const Duration(minutes: 2);
+          if (now.difference(_lastResumeProbe) >= cooldown) {
+            _lastResumeProbe = now;
+            // Await health check before reconnecting so stale "online" servers
+            // get marked offline and included in the reconnection sweep. Servers
+            // that stayed online but were failed over onto a remote endpoint
+            // while local ones exist get re-raced: a same-interface sleep/wake
+            // never fires the connectivity event that would otherwise do it.
+            unawaited(() async {
+              await _serverManager.checkServerHealth();
+              await _serverManager.reconnectOfflineServers();
+              await _serverManager.reoptimizeDemotedServers(reason: 'resume');
+            }());
+          }
+          // Build v1.0.13 (R4.2): the app was backgrounded — the catalog
+          // may be due for its interval sync. The check is the existing
+          // coalesced sync: 0 requests when up-to-date, and it yields when
+          // the background job is already syncing. Not gated on the probe
+          // cooldown above (a sync is cheaper than a probe and the engine
+          // due-checks). Not run at startup — only on a resume after a
+          // background trip.
+          if (_wasBackgrounded) {
+            _wasBackgrounded = false;
+            unawaited(_serverManager.ensureIptvSearchIndexesSynced());
+          }
+        });
       case AppLifecycleState.paused:
       case AppLifecycleState.detached:
+        // 1.6.52 (F4): mark the background trip — the resume breadcrumb
+        // above measures it.
+        MainThreadWatchdog.instance.note('backgrounded');
+        _backgroundedAt = DateTime.now();
         // Build v1.0.13 (R4.2): the next resume runs the catalog
         // due-check. Registration of the background job is untouched
         // here (D7) — pausing the app must never cancel the job.

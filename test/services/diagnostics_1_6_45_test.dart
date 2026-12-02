@@ -67,7 +67,11 @@ void main() {
         );
         expect(
           snapshot.worstGapMs,
-          greaterThanOrEqualTo(5000),
+          // 1.6.52 (F1): the worst gap is now the LATENESS — the ~6 s
+          // beat-to-beat gap minus the 2 s heartbeat interval, so a
+          // ~6 s block measures ~4 s. The old >= 5000 bound asserted
+          // the raw gap and failed against the lateness value (4006).
+          allOf(greaterThanOrEqualTo(3000), lessThan(6000)),
           reason: 'the ~6 s block is measured, not guessed',
         );
         expect(snapshot.worstGapOp, 'assign-open');
@@ -96,13 +100,35 @@ void main() {
 2026-11-29 WATCHDOG long-task gap=900ms lastOp=search-filter
 2026-11-29 something else entirely
 ''';
+      // 1.6.52 (F1): the block is the lateness, not the raw gap — the
+      // 6.1 s gap is a 4.1 s block, and the 900 ms gap is a healthy
+      // heartbeat (under the 2 s interval), not a block at all.
       expect(
         MainThreadWatchdog.summarizeGapLines(logs),
-        'UI blocks: 2 over 500ms — longest 6100ms (assign-open)',
+        'UI blocks: 1 over 500ms — longest 4100ms (assign-open)',
       );
       expect(
         MainThreadWatchdog.summarizeGapLines('nothing blocked here'),
         'UI blocks: none recorded',
+      );
+    });
+
+    test('summarizeGapLines ignores healthy heartbeats at the threshold', () {
+      // A gap of exactly 2.5 s is lateness 500 ms — at the threshold,
+      // not over it, so it counts as nothing; 2.501 s is a 501 ms block.
+      const logs = '''
+2026-11-29 WATCHDOG long-task gap=2500ms lastOp=boundary
+2026-11-29 WATCHDOG long-task gap=2000ms lastOp=healthy
+''';
+      expect(
+        MainThreadWatchdog.summarizeGapLines(logs),
+        'UI blocks: none recorded',
+      );
+      expect(
+        MainThreadWatchdog.summarizeGapLines(
+          '2026-11-29 WATCHDOG long-task gap=2501ms lastOp=just-over\n',
+        ),
+        'UI blocks: 1 over 500ms — longest 501ms (just-over)',
       );
     });
 

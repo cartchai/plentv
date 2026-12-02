@@ -168,6 +168,37 @@ void main() {
       expect(first.rectCalls, hasLength(1));
     });
 
+    testWidgets('rect is re-sent on a retune with unchanged layout when requested (1.6.52 a3)', (tester) async {
+      // The retune case: SAME player, SAME hole — the old code reset the
+      // cache only on player replace, so the retune's fresh completer
+      // never completed and the tune timed out reading "widget not
+      // mounted". The controller asks for the last-known-good geometry
+      // again; the widget clears the cache once and re-sends it.
+      final player = _FakeRectPlayer();
+      var sentCount = 0;
+      await pumpVideo(tester, player, onVideoRectSent: (_) => sentCount++);
+      expect(player.rectCalls, hasLength(1));
+      expect(sentCount, 1);
+
+      Video.requestRectResend(player);
+      await pumpVideo(tester, player, onVideoRectSent: (_) => sentCount++);
+      expect(player.rectCalls, hasLength(2));
+      expect(player.rectCalls.last, player.rectCalls.first);
+      // 1.6.52 (a3): the callback fires on every successful send, not
+      // only the first — the retune's fresh completer needs it again.
+      expect(sentCount, 2);
+    });
+
+    testWidgets('retune without a resend request keeps the cached rect (1.6.52 a3)', (tester) async {
+      final player = _FakeRectPlayer();
+      await pumpVideo(tester, player);
+      expect(player.rectCalls, hasLength(1));
+
+      // Same player, same hole, no request: no second channel call.
+      await pumpVideo(tester, player);
+      expect(player.rectCalls, hasLength(1));
+    });
+
     testWidgets('full-window video sends the full-window rect', (tester) async {
       final player = mpvPlayer();
 

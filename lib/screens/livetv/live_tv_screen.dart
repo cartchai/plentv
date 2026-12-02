@@ -1400,6 +1400,20 @@ class _LiveTvScreenState extends State<LiveTvScreen>
     if (tabController.index < _visibleTabs.length) {
       switch (_visibleTabs[tabController.index]) {
         case LiveTvTab.guide:
+          // 1.6.52 (e/F7): in beta mode the old guide tab (and
+          // `_guideTabKey`'s state) is never built, so the old path
+          // below is a no-op and focus stays in the rail. Request
+          // focus into the beta guide explicitly, via its state.
+          final betaGuideState = _betaGuideKey.currentState;
+          if (betaGuideState != null) {
+            betaGuideState.focusGuide();
+            // 1.6.52 (e): focus probe — the log names where focus
+            // actually landed on tab select.
+            appLogger.i(
+              'LiveTvScreen: tab select focus primaryFocus=${FocusManager.instance.primaryFocus?.debugLabel ?? 'none'}',
+            );
+            break;
+          }
           final guideState = _guideTabKey.currentState;
           if (guideState != null) {
             guideState.focusContent();

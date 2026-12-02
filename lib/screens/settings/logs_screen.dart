@@ -11,6 +11,7 @@ import 'package:logger/logger.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../focus/focusable_action_bar.dart';
+import '../../focus/focusable_text_field.dart';
 import '../../widgets/dialog_action_button.dart';
 import '../../widgets/app_icon.dart';
 import '../../focus/key_event_utils.dart';
@@ -225,6 +226,19 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
     buffer.writeln('Video decoders: ${VideoDecodeCapabilities.describeSync()}');
 
     setStateIfMounted(() => _deviceInfo = buffer.toString().trimRight());
+    // 1.6.52 (a1/E5): the AVC decoder dump, so the next "still black"
+    // report names the device's H.264 decoders instead of asserting
+    // about them. Best-effort and never blocking: the header above is
+    // shown first and the dump appends when (and if) the platform
+    // answers. An unanswered probe must not hold the header hostage —
+    // in tests the channel is unmocked and the call never returns
+    // under fake async, which used to leave the header blank.
+    unawaited(VideoDecodeCapabilities.getAvcDecoderDump().then((avcDump) {
+      if (avcDump == null) return;
+      setStateIfMounted(() {
+        _deviceInfo = '$_deviceInfo\nAVC decoders: $avcDump';
+      });
+    }));
   }
 
   @override
@@ -280,6 +294,15 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
   }
 
   String _formatAllLogs({int? maxBytes}) {
+    // 1.6.52 (F2): re-read the in-memory log at format time, instead
+    // of the snapshot taken when the screen opened — a submit must
+    // carry the lines written while this screen was open (the freeze,
+    // the thaw, the focus move), not a stale copy from open time.
+    final freshLogs = MemoryLogOutput.getLogs();
+    if (freshLogs.isNotEmpty) _logs = freshLogs;
+    // 1.6.52 (F2): the watchdog snapshot in the formatted text is
+    // refreshed too — the same staleness applied to it.
+    _refreshWatchdogSnapshot();
     final logs = StringBuffer();
     var isFirst = true;
     for (final log in _logs.reversed) {
@@ -403,6 +426,12 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
   /// (1.6.50): it rides the same submit, at the top of the issue body.
   /// A normal tap calls this with no description, exactly as before.
   Future<void> _submitLogs({String? userDescription}) async {
+    // 1.6.52 (F2): refresh the watchdog snapshot at submit time — the
+    // format below reads the snapshot fields, and a submit taken
+    // minutes after open must carry the current snapshot, not the one
+    // from screen open.
+    await _refreshWatchdogSnapshot();
+    if (!mounted) return;
     final endpoint = widget.logSubmitEndpoint ?? logSubmitEndpoint;
     if (endpoint.isEmpty) {
       showErrorSnackBar(context, t.messages.logSubmitNotConfigured);
@@ -497,6 +526,10 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
       confirmText: t.common.submit,
       allowEmpty: true,
       multiline: true,
+      // 1.6.52 (g): the Android system keyboard (Leanback/Gboard TV,
+      // with voice input) — not the app's own Flutter keyboard
+      // overlay, which has no voice typing.
+      tvTextInputPresentation: TvTextInputPresentation.platform,
     );
     if (description == null || !mounted) return;
     final trimmed = description.trim();

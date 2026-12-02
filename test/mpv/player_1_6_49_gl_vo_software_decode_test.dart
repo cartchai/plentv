@@ -88,7 +88,12 @@ void main() {
     await SettingsService.getInstance();
   });
 
-  test('GL-vo open with software decode carries vo=gpu and hwdec=no', () async {
+  test('GL-vo open with software decode carries vo=gpu-next and hwdec=no', () async {
+    // 1.6.52 (a4): the GL-vo probe target is now `vo=gpu-next` (mpv
+    // 0.41's default, already the app's software-session route) instead
+    // of `vo=gpu` — the old assertion failed against the new code
+    // (options carried 'vo=gpu-next'), which is the failing-first
+    // evidence for this change.
     final core = _MpvCoreMock();
     await _run(core, (player) async {
       await player.open(
@@ -100,9 +105,54 @@ void main() {
       );
 
       final options = core.loadfileOptions();
-      expect(options, contains('vo=gpu'));
+      expect(options, contains('vo=gpu-next'));
       expect(options, contains('hwdec=no'));
     });
+  });
+
+  test('software-decode open carries no smooth-motion options', () async {
+    // 1.6.52 (a5): the display-resample / interpolation setup is gated
+    // off software decode — interpolating a software-decoded stream
+    // that is already dropping frames only makes the drops worse.
+    final core = _MpvCoreMock();
+    PlayerNative.debugLiveDisplayResamplePhoneOverride = true;
+    try {
+      await _run(core, (player) async {
+        await player.open(
+          Media('https://example.test/live.m3u8'),
+          isLive: true,
+          isIptv: true,
+          startOnGlVo: true,
+          forceSoftwareDecode: true,
+        );
+
+        final options = core.loadfileOptions();
+        expect(options, isNot(contains('video-sync=display-resample')));
+        expect(options, isNot(contains('interpolation=yes')));
+        expect(options, isNot(contains('tscale=oversample')));
+      });
+    } finally {
+      PlayerNative.debugLiveDisplayResamplePhoneOverride = null;
+    }
+  });
+
+  test('hardware-decode live open still carries the smooth-motion options', () async {
+    // The control for the test above: with the phone gate on and
+    // hardware decode, the smooth-motion setup is still applied.
+    final core = _MpvCoreMock();
+    PlayerNative.debugLiveDisplayResamplePhoneOverride = true;
+    try {
+      await _run(core, (player) async {
+        await player.open(Media('https://example.test/live.m3u8'), isLive: true, isIptv: true);
+
+        final options = core.loadfileOptions();
+        expect(options, contains('video-sync=display-resample'));
+        expect(options, contains('interpolation=yes'));
+        expect(options, contains('tscale=oversample'));
+      });
+    } finally {
+      PlayerNative.debugLiveDisplayResamplePhoneOverride = null;
+    }
   });
 
   test('plain open carries neither vo=gpu nor hwdec=no', () async {

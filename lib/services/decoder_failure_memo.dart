@@ -113,6 +113,28 @@ class DecoderFailureMemo extends BaseSharedPreferencesService {
     return entry != null && entry.failures >= failureThreshold;
   }
 
+  /// 1.6.52 (a5): the memo ratchet — a memo'd channel opens in the
+  /// preview with `hwdec=no`, so a clean hardware decode can never
+  /// clear it there and it is software-decoded until the 7-day TTL
+  /// expires (or a fullscreen tune clears it). A memo'd channel is due
+  /// a hardware probe tune when its last rejection is older than
+  /// [probeInterval] (default one day): the preview then opens it with
+  /// hardware decode on, and a clean decode clears the memo. A probe
+  /// that fails again just re-records the rejection.
+  bool probeDue(String channelKey, {Duration probeInterval = const Duration(days: 1)}) {
+    _pruneExpired(DateTime.now());
+    final entry = _entries[channelKey];
+    if (entry == null || entry.failures < failureThreshold) return false;
+    return DateTime.now().millisecondsSinceEpoch - entry.lastRejectedAtMs >= probeInterval.inMilliseconds;
+  }
+
+  /// Test-only read of the last rejection time (0 when absent/expired).
+  @visibleForTesting
+  int debugLastRejectedAtMsFor(String channelKey) {
+    _pruneExpired(DateTime.now());
+    return _entries[channelKey]?.lastRejectedAtMs ?? 0;
+  }
+
   /// Record one format rejection for [channelKey].
   Future<void> recordRejection(String channelKey) async {
     final nowMs = DateTime.now().millisecondsSinceEpoch;

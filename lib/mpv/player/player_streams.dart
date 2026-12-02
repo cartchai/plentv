@@ -166,6 +166,19 @@ class PlayerStreams {
   /// [DecoderFailureMemo.currentChannelKey] by the player base.
   final Stream<void> voFormatRejected;
 
+  /// 1.6.52 (a1): emits the mpv `hwdec-current` value whenever it
+  /// changes ('mediacodec', 'no', …). The mini player treats the first
+  /// value for a tune as the first-video-packet signal: the decoder has
+  /// opened, so video packets have arrived — the anchor for the
+  /// watchdog and the open deadline on a slow provider.
+  final Stream<String> hwdecCurrent;
+
+  /// 1.6.52 (a3/a8): emits when the native video surface is lost
+  /// (destroyed while the output was using it). The mini-player
+  /// controller retunes through the readiness gate instead of resuming
+  /// audio into a black box.
+  final Stream<void> surfaceLost;
+
   const PlayerStreams({
     required this.playing,
     required this.completed,
@@ -198,5 +211,7 @@ class PlayerStreams {
     this.trackTransition = const Stream<String>.empty(),
     this.decoderFallbackNote = const Stream<String>.empty(),
     this.voFormatRejected = const Stream<void>.empty(),
+    this.hwdecCurrent = const Stream<String>.empty(),
+    this.surfaceLost = const Stream<void>.empty(),
   });
 }
