@@ -5060,6 +5060,10 @@ class Translations$about$en {
 		'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
 		'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
 	];
+	List<String> get changelog2374 => [
+		'Fixed: the Reload Guide button in the guide now really reloads the guide — it checks the provider with one request instead of trusting an old refusal, then reloads the guide from the saved data, so the rows fill in again.',
+		'Fixed: when the provider is still refusing the guide, Reload Guide now says so on screen instead of silently doing nothing.',
+	];
 	List<String> get changelog2373 => [
 		'Fixed: the mini player no longer shows a black picture with sound when the first frame never really arrived — it now waits for a real frame before uncovering, instead of trusting a restart that only meant the video output changed.',
 		'Fixed: a tiny shift of the preview box no longer tears the picture down mid-tune — the preview rectangle stays put until the first frame has shown.',
@@ -5757,6 +5761,9 @@ class Translations$liveTv$en {
 
 	/// en: 'Couldn't refresh the guide'
 	String get guideReloadFailed => 'Couldn\'t refresh the guide';
+
+	/// en: 'The provider refused the guide right now — showing the saved guide. Try again later.'
+	String get guideReloadRefused => 'The provider refused the guide right now — showing the saved guide. Try again later.';
 
 	/// en: 'Rule re-evaluation requested'
 	String get rulesProcessRequested => 'Rule re-evaluation requested';
@@ -13053,6 +13060,8 @@ extension on Translations {
 			'about.changelog2371.5' => 'New: opening Live TV the first time is quicker — the guide paints first and the programme listings warm up after it, instead of holding the first screen while they load.',
 			'about.changelog2372.0' => 'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
 			'about.changelog2372.1' => 'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
+			'about.changelog2374.0' => 'Fixed: the Reload Guide button in the guide now really reloads the guide — it checks the provider with one request instead of trusting an old refusal, then reloads the guide from the saved data, so the rows fill in again.',
+			'about.changelog2374.1' => 'Fixed: when the provider is still refusing the guide, Reload Guide now says so on screen instead of silently doing nothing.',
 			'about.changelog2373.0' => 'Fixed: the mini player no longer shows a black picture with sound when the first frame never really arrived — it now waits for a real frame before uncovering, instead of trusting a restart that only meant the video output changed.',
 			'about.changelog2373.1' => 'Fixed: a tiny shift of the preview box no longer tears the picture down mid-tune — the preview rectangle stays put until the first frame has shown.',
 			'about.changelog2373.2' => 'Fixed: the mini player now waits until the video surface has settled before it starts, and the log you send names which check failed when it was not ready.',
@@ -13123,10 +13132,10 @@ extension on Translations {
 			'startup.survivalModeLoadMore' => 'Load more',
 			'licenses.relatedPackages' => 'Related Packages',
 			'licenses.license' => 'License',
-			'licenses.licenseNumber' => ({required Object number}) => 'License ${number}',
-			'licenses.licensesCount' => ({required Object count}) => '${count} licenses',
 			_ => null,
 		} ?? switch (path) {
+			'licenses.licenseNumber' => ({required Object number}) => 'License ${number}',
+			'licenses.licensesCount' => ({required Object count}) => '${count} licenses',
 			'navigation.libraries' => 'Libraries',
 			'navigation.downloads' => 'Downloads',
 			'navigation.liveTv' => 'Live TV',
@@ -13419,6 +13428,7 @@ extension on Translations {
 			'liveTv.recordingRuleUpdated' => 'Recording rule updated',
 			'liveTv.guideReloadRequested' => 'Guide refresh requested',
 			'liveTv.guideReloadFailed' => 'Couldn\'t refresh the guide',
+			'liveTv.guideReloadRefused' => 'The provider refused the guide right now — showing the saved guide. Try again later.',
 			'liveTv.rulesProcessRequested' => 'Rule re-evaluation requested',
 			'liveTv.rulesProcessFailed' => 'Couldn\'t re-evaluate recording rules',
 			'liveTv.recordShow' => 'Record show',
@@ -13636,11 +13646,11 @@ extension on Translations {
 			'watchTogether.notices.hostChangedTo' => ({required Object name}) => '${name} is now the host',
 			'watchTogether.notices.youAreNowHost' => 'You are now the host',
 			'watchTogether.notices.joined' => ({required Object name}) => '${name} joined',
+			_ => null,
+		} ?? switch (path) {
 			'watchTogether.notices.left' => ({required Object name}) => '${name} left',
 			'watchTogether.notices.controlRefused' => 'Only the host can control playback',
 			'watchTogether.notices.searchFailed' => 'Some servers couldn\'t be searched for the room\'s video',
-			_ => null,
-		} ?? switch (path) {
 			'watchTogether.notices.playBlocked' => 'Press play to start',
 			'watchTogether.notices.shareFailed' => 'Couldn\'t share this video with the room',
 			'watchTogether.notices.downloadNotShared' => 'Downloads aren\'t shared with the room while their server is offline',
@@ -14150,11 +14160,11 @@ extension on Translations {
 			'addServer.serverUrls' => 'Server URLs',
 			'addServer.serverUrlsHelper' => 'Multiple URLs allowed, separated by commas.',
 			'addServer.findServer' => 'Find server',
+			_ => null,
+		} ?? switch (path) {
 			'addServer.searchingLocalMediaBrowserServers' => ({required Object product}) => 'Looking for local ${product} servers...',
 			'addServer.localMediaBrowserServers' => ({required Object product}) => 'Local ${product} servers',
 			'addServer.username' => 'Username',
-			_ => null,
-		} ?? switch (path) {
 			'addServer.password' => 'Password',
 			'addServer.signIn' => 'Sign in',
 			'addServer.change' => 'Change',

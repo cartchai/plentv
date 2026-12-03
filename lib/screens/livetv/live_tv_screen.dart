@@ -56,6 +56,19 @@ typedef _FavoriteScope = ({String source, String storeKey, FavoriteChannelPersis
 
 enum LiveTvTab { guide, whatsOn, recordings }
 
+/// What an IPTV guide reload found (1.6.55): the outcome [_onRefresh]
+/// reports once, so the reload never silently does nothing.
+enum _IptvReloadOutcome {
+  /// No IPTV server was reloaded.
+  none,
+  /// The guide was re-driven from the saved feed; no breaker was open.
+  reloaded,
+  /// The probe proved the panel answers, so the stale 403 hold cleared.
+  staleVerdictCleared,
+  /// The probe got a fresh 403: the panel refuses right now.
+  freshRefusal,
+}
+
 class LiveTvScreen extends StatefulWidget {
   const LiveTvScreen({super.key});
 
@@ -551,18 +564,84 @@ class _LiveTvScreenState extends State<LiveTvScreen>
   /// - Guide / What's On: server-side `reloadGuide` per DVR-capable client +
   ///   client-side channel re-fetch.
   /// - Recordings: re-fetches scheduled recordings + rules.
+  /// 1.6.55: for IPTV servers the reload also settles a stale 403 verdict
+  /// with one real probe past the breaker, re-drives the EPG from the saved
+  /// feed, and reports the outcome on screen — a silent no-op is the bug
+  /// this replaces (the DVR broadcast alone reaches nothing for IPTV, which
+  /// has no DVR, and the channel re-fetch never touched the EPG).
   Future<void> _onRefresh() async {
     if (_currentTab == LiveTvTab.recordings) {
       await _recordingsTabKey.currentState?.reload();
       return;
     }
-    await _broadcastToDvrs(
+    final dvrReached = await _broadcastToDvrs(
       actionLabel: 'Reload guide',
       successMessage: t.liveTv.guideReloadRequested,
       failureMessage: t.liveTv.guideReloadFailed,
       action: (dvr, serverInfo) => dvr.reloadGuide(serverInfo.dvrKey),
     );
+    final iptvOutcome = await _reloadIptvGuide();
     await _loadChannels();
+    if (!mounted) return;
+    // One outcome snackbar, decided here — the helper reports nothing
+    // itself. A fresh refusal is always named, even when the DVR
+    // broadcast already reported; a cleared verdict is named too. A
+    // plain IPTV reload reports only when the DVR broadcast did not
+    // already say the same thing.
+    switch (iptvOutcome) {
+      case _IptvReloadOutcome.freshRefusal:
+        showSnackBar(context, t.liveTv.guideReloadRefused, type: SnackBarType.error);
+      case _IptvReloadOutcome.staleVerdictCleared:
+        showSnackBar(context, t.iptv.refusalsTestOk);
+      case _IptvReloadOutcome.reloaded:
+        if (!dvrReached) showSnackBar(context, t.liveTv.guideReloadRequested);
+      case _IptvReloadOutcome.none:
+        break;
+    }
+  }
+
+  /// Reload the EPG for every IPTV server (1.6.55): settle a stale 403
+  /// verdict with one real probe past the breaker when one is open, then
+  /// re-drive the guide from the saved feed via [IptvLiveTvSupport.refreshEpgCache].
+  /// Returns what the reload found so [_onRefresh] can report it once.
+  /// Never shows a snackbar itself. M3U has no panel API to probe, so it
+  /// skips the probe and only re-drives the feed.
+  Future<_IptvReloadOutcome> _reloadIptvGuide() async {
+    final multiServer = context.read<MultiServerProvider>();
+    var outcome = _IptvReloadOutcome.none;
+    for (final serverInfo in multiServer.liveTvServers) {
+      final client = multiServer.getClientForServer(ServerId(serverInfo.serverId));
+      if (client is! IptvClient) continue;
+      outcome = _IptvReloadOutcome.reloaded;
+      // A stale verdict is settled with one real attempt, not trusted:
+      // the probe either proves the panel answers (clear the hold) or
+      // gets a fresh 403 (the refusal is real, right now).
+      if (client.connection is XtreamConnection && await client.isIn403Cooldown) {
+        final probe = await client.forceProbeAccess();
+        if (probe.ok) {
+          client.clear403Cooldown();
+          if (multiServer.accessDeniedServerIds.contains(serverInfo.serverId)) {
+            multiServer.markServerOnline(ServerId(serverInfo.serverId));
+          }
+          outcome = _IptvReloadOutcome.staleVerdictCleared;
+          appLogger.i('Reload guide: probe answered, 403 hold cleared for ${serverInfo.serverId}');
+        } else if (probe.statusCode == 403) {
+          outcome = _IptvReloadOutcome.freshRefusal;
+          appLogger.w('Reload guide: panel still refuses ${serverInfo.serverId} (fresh 403)');
+        } else {
+          appLogger.w(
+            'Reload guide: probe for ${serverInfo.serverId} failed (${probe.statusCode ?? probe.message}) — reloading from the saved guide',
+          );
+        }
+      }
+      // Re-drive the rows from the saved feed whether the panel answered
+      // or not: the feed is what fills the guide while the panel refuses.
+      final support = client.liveTv;
+      if (support is IptvLiveTvSupport) {
+        await support.refreshEpgCache();
+      }
+    }
+    return outcome;
   }
 
   /// Runs [action] on every DVR-capable Live TV server in parallel, then
