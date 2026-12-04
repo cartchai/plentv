@@ -145,6 +145,31 @@ class IptvFeedRowStore {
     }
   }
 
+  /// Read the store's `feed_meta` table (cheap, synchronous,
+  /// main-isolate safe): null when the DB is missing or unreadable.
+  /// The warm-start path uses the stored `fetched_at` when the XML
+  /// file is gone, so a missing file does not throw away a valid store
+  /// (1.6.57 F0 — the store's own doc says a missing file does not
+  /// invalidate it, but the caller used to throw before reaching it).
+  static Map<String, String>? readMeta(String dbPath) {
+    Database? db;
+    try {
+      final file = File(dbPath);
+      if (!file.existsSync()) return null;
+      db = sqlite3.open(dbPath, mode: OpenMode.readOnly);
+      db.execute('PRAGMA busy_timeout = $readBusyTimeoutMs');
+      return _readMeta(db);
+    } catch (_) {
+      return null;
+    } finally {
+      try {
+        db?.close();
+      } catch (_) {
+        // Best-effort: the read already answered.
+      }
+    }
+  }
+
   /// Generation fingerprint for a store (1.4 F1): the download SHA and
   /// XML stat from the store's meta, plus the DB file's own stat. A
   /// rebuild rewrites the DB (new mtime) even when the XML is
@@ -177,7 +202,7 @@ class IptvFeedRowStore {
   }) {
     return Isolate.run(() {
       try {
-        return _readGuideSync(
+        return readGuideSync(
           dbPath: dbPath,
           xmlPath: xmlPath,
           expectedSha256: expectedSha256,
@@ -194,8 +219,10 @@ class IptvFeedRowStore {
 
   /// Synchronous read (the [Isolate.run] inner call, and the sync path
   /// for tests that already run off the main isolate). Returns null on
-  /// any failure.
-  static FeedRowStoreGuide? _readGuideSync({
+  /// any failure. Public so the guide's metadata+index build can run
+  /// in the same worker isolate as the read (1.6.57 F6) instead of
+  /// paying the ten-index build on the main isolate.
+  static FeedRowStoreGuide? readGuideSync({
     required String dbPath,
     String? xmlPath,
     String? expectedSha256,

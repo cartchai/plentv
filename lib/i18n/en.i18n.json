@@ -2349,6 +2349,14 @@
       "Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn't. Nothing changes on Android 10 and up.",
       "Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out."
     ],
+    "changelog2376": [
+      "Fixed: the guide now fills almost instantly when you open it — a warm start serves the saved guide right away instead of waiting for a fresh download.",
+      "Fixed: Update now no longer re-downloads the guide minutes after it was just loaded.",
+      "Fixed: guide rows no longer show 'Guide couldn't load' while the programme feed is still loading — they wait and fill in when it lands.",
+      "Fixed: more channels now show guide data, with a new name-word match for channels that have no guide id.",
+      "Fixed: the guide fills faster on Fire TV Stick, with more guide requests running at once.",
+      "Fixed: coming back to the guide no longer reloads everything from scratch."
+    ],
     "changelog2375": [
       "Fixed: the guide no longer freezes while it rebuilds the channel list or reloads the programme guide — the heavy work is chunked, and the channel list survives a memory-pressure trim instead of being rebuilt from scratch.",
       "Fixed: when the programme feed has just failed, the guide stops grinding through every channel and waits instead of logging the same failure fifty times.",
@@ -3834,7 +3842,7 @@
     "epgUpdateNowDownloading": "Downloading the latest programmes…",
     "epgUpdateNowDownloadingBytes": "Downloading the latest programmes… ${detail}",
     "epgUpdateNowDownloadFinished": "Download finished — the new programmes will appear when the guide reloads",
-    "epgReloadMatchBreakdown": "Match breakdown — manual: ${manual}, tvg-id: ${tvgId}, name: ${name}, loose name: ${loose}, affiliate guess: ${affiliate}, national guess: ${national}",
+    "epgReloadMatchBreakdown": "Match breakdown — manual: ${manual}, tvg-id: ${tvgId}, name: ${name}, loose name: ${loose}, affiliate guess: ${affiliate}, national guess: ${national}, word guess: ${word}",
     "epgReloadUnmatchedBreakdown": "No match — ambiguous: ${ambiguous}, foreign: ${foreign}, no tvg-id: ${noTvgId}, tvg-id not in feed: ${tvgIdNotInFeed}, matched but no programmes: ${matchedButNoProgrammes}",
     "epgReloadFeedSample": "Feed sample: ${samples}",
     "epgReloadUnmatchedSample": "Unmatched sample: ${samples}",
@@ -3886,6 +3894,7 @@
     "epgFeedDeniedReason": "the panel denied access (HTTP 403)",
     "epgFeedNotAnsweringReason": "the panel is not answering (timed out)",
     "epgFeedOutcomeDeferred": "${source}: waiting — will load when playback stops",
+    "epgFeedOutcomeSkippedFresh": "${source}: already fresh — guide loaded recently, no download needed",
     "epgFeedOutcomeFailed": "${source}: ${reason}",
     "epgGuideDenied": "The panel denied access — the guide couldn't load",
     "epgGuideNotAnswering": "The panel is not answering — the guide couldn't load",

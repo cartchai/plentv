@@ -621,6 +621,8 @@ class _LiveTvScreenState extends State<LiveTvScreen>
   /// Never shows a snackbar itself. M3U has no panel API to probe, so it
   /// skips the probe and only re-drives the feed.
   Future<_IptvReloadOutcome> _reloadIptvGuide() async {
+    // 1.6.57 F11: log the invocation so the next report names the caller.
+    appLogger.i('IPTV EPG manual refresh (Reload guide): invoked');
     final multiServer = context.read<MultiServerProvider>();
     var outcome = _IptvReloadOutcome.none;
     for (final serverInfo in multiServer.liveTvServers) {

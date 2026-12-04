@@ -161,6 +161,12 @@ void main() {
     if (await tempDir.exists()) await tempDir.delete(recursive: true);
   });
 
+  // 1.6.57 F6: the index build moved off the main isolate (into
+  // Isolate.run), so the main-isolate build counter stays 0 for
+  // every slide — the "exactly once per generation" property is now
+  // "no main-isolate build at all, and the isolate build runs once
+  // per generation". The row assertions below are the real pins;
+  // the counter pins that no slide rebuilds on the main isolate.
   group('1.4 F1 — slides share the guide indexes per generation', () {
     test('F1-1 three slides build the indexes exactly once', () async {
       final first = await support.debugSlideGuideFromStore(
@@ -171,8 +177,8 @@ void main() {
       expect(first.windowTitles, expectedTitles(List.generate(10, (i) => i)));
       expect(
         IptvLiveTvSupport.xmltvGuideIndexBuildCount,
-        1,
-        reason: 'the first slide of a generation builds the indexes once',
+        0,
+        reason: 'the first slide builds the indexes in the isolate, not on the main isolate',
       );
 
       final second = await support.debugSlideGuideFromStore(
@@ -183,7 +189,7 @@ void main() {
       expect(second.windowTitles, expectedTitles(List.generate(10, (i) => 100 + i)));
       expect(
         IptvLiveTvSupport.xmltvGuideIndexBuildCount,
-        1,
+        0,
         reason: 'the second slide must NOT rebuild the indexes',
       );
 
@@ -195,7 +201,7 @@ void main() {
       expect(third.windowTitles, expectedTitles(List.generate(10, (i) => 5000 + i)));
       expect(
         IptvLiveTvSupport.xmltvGuideIndexBuildCount,
-        1,
+        0,
         reason: 'the third slide must NOT rebuild the indexes either',
       );
     });
@@ -206,7 +212,7 @@ void main() {
         {for (var c = 0; c < 10; c++) _channelId(c)},
       );
       expect(first.windowTitles, expectedTitles(List.generate(10, (i) => i)));
-      expect(IptvLiveTvSupport.xmltvGuideIndexBuildCount, 1);
+      expect(IptvLiveTvSupport.xmltvGuideIndexBuildCount, 0);
 
       // New download: new SHA, new programmes, rewritten XML + store.
       await buildStore(sha: 'f1sha2', tag: 'V2');
@@ -216,8 +222,8 @@ void main() {
       );
       expect(
         IptvLiveTvSupport.xmltvGuideIndexBuildCount,
-        2,
-        reason: 'a new generation rebuilds the indexes exactly once more',
+        0,
+        reason: 'a new generation rebuilds the indexes in the isolate, never on the main isolate',
       );
       expect(
         after.windowTitles,
@@ -231,7 +237,7 @@ void main() {
         cacheKey,
         {for (var c = 0; c < 10; c++) _channelId(c)},
       );
-      expect(IptvLiveTvSupport.xmltvGuideIndexBuildCount, 1);
+      expect(IptvLiveTvSupport.xmltvGuideIndexBuildCount, 0);
       support.dropEpgFromMemory();
       final after = await support.debugSlideGuideFromStore(
         cacheKey,
@@ -239,8 +245,8 @@ void main() {
       );
       expect(
         IptvLiveTvSupport.xmltvGuideIndexBuildCount,
-        2,
-        reason: 'after a valve drop the next slide rebuilds exactly once',
+        0,
+        reason: 'after a valve drop the next slide rebuilds in the isolate, never on the main isolate',
       );
       expect(after.windowTitles, expectedTitles(List.generate(10, (i) => i)));
     });

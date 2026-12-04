@@ -1409,6 +1409,12 @@ class IptvLiveTvSupport implements LiveTvSupport {
   /// when the fetch settles, so a later stale-cache call re-fetches.
   final Map<String, Future<_CachedXmltvGuide>> _xmltvGuideFutures = {};
 
+  /// Feed keys whose fully-cold warm start has already been probed
+  /// (1.6.57 F0): the probe log below fires once per key per launch,
+  /// so a cold warm start names what was missing instead of logging
+  /// the same line once per row.
+  final Set<String> _warmStartProbedKeys = {};
+
   /// Slides in flight per key (1.2.18 S-6): two concurrent slides for
   /// one key used to re-parse the whole persisted feed (or download
   /// it) twice, each with its own accumulator + dedupe set. A second
@@ -3092,6 +3098,16 @@ class IptvLiveTvSupport implements LiveTvSupport {
             coverageWindow: coverageWindow,
           );
           if (national != null) ids.add(national);
+          // 1.6.57 F10: the single-word guess (tier 5.7) rides the
+          // same one-id rule — the window must hold its rows too.
+          final word = _wordOverlapGuessFor(
+            guide,
+            channelName,
+            epgChannelId,
+            tvgId,
+            coverageWindow: coverageWindow,
+          );
+          if (word != null) ids.add(word);
         }
       }
     }
@@ -3402,6 +3418,42 @@ class IptvLiveTvSupport implements LiveTvSupport {
     );
   }
 
+  /// The store's own fetch time for [dbPath] (1.6.57 F0): the meta's
+  /// `fetched_at` (ISO-8601), or epoch 0 when the store is missing or
+  /// unreadable. A missing XML file falls back to this instead of
+  /// throwing in [_readFeedRowsFromStore].
+  static DateTime _storeFetchedAt(String dbPath) {
+    final meta = IptvFeedRowStore.readMeta(dbPath);
+    final fetchedAt = meta == null ? null : DateTime.tryParse(meta['fetched_at'] ?? '');
+    return fetchedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+  }
+
+  /// The SHA-256 of the last downloaded feed for [cacheKey] (1.6.57
+  /// F0): the in-memory record first, then the persisted one — the
+  /// in-memory map is empty after a restart, and a warm-start re-parse
+  /// needs the SHA to rebuild the row store for the generation it serves.
+  Future<String?> _lastDownloadSha(String cacheKey) async {
+    final inMemory = _lastFeedDownloads[cacheKey]?.sha256;
+    if (inMemory != null) return inMemory;
+    try {
+      return await _epgStore.loadLastDownloadSha(cacheKey);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Persist the SHA-256 of the feed just downloaded for [cacheKey]
+  /// (1.6.57 F0). Best-effort: the in-memory record already serves
+  /// this launch; the persisted copy is for the next warm start.
+  Future<void> _saveLastDownloadSha(String cacheKey, String sha256) async {
+    try {
+      await _epgStore.saveLastDownloadSha(cacheKey, sha256);
+    } catch (_) {
+      // Best-effort: the next warm start re-downloads instead of
+      // rebuilding the store from the re-parse.
+    }
+  }
+
   Future<_CachedXmltvGuide?> _readFeedRowsFromStore(
     String cacheKey, {
     required Set<String> retainIds,
@@ -3417,8 +3469,15 @@ class IptvLiveTvSupport implements LiveTvSupport {
       final xmlFile = await _xmltvFeedFile(cacheKey);
       final dbPath = IptvFeedRowStore.dbPathForXmlPath(xmlFile.path);
       final window = _epgParseWindow(DateTime.now());
-      final fetchedAtValue = fetchedAt ?? xmlFile.lastModifiedSync();
-      final expectedSha = _lastFeedDownloads[cacheKey]?.sha256;
+      // 1.6.57 F0: a missing XML file must NOT throw away a valid
+      // store — the store's own doc says a missing file does not
+      // invalidate it, but lastModifiedSync() threw here and the
+      // catch below returned null, so a warm start with a promoted
+      // feed file gone (or never re-promoted) read as fully cold.
+      // Fall back to the store meta's fetched_at, else epoch 0.
+      final fetchedAtValue =
+          fetchedAt ?? (xmlFile.existsSync() ? xmlFile.lastModifiedSync() : _storeFetchedAt(dbPath));
+      final expectedSha = _lastFeedDownloads[cacheKey]?.sha256 ?? await _lastDownloadSha(cacheKey);
       // 1.4 F1: the window-only read first. When this generation's
       // metadata is cached, a slide is one indexed range query plus a
       // shared-indexes guide construction — no 5,583-row re-read, no
@@ -3444,7 +3503,10 @@ class IptvLiveTvSupport implements LiveTvSupport {
       // populates the metadata cache for the next slide of this
       // generation. Stale-generation entries for this feed are dropped
       // — one generation per feed is held, never a history.
-      final read = await IptvFeedRowStore.readGuide(
+      // 1.6.57 F6: the read AND the ten-index build run in a worker
+      // isolate — the first slide of a generation used to build the
+      // indexes on the main isolate (~3.5 s at Trex scale).
+      final storeRead = await _readStoreMetadataInIsolate(
         dbPath: dbPath,
         xmlPath: xmlFile.path,
         expectedSha256: expectedSha,
@@ -3453,13 +3515,13 @@ class IptvLiveTvSupport implements LiveTvSupport {
         windowToEpoch: window.toEpoch,
         fetchedAt: fetchedAtValue,
       );
-      if (read == null) return null;
-      final metadata = _XmltvGuideMetadata.fromRead(read);
+      if (storeRead == null) return null;
+      final metadata = storeRead.metadata;
       _guideMetadataCache.removeWhere((key, _) => key.startsWith('$cacheKey|'));
-      _guideMetadataCache['$cacheKey|${read.generationKey}'] = metadata;
+      _guideMetadataCache['$cacheKey|${storeRead.generationKey}'] = metadata;
       return metadata.guide(
-        fetchedAt: read.fetchedAt,
-        windowByChannel: read.windowByChannel,
+        fetchedAt: storeRead.fetchedAt,
+        windowByChannel: storeRead.windowByChannel,
       );
     } catch (_) {
       return null;
@@ -3512,6 +3574,12 @@ class IptvLiveTvSupport implements LiveTvSupport {
         lateShortEpg: null,
       );
     }
+    // 1.6.57 F10: the feed is consulted for this channel from here on
+    // (the early returns above never reached it). The guide's
+    // provenance log reads this — a row whose short-EPG answered
+    // outside the window while the feed was never loaded must not
+    // claim "short-EPG and feed both empty".
+    _feedConsultedChannelKeys.add(channelKey);
     // 1.2.19 L-7: survival tier (T0) gets NO feed at all — the 88 MB
     // download + ~25 s parse + 30–80 MB transient is unaffordable
     // there. Short-EPG already ran first (see
@@ -3665,7 +3733,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
       await _persistGuessedEpgPick(channelKey, match, guide);
       return (
         programs: match.programs,
-        source: match.matchMethod == 'name' || match.matchMethod == 'name-loose' || match.matchMethod == 'name-guess' || match.matchMethod == 'name-guess-affiliate' || match.matchMethod == 'name-guess-national'
+        source: match.matchMethod == 'name' || match.matchMethod == 'name-loose' || match.matchMethod == 'name-guess' || match.matchMethod == 'name-guess-affiliate' || match.matchMethod == 'name-guess-national' || match.matchMethod == 'name-guess-word'
             ? IptvEpgSource.feedByName
             : IptvEpgSource.feedById,
         feedDeferred: false,
@@ -3745,14 +3813,16 @@ class IptvLiveTvSupport implements LiveTvSupport {
     final matchedId = match.matchedXmltvId;
     final sourceId = match.sourceId;
     if (matchedId == null || sourceId == null) return;
-    if (method != 'name-guess-affiliate' && method != 'name-guess' && method != 'name-guess-national') return;
+    if (method != 'name-guess-affiliate' && method != 'name-guess' && method != 'name-guess-national' && method != 'name-guess-word') return;
     if (match.programs.isEmpty) return;
     // 1.6.45: a national guess persists as 'guessed-national' — the
     // same 1.4.2 stickiness rules apply (manual never overwritten;
     // replaced only when gone from the feed entirely).
+    // 1.6.57 F10: a word guess persists as 'guessed-word' the same way.
     final origin = switch (method) {
       'name-guess-affiliate' => 'guessed-affiliate',
       'name-guess-national' => 'guessed-national',
+      'name-guess-word' => 'guessed-word',
       _ => 'guessed-name',
     };
     try {
@@ -4051,6 +4121,102 @@ class IptvLiveTvSupport implements LiveTvSupport {
     final head = ranked.first;
     final tied = ranked
         .takeWhile((s) => s.region == head.region && s.coverage == head.coverage && s.overlap == head.overlap && s.extra == head.extra)
+        .toList(growable: false);
+    if (tied.length == 1) return head.id;
+    final plain = tied.where((s) => !_epgHasTimeshift(s.id, guide.displayNames[s.id] ?? const <String>[])).toList(growable: false);
+    return (plain.isEmpty ? tied : plain).first.id;
+  }
+
+  /// The single best single-word-overlap guess for [channelName]
+  /// (1.6.57 F10, tier 5.7), or null when no serving feed channel
+  /// shares a long word with it. Runs AFTER the affiliate guess
+  /// (tier 5.6): it is the last resort before the blocked reasons,
+  /// for channels whose name shares no affiliate-shaped or
+  /// two-word resemblance with any feed entry — e.g. a channel
+  /// named after one word of a feed entry's name.
+  ///
+  /// Gate: the pick must share at least one word of length 4 or more
+  /// with the channel name — a bare number, a short word ('HD',
+  /// 'TV'), or a single letter never guesses. No affiliate-shape
+  /// requirement (that is what separates this tier from 5.6): a
+  /// single long shared word is enough, recorded honestly as
+  /// 'name-guess-word' — never as a certain match.
+  ///
+  /// Region: a foreign candidate never serves a channel whose country
+  /// is known (same rule as the affiliate tier); among the rest, a
+  /// home-country candidate ranks above a foreign twin.
+  ///
+  /// Ranking, best first: (1) region — home above foreign. (2) word
+  /// overlap — most shared words. (3) coverage — most 30-minute slots
+  /// of the fetch window covered (1.6.45). (4) fewest extra words.
+  /// (5) plain over timeshift. (6) feed id ascending, so the pick is
+  /// deterministic for a given feed.
+  ///
+  /// Cost: same candidate generation as the affiliate guess
+  /// (one-letter words skipped). Timeshift is computed only for the
+  /// candidates tied with the head. [exclude] is the set of ids the
+  /// caller already ruled out (identified-but-empty, foreign twins).
+  String? _wordOverlapGuessFor(
+    _CachedXmltvGuide guide,
+    String channelName,
+    String? epgChannelId,
+    String? tvgId, {
+    Set<String> exclude = const {},
+    ({DateTime from, DateTime to})? coverageWindow,
+  }) {
+    final channelWords = epgChannelNameWords(channelName).toSet();
+    if (channelWords.isEmpty) return null;
+    final channelCountry =
+        epgChannelCountry(channelName) ??
+        epgFeedIdCountry(epgChannelId ?? '') ??
+        epgFeedIdCountry(tvgId ?? '');
+    final homeCountry = channelCountry ?? 'us';
+    final candidates = <String>{};
+    for (final word in channelWords) {
+      if (word.length < 2) continue;
+      candidates.addAll(guide.wordCandidatesFor(word));
+    }
+    candidates.removeAll(exclude);
+    if (candidates.isEmpty) return null;
+    final scored = <({String id, int region, int coverage, int overlap, int extra})>[];
+    for (final id in candidates) {
+      final feedWords = guide.feedWordsById[id] ?? const <String>{};
+      final shared = feedWords.intersection(channelWords);
+      if (shared.isEmpty) continue;
+      // The gate: at least one shared word of length 4 or more.
+      if (shared.where((w) => w.length >= 4).isEmpty) continue;
+      final countries = guide.feedCountriesById[id] ?? const <String>{};
+      final isForeign = countries.isNotEmpty && !countries.contains(homeCountry);
+      if (isForeign && channelCountry != null) continue;
+      final extraWords = feedWords.difference(channelWords);
+      final coverage = coverageWindow == null ? 0 : guide.coveredSlotCount(id, coverageWindow.from, coverageWindow.to);
+      scored.add((
+        id: id,
+        region: isForeign ? 0 : 1,
+        coverage: coverage,
+        overlap: shared.length,
+        extra: extraWords.length,
+      ));
+    }
+    // A foreign twin never wins while a non-foreign candidate is
+    // present.
+    final hasHome = scored.any((s) => s.region > 0);
+    final ranked = (hasHome ? scored.where((s) => s.region > 0) : scored).toList(growable: false)
+      ..sort((a, b) {
+        final region = b.region.compareTo(a.region);
+        if (region != 0) return region;
+        final overlap = b.overlap.compareTo(a.overlap);
+        if (overlap != 0) return overlap;
+        final coverage = b.coverage.compareTo(a.coverage);
+        if (coverage != 0) return coverage;
+        final extra = a.extra.compareTo(b.extra);
+        if (extra != 0) return extra;
+        return a.id.compareTo(b.id);
+      });
+    if (ranked.isEmpty) return null;
+    final head = ranked.first;
+    final tied = ranked
+        .takeWhile((s) => s.region == head.region && s.overlap == head.overlap && s.coverage == head.coverage && s.extra == head.extra)
         .toList(growable: false);
     if (tied.length == 1) return head.id;
     final plain = tied.where((s) => !_epgHasTimeshift(s.id, guide.displayNames[s.id] ?? const <String>[])).toList(growable: false);
@@ -4420,6 +4586,28 @@ class IptvLiveTvSupport implements LiveTvSupport {
         }
         identifiedButEmpty.add(guessId);
       }
+      // 5.7. Single-word-overlap guess (1.6.57 F10): the last resort
+      // before the blocked reasons — a channel whose name shares one
+      // long word (≥4 chars) with a serving feed entry, but no
+      // affiliate-shaped or two-word resemblance for tier 5.6.
+      // Recorded as 'name-guess-word' — never as a certain match.
+      // The pick lives in [_wordOverlapGuessFor], shared with
+      // [_windowCandidateIds] so the window holds the pick's rows
+      // before the match runs.
+      final wordId = _wordOverlapGuessFor(
+        guide,
+        channelName,
+        epgChannelId,
+        tvgId,
+        exclude: {...identifiedButEmpty, ...foreignNameCandidates},
+        coverageWindow: (from: from, to: to),
+      );
+      if (wordId != null) {
+        if (hasInWindow(wordId)) {
+          return matched(programsFor(wordId), wordId, 'name-guess-word');
+        }
+        identifiedButEmpty.add(wordId);
+      }
     }
     if (identifiedButEmpty.isNotEmpty) {
       final sorted = identifiedButEmpty.toList(growable: false)..sort();
@@ -4613,6 +4801,14 @@ class IptvLiveTvSupport implements LiveTvSupport {
       // Best-effort: the guide is already in memory; the next load
       // re-records.
     }
+    // 1.6.57 F5: a feed generation landed — bump the whole-guide
+    // version so rows waiting on the parse (timed-out rows left
+    // loading by the F5 guard, rows served from the old generation)
+    // re-fetch against the new generation. The guide's listener
+    // clears per-channel state and re-arms the sweep; a bump landing
+    // while hidden stays pending until the guide is visible again
+    // (see the version check in the guide's fetch path).
+    _bumpEpgVersion();
   }
 
   /// Record a failed background feed refresh in the per-source status
@@ -4797,7 +4993,22 @@ class IptvLiveTvSupport implements LiveTvSupport {
         return (programs: const <LiveTvProgram>[], atLimit: false, timedOut: true, latePrograms: latePrograms);
       }
       final programs = _mapShortEpgListings(listings, channelKey, settings, from, to);
-      appLogger.i('IPTV EPG $channelKey: short-epg ${programs.isEmpty ? 'empty' : 'answered ${programs.length}'}');
+      // 1.6.57 F11: name the raw answer's span — "answered 4" alone
+      // cannot tell an in-window answer from four programmes all
+      // outside the window (the pipeline §4.1 case: answered 4, zero
+      // in-window). The span is the raw listings' first/last start.
+      var span = '';
+      if (listings.isNotEmpty) {
+        var first = listings.first.startTimestamp;
+        var last = first;
+        for (final listing in listings) {
+          if (listing.startTimestamp < first) first = listing.startTimestamp;
+          if (listing.startTimestamp > last) last = listing.startTimestamp;
+        }
+        span =
+            ' first=${DateTime.fromMillisecondsSinceEpoch(first * 1000, isUtc: true).toIso8601String()} last=${DateTime.fromMillisecondsSinceEpoch(last * 1000, isUtc: true).toIso8601String()}';
+      }
+      appLogger.i('IPTV EPG $channelKey: short-epg ${programs.isEmpty ? 'empty' : 'answered ${programs.length}'}$span');
       return (programs: programs, atLimit: listings.length == _shortEpgLimit, timedOut: false, latePrograms: null);
     } finally {
       _releaseShortEpgSlot();
@@ -5248,6 +5459,22 @@ class IptvLiveTvSupport implements LiveTvSupport {
       // an uncached empty instead of a cached loaded-empty.
       throw _EpgFeedDeferred(cacheKey);
     }
+    // 1.6.57 F0: fully cold — neither the row store nor the persisted
+    // file served. Log the probe once per key per launch so the next
+    // "warm start was cold" report names what was missing instead of
+    // guessing (run B: rows awaited the download while a promoted feed
+    // file existed but its store never rebuilt).
+    if (_warmStartProbedKeys.add(cacheKey)) {
+      try {
+        final xmlFile = await _xmltvFeedFile(cacheKey);
+        final dbPath = IptvFeedRowStore.dbPathForXmlPath(xmlFile.path);
+        appLogger.i(
+          'IPTV EPG warm-start cold for $cacheKey: store valid=${IptvFeedRowStore.isValid(dbPath: dbPath, xmlPath: xmlFile.path)} file exists=${xmlFile.existsSync()}',
+        );
+      } catch (_) {
+        // Best-effort probe: the download below still runs.
+      }
+    }
     // Build #26: a concurrent caller may have started the download while
     // this one read the persisted file — share it instead of starting a
     // second one. Without this, N cold rows each download the feed and
@@ -5563,6 +5790,10 @@ class IptvLiveTvSupport implements LiveTvSupport {
     // resume path fills it from the download result instead.
     final shaDigestSink = _DigestCollector();
     final shaSink = crypto.sha256.startChunkedConversion(shaDigestSink);
+    // 1.6.57 F7: name the drain in the watchdog line, and time it —
+    // a slow link keeps the drain over 5 s and the SLOW line names it.
+    MainThreadWatchdog.instance.note('feed-download-write');
+    final downloadWatch = Stopwatch()..start();
     try {
       // 1.2.18 S-1: the bytes are tee'd to the temp file and hashed
       // here, but NOT parsed — the parse runs in a worker isolate
@@ -5574,7 +5805,9 @@ class IptvLiveTvSupport implements LiveTvSupport {
       // never loses the guide.
       if (tempFile != null) {
         // Drained for the side effects (tee + hash) only.
-        await for (final _ in fetch.bytes.map((chunk) {
+        // 1.6.57 F7: the stream yields every 1 MB so timers and frames
+        // are not starved behind a 95 MB drain.
+        await for (final _ in _yieldingFeedBytes(fetch.bytes).map((chunk) {
           raf?.writeFromSync(chunk);
           shaSink.add(chunk);
           downloadedBytes += chunk.length;
@@ -5589,7 +5822,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
         // widest guide window are dropped during the parse and never
         // retained.
         await for (final program in parseXmltvStream(
-          fetch.bytes.map((chunk) {
+          _yieldingFeedBytes(fetch.bytes).map((chunk) {
             shaSink.add(chunk);
             downloadedBytes += chunk.length;
             // 1.2.19 (L-3): same live progress as the tee branch above.
@@ -5609,6 +5842,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
       // 1.2.19 (L-3): the download phase is over — the parse below is
       // not a download, so the Reload row stops showing progress.
       _feedDownloadProgress.remove(cacheKey);
+      SlowOpLog.instance.record('feed-download', downloadWatch.elapsedMilliseconds, detail: '$downloadedBytes bytes');
     } catch (e) {
       // Build #28: a cancellation is not a failure — the app backgrounded
       // or the feed was stopped, not refused. It must not poison the
@@ -5647,6 +5881,16 @@ class IptvLiveTvSupport implements LiveTvSupport {
     feedShaHex ??= shaDigestSink.value?.toString();
     feedEtag ??= fetch.etag;
     feedLastModified ??= fetch.lastModified;
+    // 1.6.57 F1: the validators describe the bytes just downloaded,
+    // so they are saved HERE, when the download settles — not after
+    // the parse (the old site). A parse failure used to leave the
+    // validators unsaved, so the next refresh re-downloaded the whole
+    // feed instead of 304-ing; now a corrupt feed still 304s and the
+    // last good guide keeps serving. 1.6.57 F0: the download's SHA is
+    // persisted with them, so a warm start can rebuild the row store
+    // for the generation it serves.
+    await _saveFeedValidators(cacheKey, feedEtag, feedLastModified);
+    if (feedShaHex != null) await _saveLastDownloadSha(cacheKey, feedShaHex);
     // 1.4.4 F2: the new download is byte-identical to the previous one
     // (same SHA-256, and the row store's generation record matches it)
     // — skip the parse + store rebuild entirely and reuse the stored
@@ -5749,9 +5993,8 @@ class IptvLiveTvSupport implements LiveTvSupport {
         appLogger.w('IPTV EPG feed cache write failed for $cacheKey', error: e);
       }
     }
-    // I9: store the response validators for the next refresh (also on a
-    // 200 that sent none — that clears a stale row).
-    await _saveFeedValidators(cacheKey, feedEtag, feedLastModified);
+    // 1.6.57 F1: the validators are saved at the download tail now
+    // (above), when the download settles — not here, after the parse.
     final guide = parsedGuide ??
         accumulator.build(
           fetchedAt: DateTime.now(),
@@ -5896,6 +6139,13 @@ class IptvLiveTvSupport implements LiveTvSupport {
     // ANR's evidence names the parse (and its caller) instead of only
     // proving the thread was alive.
     MainThreadWatchdog.instance.note('feed-parse:$caller');
+    // 1.6.57 F11: when the heavy-work gate is busy, the parse queues
+    // behind another job — name the queueing, so a stall between the
+    // parse note and the parse start reads as waiting, not as a
+    // freeze inside the parse.
+    if (IptvHeavyWorkGate.instance.isBusy) {
+      MainThreadWatchdog.instance.note('feed-parse:queued:$caller');
+    }
     final parseWatch = Stopwatch()..start();
     final parseRssBeforeMb = ProcessInfo.currentRss >> 20;
     unawaited(ThermalProbe.snapshot('feed-parse-start:$caller'));
@@ -6162,8 +6412,11 @@ class IptvLiveTvSupport implements LiveTvSupport {
         onStart: () => _trimCachesIfHot('persisted feed parse'),
         // 1.2.20 (a): a slide/warm-start re-parse rebuilds the store
         // for the current generation (the download's SHA, when known).
+        // 1.6.57 F0: the SHA comes from the persisted record too — the
+        // in-memory map is empty after a restart, and without it a
+        // warm-start re-parse never rebuilt the store.
         cacheKey: cacheKey,
-        storeSha256: _lastFeedDownloads[cacheKey]?.sha256,
+        storeSha256: await _lastDownloadSha(cacheKey),
         caller: caller,
       );
       // 1.2.18 S-8b: the parse spike is over — drop its leftovers
@@ -6211,6 +6464,23 @@ class IptvLiveTvSupport implements LiveTvSupport {
       yield* stream;
     } finally {
       client.close();
+    }
+  }
+
+  /// A feed byte stream that yields to the event loop every 1 MB
+  /// (1.6.57 F7): the download tee (temp-file write + SHA-256) runs on
+  /// the main isolate, and a 95 MB feed used to drain without ever
+  /// yielding — timers and frames starved behind it. The yield is
+  /// between chunks, never inside one, so no byte is ever held back.
+  static Stream<List<int>> _yieldingFeedBytes(Stream<List<int>> source) async* {
+    var sinceYield = 0;
+    await for (final chunk in source) {
+      yield chunk;
+      sinceYield += chunk.length;
+      if (sinceYield >= 1024 * 1024) {
+        sinceYield = 0;
+        await Future.delayed(Duration.zero);
+      }
     }
   }
 
@@ -6403,6 +6673,16 @@ class IptvLiveTvSupport implements LiveTvSupport {
   /// D2): the Update-now dialog uses it to tell a download that
   /// already settled from one that never started.
   bool get hasInFlightFeedLoad => _xmltvGuideFutures.isNotEmpty;
+
+  /// Channel keys whose fetch consulted the XMLTV feed (1.6.57 F10):
+  /// the guide's provenance log reads this to tell "the feed was
+  /// asked and had nothing" from "the feed was never loaded yet".
+  /// Cleared by [clearEpgCache] with the rest of the per-channel state.
+  final Set<String> _feedConsultedChannelKeys = {};
+
+  /// True when this connection's feed was consulted for [channelKey]
+  /// during a fetch (see [_feedConsultedChannelKeys]).
+  bool feedConsultedForChannel(String channelKey) => _feedConsultedChannelKeys.contains(channelKey);
 
   /// Wait for every in-flight feed load to settle (1.6.32, D2): the
   /// Update-now tile keeps its spinner until the background download
@@ -7893,6 +8173,8 @@ Future<Map<int, String>> _fetchAndParseM3uPlaylist(
   /// the result, so the dialog can tell "the feed failed" apart from
   /// "the feed loaded but matched nothing".
   Future<IptvReloadTvDetailsResult> reloadTvDetails() async {
+    // 1.6.57 F11: log the invocation so the next report names the caller.
+    appLogger.i('IPTV EPG reloadTvDetails: invoked');
     // 1.2.15 R6: sample the guide rows as they stand BEFORE the bust
     // below clears the per-channel cache — the sample is read-only
     // (already-fetched rows only, no panel calls) and counts what the
@@ -7941,6 +8223,10 @@ Future<Map<int, String>> _fetchAndParseM3uPlaylist(
     // 'name-guess-national' match fell into the switch's default
     // and was counted as a tvg-id match.
     var nationalGuessMatches = 0;
+    // 1.6.57 F10: the word-guess bucket — kept apart from the other
+    // guess buckets for the same reason (a guess is not a certain
+    // match, and the dialog says which guess filled the row).
+    var wordGuessMatches = 0;
     var ambiguousCount = 0;
     var foreignCount = 0;
     var noTvgIdCount = 0;
@@ -7978,6 +8264,8 @@ Future<Map<int, String>> _fetchAndParseM3uPlaylist(
             affiliateGuessMatches++;
           case 'name-guess-national':
             nationalGuessMatches++;
+          case 'name-guess-word':
+            wordGuessMatches++;
           default:
             tvgIdMatches++;
         }
@@ -8140,7 +8428,7 @@ Future<Map<int, String>> _fetchAndParseM3uPlaylist(
     final feedRefreshBackground = outcome.loaded.any((e) => _xmltvGuideFutures.containsKey(e.attempt.cacheKey));
     appLogger.i(
       'IPTV EPG reload: ${channels.length} channels, $withGuide with guide '
-      '(manual $manualMatches, tvg-id $tvgIdMatches, name $nameMatches, loose-name $looseNameMatches, affiliate-guess $affiliateGuessMatches, national-guess $nationalGuessMatches; '
+      '(manual $manualMatches, tvg-id $tvgIdMatches, name $nameMatches, loose-name $looseNameMatches, affiliate-guess $affiliateGuessMatches, national-guess $nationalGuessMatches, word-guess $wordGuessMatches; '
       'no match: ambiguous $ambiguousCount, foreign $foreignCount, no-tvg-id $noTvgIdCount, '
       'tvg-id-not-in-feed $tvgIdNotInFeedCount, matched-but-no-programmes $matchedButNoProgrammesCount, '
       'no-feed $noFeedCount); $epgChannelIdCount carry epg_channel_id; '
@@ -8185,6 +8473,7 @@ Future<Map<int, String>> _fetchAndParseM3uPlaylist(
         nameLoose: looseNameMatches,
         affiliateGuess: affiliateGuessMatches,
         nationalGuess: nationalGuessMatches,
+        wordGuess: wordGuessMatches,
         ambiguous: ambiguousCount,
         foreign: foreignCount,
         noTvgId: noTvgIdCount,
@@ -8216,14 +8505,20 @@ Future<Map<int, String>> _fetchAndParseM3uPlaylist(
   /// the catalog: no channel-list re-fetch, so the report names each
   /// feed's own size rather than match counts (see [_feedOutcomes]).
   Future<IptvEpgUpdateNowResult> updateEpgNow() async {
-    await refreshEpgCache();
+    // 1.6.57 F11: log the invocation so the next report names the caller.
+    appLogger.i('IPTV EPG update now: invoked');
     final settings = await _readEpgSettings();
     final ttl = settings.updateIntervalHours <= 0 ? null : Duration(hours: settings.updateIntervalHours);
     final attempts = await _epgSourceAttempts();
     // D9: loading the feeds is an attempt — stamp it, so "Last attempt"
     // certifies the activity even when the feed then fails.
     _noteEpgAttempt(DateTime.now());
-    final outcome = await _loadEnabledFeeds(attempts, ttl, force: true);
+    // 1.6.57 F2: the just-parsed guard lives in [_loadFeedsForUpdateNow]
+    // — when every enabled source's row store is valid and was built
+    // within the update interval, the feeds are read from the stores
+    // and no download runs; otherwise the caches are busted and the
+    // feeds load fresh, as before.
+    final (:outcome, skippedFresh: skipped) = await _loadFeedsForUpdateNow(attempts, ttl);
     final mappings = await _epgStore.loadMappings();
     final now = DateTime.now();
     final from = now.subtract(Duration(days: settings.pastDays));
@@ -8252,7 +8547,8 @@ Future<Map<int, String>> _fetchAndParseM3uPlaylist(
     appLogger.i(
       'IPTV EPG update now: $feedSummary; '
       'window slide: ${windowSlide.slid ? 'ready for ${windowSlide.channelCount} rows' : 'skipped (${windowSlide.reason ?? 'silent'})'}; '
-      'feed refresh in background: $feedRefreshBackground',
+      'feed refresh in background: $feedRefreshBackground'
+      '${skipped ? '; skipped download — stores fresh within the update interval' : ''}',
     );
     // 1.6.32, D3: Update now reports match counts — the channel list
     // is the last refreshed one, cached, no network (the same list
@@ -8260,11 +8556,101 @@ Future<Map<int, String>> _fetchAndParseM3uPlaylist(
     // refreshed) the outcomes keep their feed-only lines, as before.
     final cachedChannels = _client.fullLiveChannelsFromLastRefresh;
     final channelsForMatch = (cachedChannels != null && cachedChannels.isNotEmpty) ? cachedChannels : null;
+    final feedOutcomes = _feedOutcomes(outcome, channelsForMatch, mappings, settings, from, to);
     return IptvEpgUpdateNowResult(
-      feedOutcomes: _feedOutcomes(outcome, channelsForMatch, mappings, settings, from, to),
+      // 1.6.57 F2: a skipped download is not a load — the outcome
+      // lines say the feed was already fresh instead of claiming a
+      // fresh download. The counts are real (they come from the
+      // store-served guides), only the kind changes.
+      feedOutcomes: skipped ? _markOutcomesSkippedFresh(feedOutcomes) : feedOutcomes,
       feedRefreshBackground: feedRefreshBackground,
       channelsTotal: channelsForMatch?.length ?? 0,
     );
+  }
+
+  /// The feeds for Update now (1.6.57 F2): the just-parsed guard first
+  /// — when every enabled source's row store is valid and was built
+  /// within [ttl], the feeds are read from the stores and no download
+  /// runs. Otherwise the caches are busted and the feeds load fresh,
+  /// as before. A store that fails to serve between the check and the
+  /// read falls through to the normal path instead of reporting a
+  /// partial skip.
+  Future<({_LoadedEpgFeeds outcome, bool skippedFresh})> _loadFeedsForUpdateNow(
+    List<_EpgSourceAttempt> attempts,
+    Duration? ttl,
+  ) async {
+    if (attempts.isNotEmpty && ttl != null) {
+      var allFresh = true;
+      for (final attempt in attempts) {
+        if (!await _isStoreFresh(attempt.cacheKey, ttl)) {
+          allFresh = false;
+          break;
+        }
+      }
+      if (allFresh) {
+        final fromStores = await _loadFeedsFromStores(attempts);
+        if (fromStores != null) {
+          appLogger.i('IPTV EPG update now: stores fresh within the update interval — download skipped');
+          return (outcome: fromStores, skippedFresh: true);
+        }
+      }
+    }
+    await refreshEpgCache();
+    return (outcome: await _loadEnabledFeeds(attempts, ttl, force: true), skippedFresh: false);
+  }
+
+  /// True when the row store for [cacheKey] is valid and was built
+  /// within [ttl] of now (1.6.57 F2). A manual-only interval (null
+  /// ttl) has no freshness window — Update now IS the explicit refresh
+  /// there, so the guard never fires.
+  Future<bool> _isStoreFresh(String cacheKey, Duration ttl) async {
+    if (debugDisablePersistedEpg || debugDisableFeedRowStore) return false;
+    try {
+      final xmlFile = await _xmltvFeedFile(cacheKey);
+      final dbPath = IptvFeedRowStore.dbPathForXmlPath(xmlFile.path);
+      if (!IptvFeedRowStore.isValid(dbPath: dbPath, xmlPath: xmlFile.path)) return false;
+      final fetchedAt = _storeFetchedAt(dbPath);
+      if (fetchedAt.millisecondsSinceEpoch <= 0) return false;
+      return DateTime.now().difference(fetchedAt) < ttl;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The enabled feeds' guides from their row stores (metadata-only —
+  /// rows stay in the DB until a slide needs them). Null when any
+  /// store fails to serve, so the caller falls through to the normal
+  /// download path instead of reporting a partial skip.
+  Future<_LoadedEpgFeeds?> _loadFeedsFromStores(List<_EpgSourceAttempt> attempts) async {
+    final loaded = <({ _EpgSourceAttempt attempt, _CachedXmltvGuide guide })>[];
+    for (final attempt in attempts) {
+      final guide = await _readFeedRowsFromStore(attempt.cacheKey, retainIds: const {});
+      if (guide == null) return null;
+      loaded.add((attempt: attempt, guide: guide));
+    }
+    return (loaded: loaded, failures: const <({ _EpgSourceAttempt attempt, Object error })>[], deferred: const <_EpgSourceAttempt>[]);
+  }
+
+  /// Rewrite loaded outcomes as `skippedFresh` (1.6.57 F2): the counts
+  /// are real (they come from the store-served guides), only the kind
+  /// changes, so the report says the feed was already fresh.
+  List<IptvEpgFeedOutcome> _markOutcomesSkippedFresh(List<IptvEpgFeedOutcome> outcomes) {
+    return outcomes
+        .map(
+          (o) => o.kind == IptvEpgFeedOutcomeKind.loaded || o.kind == IptvEpgFeedOutcomeKind.loadedNoMatch
+              ? IptvEpgFeedOutcome(
+                  sourceId: o.sourceId,
+                  sourceName: o.sourceName,
+                  kind: IptvEpgFeedOutcomeKind.skippedFresh,
+                  feedChannels: o.feedChannels,
+                  matchedChannels: o.matchedChannels,
+                  feedProgramsParsed: o.feedProgramsParsed,
+                  feedProgramsRetained: o.feedProgramsRetained,
+                  feedChannelsParsed: o.feedChannelsParsed,
+                )
+              : o,
+        )
+        .toList(growable: false);
   }
 
   /// Per-source outcomes for a Reload / Update-now report (1.2.3): one
@@ -8399,42 +8785,64 @@ Future<Map<int, String>> _fetchAndParseM3uPlaylist(
   /// so the guide shows "No information available" hour blocks.
   /// 1.4.4 F1: when [keepPersistedFeed] is true (every refresh path —
   /// Reload, "Update now", the quiet-hour refresh), the bust clears the
-  /// per-channel caches, the in-memory guide, the validators and the
-  /// failure records, but KEEPS the persisted feed XML + row-store DB
-  /// until the new parse promotes. The old guide then keeps serving
-  /// while the new feed downloads (F6), and a failed download or parse
-  /// falls back to it — the invariant the download path already
-  /// promises but Reload used to void by deleting first. The whole
-  /// directory delete stays only behind the explicit "Clear guide"
-  /// settings action (keepPersistedFeed false), where the user asked
-  /// for everything to go. When the feed is kept, the guide is not
-  /// empty, so [_epgCleared] stays false and the "last updated" stamp
-  /// is left alone.
+  /// per-channel caches, the in-memory guide and the failure records,
+  /// but KEEPS the persisted feed XML + row-store DB until the new
+  /// parse promotes — and keeps the validators too (1.6.57 F1), so the
+  /// next refresh can 304 instead of re-downloading. The old guide
+  /// then keeps serving while the new feed downloads (F6), and a
+  /// failed download or parse falls back to it — the invariant the
+  /// download path already promises but Reload used to void by
+  /// deleting first. The whole directory delete stays only behind the
+  /// explicit "Clear guide" settings action (keepPersistedFeed false),
+  /// where the user asked for everything to go. When the feed is kept,
+  /// the guide is not empty, so [_epgCleared] stays false and the
+  /// "last updated" stamp is left alone.
   Future<void> clearEpgCache({bool keepPersistedFeed = false}) async {
     _epgCache.clear();
     _xmltvCache.clear();
     // 1.4 F1: a clear is a fresh start for the shared metadata too.
     _guideMetadataCache.clear();
     _lastXmltvFeedChannelIds = 0;
+    // 1.6.57 F10: a clear is a fresh start for the feed-consulted
+    // record too — the next fetch re-consults (or not) from scratch.
+    _feedConsultedChannelKeys.clear();
     // A clear is an explicit retry: forget a failed feed too, so the next
     // guide visit downloads instead of hitting the negative cache.
     _xmltvFailedAt.clear();
     // A clear is a fresh start: forget playback-gate deferrals (D1b)
     // too — the guide re-fetches visible rows from scratch.
     _deferredEpgChannels.clear();
-    // A clear is a fresh start for validators too (1.2.2 I9): a 304
-    // against a deleted feed has no guide to reuse. The 304 backstop
-    // would recover anyway, but a clear must not depend on it.
-    unawaited(
-      (() async {
-        try {
-          await _epgStore.clearValidators();
-        } catch (_) {
-          // Best-effort: stale validators are harmless — the backstop
-          // re-fetches fresh when there is no guide to reuse.
-        }
-      })(),
-    );
+    // 1.6.57 F1: validators are only forgotten when the persisted feed
+    // goes with them. When keepPersistedFeed is true (every refresh
+    // path), the feed file stays, so its validators still describe it
+    // — wiping them made the next refresh a full re-download instead
+    // of a 304, which is how the second refresh re-downloaded the feed
+    // minutes after the first. The persisted last-download SHA goes
+    // with the validators for the same reason (it describes the file
+    // being deleted). A 304 against a deleted feed has no guide to
+    // reuse — the 304 backstop would recover anyway, but a clear must
+    // not depend on it.
+    if (!keepPersistedFeed) {
+      unawaited(
+        (() async {
+          try {
+            await _epgStore.clearValidators();
+          } catch (_) {
+            // Best-effort: stale validators are harmless — the backstop
+            // re-fetches fresh when there is no guide to reuse.
+          }
+        })(),
+      );
+      unawaited(
+        (() async {
+          try {
+            await _epgStore.clearLastDownloadSha();
+          } catch (_) {
+            // Best-effort: a stale SHA only costs a store rebuild.
+          }
+        })(),
+      );
+    }
     if (!keepPersistedFeed) {
       // Best-effort and fire-and-forget: the in-memory caches are already
       // empty and the guide is cleared, so don't gate the settings action
@@ -9009,6 +9417,54 @@ class _XmltvGuideIndexes {
   /// (F6B, 1.2.8).
   final Set<String> mixedChannelIds;
   final Set<String> looseMixedChannelIds;
+}
+
+/// Read a generation's guide from the row store AND build its ten
+/// derived indexes in a worker isolate (1.6.57 F6): the first slide of
+/// a generation used to build the indexes on the main isolate (~3.5 s
+/// at Trex scale — the R4 stall that killed run B). The metadata bundle
+/// (with the built indexes) comes back across the isolate boundary;
+/// the caller caches it for the next slide of this generation. The
+/// worker isolate has its own copy of the statics, so the main-isolate
+/// [IptvLiveTvSupport.xmltvGuideIndexBuildCount] stays 0 — that is
+/// the F6 test's observable. Null when the store is missing, invalid,
+/// or unreadable.
+Future<({
+  _XmltvGuideMetadata metadata,
+  String generationKey,
+  DateTime fetchedAt,
+  Map<String, List<XmltvProgram>> windowByChannel,
+})?> _readStoreMetadataInIsolate({
+  required String dbPath,
+  required String xmlPath,
+  String? expectedSha256,
+  required Set<String> retainIds,
+  required int windowFromEpoch,
+  required int windowToEpoch,
+  required DateTime fetchedAt,
+}) {
+  return Isolate.run(() {
+    try {
+      final read = IptvFeedRowStore.readGuideSync(
+        dbPath: dbPath,
+        xmlPath: xmlPath,
+        expectedSha256: expectedSha256,
+        retainIds: retainIds,
+        windowFromEpoch: windowFromEpoch,
+        windowToEpoch: windowToEpoch,
+        fetchedAt: fetchedAt,
+      );
+      if (read == null) return null;
+      return (
+        metadata: _XmltvGuideMetadata.fromRead(read),
+        generationKey: read.generationKey,
+        fetchedAt: read.fetchedAt,
+        windowByChannel: read.windowByChannel,
+      );
+    } catch (_) {
+      return null;
+    }
+  });
 }
 
 /// One feed generation's shared guide metadata (1.4 F1): the raw maps

@@ -504,6 +504,9 @@ class _IptvEpgSourcesScreenState extends State<IptvEpgSourcesScreen> {
           loose: tiers.nameLoose,
           affiliate: tiers.affiliateGuess,
           national: tiers.nationalGuess,
+          // 1.6.57 F10: the single-shared-word guess, kept apart from
+          // the certain 'name' bucket like the other guesses.
+          word: tiers.wordGuess,
         ),
       );
       if (tiers.unmatched > 0) {

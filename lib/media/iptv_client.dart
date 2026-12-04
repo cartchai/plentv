@@ -8062,9 +8062,18 @@ class IptvClient implements MediaServerClient {
     final channels = await iptvChannels();
     var indexByKey = _cachedGuideChannelIndex;
     if (indexByKey == null || !identical(channels, _cachedGuideChannels)) {
-      indexByKey = {
-        for (var i = 0; i < channels.length; i++) channels[i].key: i,
-      };
+      // 1.6.57 F8: the map comprehension is chunked with yields — the
+      // sync version blocked the main isolate for the whole list.
+      // (The map is not cached back here: the cache fields are owned
+      // by the materialize paths, and this branch runs exactly when
+      // the list is not the cached one.)
+      final indexWatch = Stopwatch()..start();
+      indexByKey = <String, int>{};
+      for (var i = 0; i < channels.length; i++) {
+        indexByKey[channels[i].key] = i;
+        if ((i + 1) % debugGuideCacheChunkSize == 0) await _yieldGuideCacheChunk();
+      }
+      SlowOpLog.instance.record('guide-channel-index', indexWatch.elapsedMilliseconds);
     }
     return (channels: channels, indexByKey: indexByKey);
   }

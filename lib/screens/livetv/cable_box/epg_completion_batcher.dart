@@ -7,12 +7,17 @@
 // setState + ONE scan + ONE bump. A completion that arrives after a
 // flush starts a new batch for the following frame. Disposing drops
 // the pending batch and ignores later adds (the guide is gone).
+import 'dart:async';
+
 import 'package:flutter/scheduler.dart';
 
 class EpgCompletionBatcher<T> {
   EpgCompletionBatcher({required this.onFlush});
 
-  final void Function(List<T> items) onFlush;
+  // 1.6.57 F8: the flush may be async (a chunked rebuild yields) —
+  // the batcher fires it without awaiting; the guide serializes
+  // flushes itself so records still apply in arrival order.
+  final FutureOr<void> Function(List<T> items) onFlush;
 
   final List<T> _pending = [];
   bool _scheduled = false;

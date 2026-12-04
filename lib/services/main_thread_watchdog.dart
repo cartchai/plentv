@@ -52,10 +52,10 @@ typedef WatchdogSnapshot = ({
 ///
 /// 1.6.45 I5: each beat measures the gap since the previous beat. A gap
 /// over 500 ms IS a UI-thread block the app survived, so it logs one
-/// `WATCHDOG long-task gap=<ms> lastOp=<label>` line and records the
-/// worst gap in the ring file. A timeout guard cannot interrupt a
-/// synchronous Dart block — this probe measures it after the fact, and
-/// never pretends otherwise.
+/// `WATCHDOG long-task gap=<ms> late=<ms> lastOp=<label>` line and
+/// records the worst gap in the ring file. A timeout guard cannot
+/// interrupt a synchronous Dart block — this probe measures it after
+/// the fact, and never pretends otherwise.
 ///
 /// 1.6.45 I1: main() holds the early-read snapshot in memory AND
 /// persists it to `main_thread_watchdog.prev.json`, so a later export
@@ -421,20 +421,27 @@ class MainThreadWatchdog {
   /// count, and the longest reported is the worst lateness. A healthy
   /// 2 s heartbeat (gap=2000ms) counts as nothing; a 6.1 s gap is a
   /// 4.1 s block.
+  /// 1.6.57 F11: the emitted line carries `late=<ms>` between `gap=`
+  /// and `lastOp=` — the old regex never matched a current-format
+  /// line, so every report said "UI blocks: none recorded". The
+  /// regex reads the emitted lateness when present (old-format lines
+  /// without it still count, computed from the gap).
   static String summarizeGapLines(String logsText) {
     var count = 0;
     int? worst;
     String? worstOp;
     for (final line in logsText.split('\n')) {
-      final match = RegExp(r'WATCHDOG long-task gap=(\d+)ms lastOp=(\S+)').firstMatch(line);
+      final match = RegExp(r'WATCHDOG long-task gap=(\d+)ms(?: late=(\d+)ms)? lastOp=(\S+)').firstMatch(line);
       if (match == null) continue;
       final gapMs = int.tryParse(match.group(1)!) ?? 0;
-      final latenessMs = latenessMsForGap(gapMs);
+      final latenessMs = match.group(2) == null
+          ? latenessMsForGap(gapMs)
+          : int.tryParse(match.group(2)!) ?? latenessMsForGap(gapMs);
       if (latenessMs <= longTaskGapThresholdMs) continue;
       count++;
       if (worst == null || latenessMs > worst) {
         worst = latenessMs;
-        worstOp = match.group(2);
+        worstOp = match.group(3);
       }
     }
     if (count == 0) return 'UI blocks: none recorded';

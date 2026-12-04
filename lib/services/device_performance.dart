@@ -356,10 +356,19 @@ class DevicePerformance {
       };
 
   /// Short-EPG fan-out (L-28): parallel `getShortEpg` calls per
-  /// flush — 1 on T0–T1, 2 on T2–T3, 4 on T4.
+  /// flush — 1 on T0, 2 on T1–T3, 4 on T4.
+  /// 1.6.57 F9: tier low rises 1 → 2. A fan-out of 1 serialized every
+  /// short-EPG call behind a 26-deep queue while each row's timeout
+  /// is 10 s, so rows at the back of the queue timed out before their
+  /// call even started. Two in flight, still paced 200 ms apart, is
+  /// at most ~5 starts/s — under the panel's 6–8 req/s flood limit —
+  /// and survival stays at 1 (its single connection is thinnest).
+  /// Residual queue growth remains (a launch bursts ~8/s against a
+  /// ~5/s drain, bounded by the 26-deep budget plus F3/F5), and the
+  /// device proof is still owed — see the 1.6.57 report.
   static int get shortEpgFanOut => switch (currentTier) {
-        DeviceTier.survival || DeviceTier.low => 1,
-        DeviceTier.standard || DeviceTier.mid => 2,
+        DeviceTier.survival => 1,
+        DeviceTier.low || DeviceTier.standard || DeviceTier.mid => 2,
         DeviceTier.full => 4,
       };
 

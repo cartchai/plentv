@@ -727,6 +727,54 @@ class IptvEpgSourcesStore {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_validatorsKey);
   }
+
+  String get _lastDownloadShaKey => 'iptv_epg_feed_last_download_sha:$connectionId';
+
+  /// The SHA-256 of the last successfully downloaded feed per
+  /// [cacheKey] (1.6.57 F0): the in-memory `_lastFeedDownloads` map
+  /// is empty after a restart, so a warm-start re-parse could never
+  /// rebuild the row store (it needs the download's SHA to stamp the
+  /// build). Persisted here, next to the validators table it mirrors,
+  /// so a warm start rebuilds the store for the generation it serves.
+  /// A 304 never overwrites it — the content is unchanged, so the
+  /// stored SHA still describes the persisted file.
+  Future<String?> loadLastDownloadSha(String cacheKey) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_lastDownloadShaKey);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return null;
+      final value = decoded[cacheKey];
+      return value is String ? value : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Store the SHA-256 of the feed just downloaded for [cacheKey].
+  Future<void> saveLastDownloadSha(String cacheKey, String sha256) async {
+    final prefs = await SharedPreferences.getInstance();
+    Map<String, dynamic> all = {};
+    try {
+      final raw = prefs.getString(_lastDownloadShaKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) all = Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {
+      // A corrupt table reads as empty; the save below replaces it.
+    }
+    all[cacheKey] = sha256;
+    await prefs.setString(_lastDownloadShaKey, jsonEncode(all));
+  }
+
+  /// Forget every stored last-download SHA (Clear guide): the feed
+  /// file and its row store are gone with it.
+  Future<void> clearLastDownloadSha() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_lastDownloadShaKey);
+  }
 }
 
 /// Why a channel has no EPG (the "Channels without guide" grouping, and
@@ -874,6 +922,11 @@ class IptvEpgMatchTiers {
   /// the same reason — the dialog says which guess filled the row.
   final int nationalGuess;
 
+  /// 1.6.57 F10: channels filled by the single-shared-word guess
+  /// ('name-guess-word'). Kept apart from [name] for the same reason
+  /// as the other guesses — the dialog says which guess filled the row.
+  final int wordGuess;
+
   final int ambiguous;
   final int foreign;
   final int noTvgId;
@@ -895,6 +948,7 @@ class IptvEpgMatchTiers {
     this.nameLoose = 0,
     this.affiliateGuess = 0,
     this.nationalGuess = 0,
+    this.wordGuess = 0,
     this.ambiguous = 0,
     this.foreign = 0,
     this.noTvgId = 0,
@@ -912,6 +966,7 @@ class IptvEpgMatchTiers {
         nameLoose = 0,
         affiliateGuess = 0,
         nationalGuess = 0,
+        wordGuess = 0,
         ambiguous = 0,
         foreign = 0,
         noTvgId = 0,
@@ -922,7 +977,7 @@ class IptvEpgMatchTiers {
         none = 0;
 
   /// Channels that got a guide, by any tier.
-  int get matched => manual + tvgId + name + nameLoose + affiliateGuess + nationalGuess;
+  int get matched => manual + tvgId + name + nameLoose + affiliateGuess + nationalGuess + wordGuess;
 
   /// Channels that got no guide, for any reason.
   int get unmatched => ambiguous + foreign + noTvgId + tvgIdNotInFeed + matchedButNoProgrammes + none;
@@ -1164,6 +1219,11 @@ enum IptvEpgFeedOutcomeKind {
   /// it never downloaded, and will retry when playback stops.
   deferred,
 
+  /// The feed was already fresh (1.6.57 F2): the row store was built
+  /// within the update interval, so Update now skipped the download
+  /// instead of re-fetching a feed that just landed.
+  skippedFresh,
+
   /// Any other failure (reason carries the detail).
   failed,
 }
@@ -1265,6 +1325,7 @@ String epgFeedOutcomeLine(IptvEpgFeedOutcome outcome, int channelsTotal) {
     IptvEpgFeedOutcomeKind.denied => t.iptv.epgFeedOutcomeDenied(source: outcome.sourceName),
     IptvEpgFeedOutcomeKind.notAnswering => t.iptv.epgFeedOutcomeNotAnswering(source: outcome.sourceName),
     IptvEpgFeedOutcomeKind.deferred => t.iptv.epgFeedOutcomeDeferred(source: outcome.sourceName),
+    IptvEpgFeedOutcomeKind.skippedFresh => t.iptv.epgFeedOutcomeSkippedFresh(source: outcome.sourceName),
     IptvEpgFeedOutcomeKind.failed => t.iptv.epgFeedOutcomeFailed(source: outcome.sourceName, reason: outcome.reason ?? ''),
   };
 }

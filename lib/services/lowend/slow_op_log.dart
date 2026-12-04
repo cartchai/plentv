@@ -36,6 +36,9 @@ class SlowOpLog {
   /// Per-operation threshold in milliseconds.
   static const Map<String, int> thresholdsMs = {
     'feed-parse': 5000,
+    // 1.6.57 F7: the feed download drain (tee + SHA) — chunked with
+    // yields, but still logged when a slow link keeps it over 5 s.
+    'feed-download': 5000,
     'sync-type': 10000,
     'hub-load': 5000,
     'fts-query': 500,
@@ -44,6 +47,11 @@ class SlowOpLog {
     'updater-chunk-gap': 120000,
     'guide-materialize': 5000,
     'epg-sweep-pass': 100,
+    // 1.6.57 F8: the guide channel-index build and the unfetched
+    // scan — chunked with yields, but still logged when a full pass
+    // over the Trex-scale list clears 100 ms.
+    'guide-channel-index': 100,
+    'epg-unfetched-scan': 100,
     'search-filter': 100,
     'preview-tune': 5000,
     'assign-candidates': 100,

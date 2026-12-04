@@ -1376,9 +1376,13 @@ class GuideTabState extends State<GuideTab>
   /// the visible ones plus cache extent — ever fetch. A fetch in flight is
   /// never duplicated, and a completed fetch merges its programs into the
   /// indexed grid state so rows, focus and search all see them.
-  void _ensureIptvEpg(LiveTvChannel channel, {bool force = false}) {
+  /// Start the EPG fetch for [channel] (unless it is already loaded,
+  /// in flight, or failed). Returns true only when a fetch actually
+  /// started (1.6.57 F3, mirrored from the cable-box guide): the sweep
+  /// counts real starts, so a refused start is not counted as started.
+  bool _ensureIptvEpg(LiveTvChannel channel, {bool force = false}) {
     final support = _iptvSupportFor(channel);
-    if (support == null) return;
+    if (support == null) return false;
     // 1.2.15 R5: a row that builds subscribes this tab to its
     // support's guide-version notifier, so a bump while the guide is
     // open rebuilds the rows (covers supports whose channels arrived
@@ -1408,11 +1412,11 @@ class GuideTabState extends State<GuideTab>
       // 1.6.44 F8: a whole-guide bump is the T2 trigger — name it.
       appLogger.i('GuideTab: EPG version bump (server $serverId), clearing per-channel state');
     }
-    if (_iptvEpgLoaded.contains(scopeKey) || _iptvEpgInFlight.contains(scopeKey)) return;
+    if (_iptvEpgLoaded.contains(scopeKey) || _iptvEpgInFlight.contains(scopeKey)) return false;
     // A failed channel stays failed for this window (its row shows a
     // retry state — tap to retry); a window change or cache bust clears
     // the failure via [_resetIptvEpgState].
-    if (_iptvEpgFailed.contains(scopeKey)) return;
+    if (_iptvEpgFailed.contains(scopeKey)) return false;
 
     _iptvEpgInFlight.add(scopeKey);
     // 1.2.18 C-8: the loading bar listens to this notifier directly —
@@ -1557,6 +1561,7 @@ class GuideTabState extends State<GuideTab>
             unawaited(_refreshStaleGuideStamp());
           }),
     );
+    return true;
   }
 
   /// Reset per-channel IPTV EPG state (window change or full reload).
@@ -1644,6 +1649,15 @@ class GuideTabState extends State<GuideTab>
     _epgSweepIdleTimer = Timer(_epgSweepIdleDelay, _runEpgSweepPass);
   }
 
+  /// 1.6.57 F4: a single long-delay re-arm for the fail-fast gates —
+  /// the feed-failure gate re-arms after the negative-cache window,
+  /// the feed-loading gate after 30 s. The plain 2 s re-arm would
+  /// spin the sweep against a feed that cannot answer yet.
+  void _scheduleEpgSweepDelayed(Duration delay) {
+    _epgSweepIdleTimer?.cancel();
+    _epgSweepIdleTimer = Timer(delay, _runEpgSweepPass);
+  }
+
   bool _hasUnfetchedEpgChannels() {
     for (final channel in widget.channels) {
       if (_iptvSupportFor(channel) == null) continue;
@@ -1686,6 +1700,27 @@ class GuideTabState extends State<GuideTab>
   Future<bool> _isAnyIptvSupportIn403Cooldown() async {
     for (final support in _visibleIptvSupports()) {
       if (await support.isIn403Cooldown) return true;
+    }
+    return false;
+  }
+
+  /// 1.6.57 F4: true when any visible IPTV support's feed failed
+  /// recently (inside the negative-cache TTL) with no cached guide
+  /// to serve — the sweep's fail-fast gate (mirrored from the
+  /// cable-box guide).
+  bool _isAnyFeedFailedRecently() {
+    for (final support in _visibleIptvSupports()) {
+      if (support.isFeedFailedRecentlyWithoutCachedGuide) return true;
+    }
+    return false;
+  }
+
+  /// 1.6.57 F4: true when any visible IPTV support has a feed load
+  /// still in flight (download or parse) — the sweep's
+  /// parse-in-flight gate (mirrored from the cable-box guide).
+  bool _isAnyFeedLoadInFlight() {
+    for (final support in _visibleIptvSupports()) {
+      if (support.hasInFlightFeedLoad) return true;
     }
     return false;
   }
@@ -1793,6 +1828,41 @@ class GuideTabState extends State<GuideTab>
     // State. The blocked branches above check mounted inside their
     // own blocks; this covers the open-breaker path.
     if (!mounted) return;
+    // 1.6.57 F4: the feed already failed recently — mirror of the
+    // cable-box gate: skip the pass and re-arm after the
+    // negative-cache window instead of grinding channel by channel.
+    if (_isAnyFeedFailedRecently()) {
+      if (!mounted) return;
+      EpgCadenceLog.recordSweepPass(
+        pass: _epgSweepPassesDone + 1,
+        started: 0,
+        skippedLoaded: 0,
+        skippedFailed: 0,
+        skippedInFlight: 0,
+        blockedByPlayback: false,
+        blockedByFeedFailure: true,
+      );
+      _scheduleEpgSweepDelayed(const Duration(seconds: 60));
+      return;
+    }
+    // 1.6.57 F4: a feed is still loading (download or parse) — rows
+    // joining it would wait on the parse; skip the pass, re-arm in
+    // 30 s, and log the block. No pass is consumed.
+    if (_isAnyFeedLoadInFlight()) {
+      if (!mounted) return;
+      EpgCadenceLog.recordSweepPass(
+        pass: _epgSweepPassesDone + 1,
+        started: 0,
+        skippedLoaded: 0,
+        skippedFailed: 0,
+        skippedInFlight: 0,
+        blockedByPlayback: false,
+        blockedByFeedLoading: true,
+      );
+      _scheduleEpgSweepDelayed(const Duration(seconds: 30));
+      return;
+    }
+    if (!mounted) return;
     // 1.6.49: favourites first — the sweep starts the favourite rows'
     // fetches before any non-favourite's, so the rows the user cares
     // about fill in first. Stable within each half: the existing list
@@ -1843,9 +1913,11 @@ class GuideTabState extends State<GuideTab>
           _iptvEpgLoaded.remove(scopeKey);
           _iptvEpgLoadedEmpty.remove(scopeKey);
           _mergedProgramsCache.remove(scopeKey);
-          _ensureIptvEpg(channel, force: true);
-          started++;
-          startedKeys.add(scopeKey);
+          // 1.6.57 F3: count only a real start.
+          if (_ensureIptvEpg(channel, force: true)) {
+            started++;
+            startedKeys.add(scopeKey);
+          }
           continue;
         }
         skippedLoaded++;
@@ -1860,9 +1932,11 @@ class GuideTabState extends State<GuideTab>
         continue;
       }
       if (_iptvSupportFor(channel) == null) continue;
-      _ensureIptvEpg(channel);
-      started++;
-      startedKeys.add(scopeKey);
+      // 1.6.57 F3: count only a real start.
+      if (_ensureIptvEpg(channel)) {
+        started++;
+        startedKeys.add(scopeKey);
+      }
     }
     _epgSweepPassesDone++;
     // 1.3.24 §67 F5: every pass logs — a pass that finds nothing to

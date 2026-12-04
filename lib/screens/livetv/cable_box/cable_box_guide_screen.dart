@@ -235,6 +235,10 @@ class _EpgCompletionRecord {
     required this.support,
     required this.requestStart,
     required this.requestEnd,
+    // 1.6.57 F10: whether the fetch consulted the XMLTV feed — the
+    // provenance log tells "feed asked and empty" from "feed never
+    // loaded yet" with this.
+    this.feedConsulted = false,
   }) : error = null,
        refused = false,
        isCancellation = false;
@@ -249,7 +253,8 @@ class _EpgCompletionRecord {
        superseded = false,
        support = null,
        requestStart = null,
-       requestEnd = null;
+       requestEnd = null,
+       feedConsulted = false;
 
   final String scopeKey;
   final String channelKey;
@@ -261,6 +266,7 @@ class _EpgCompletionRecord {
   final Object? error;
   final bool refused;
   final bool isCancellation;
+  final bool feedConsulted;
 
   bool get isFailure => error != null;
 }
@@ -374,6 +380,17 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   bool _isLoading = true;
   bool _hasLoadedOnce = false;
   int _programLoadGeneration = 0;
+
+  /// Generation of the latest didUpdateWidget re-index (1.6.57 F8):
+  /// a re-index that lands after a newer one started is stale and
+  /// must not overwrite the newer scope map.
+  int _reindexGeneration = 0;
+
+  /// Serializes the EPG completion flushes (1.6.57 F8): the batcher
+  /// fires onFlush without awaiting, so a second flush could
+  /// otherwise apply before the first — records must apply in
+  /// arrival order. Each flush awaits the previous flush's future.
+  Future<void> _epgFlushChain = Future.value();
 
   final Set<String> _iptvEpgInFlight = {};
   final Set<String> _iptvEpgLoaded = {};
@@ -893,8 +910,18 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       // unrelated breadcrumb.
       MainThreadWatchdog.instance.note('guide-reindex');
       final reindexWatch = Stopwatch()..start();
-      _programsByChannelScope = _indexProgramsByChannel(_programs, widget.channels);
-      SlowOpLog.instance.record('guide-reindex', reindexWatch.elapsedMilliseconds);
+      // 1.6.57 F8: the re-index is chunked async now — it applies when
+      // it lands, only if no newer re-index started since (a second
+      // channel change while the first still indexes must win).
+      final reindexGeneration = ++_reindexGeneration;
+      unawaited(
+        _indexProgramsByChannel(_programs, widget.channels).then((indexed) {
+          if (!mounted || reindexGeneration != _reindexGeneration) return;
+          _programsByChannelScope = indexed;
+          SlowOpLog.instance.record('guide-reindex', reindexWatch.elapsedMilliseconds);
+          _dataVersionNotifier.value++;
+        }),
+      );
       _epgSweepPassesDone = 0;
       _scheduleEpgSweep();
       // 1.6.44 F8: name the trigger in the debug log — a re-index here
@@ -921,6 +948,17 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   /// not reset the passes already done.
   @visibleForTesting
   int get debugEpgSweepPassesDone => _epgSweepPassesDone;
+
+  /// Test-only window-drift simulation (1.6.57 F12): move the grid
+  /// window 7 h into the past, so the next tab return
+  /// ([resumeEpgSweep]) sees now outside the window and takes the
+  /// drift path ([_jumpToNow] → [_loadPrograms]). Real time cannot
+  /// pass 7 h inside a test; the shift is the drift.
+  @visibleForTesting
+  void debugShiftWindowIntoPastForTesting() {
+    _gridStart = _gridStart.subtract(const Duration(hours: 7));
+    _gridEnd = _gridEnd.subtract(const Duration(hours: 7));
+  }
 
   @override
   void dispose() {
@@ -1122,7 +1160,11 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       );
 
       if (!_isCurrentProgramLoad(loadGeneration)) return;
-      final programsByChannelScope = _indexProgramsByChannel(allPrograms, widget.channels);
+      // 1.6.57 F8: the re-index is chunked async now — and timed here
+      // too (didUpdateWidget times its own call; this is the load path).
+      final reindexWatch = Stopwatch()..start();
+      final programsByChannelScope = await _indexProgramsByChannel(allPrograms, widget.channels);
+      SlowOpLog.instance.record('guide-reindex', reindexWatch.elapsedMilliseconds);
 
       setState(() {
         _programs = allPrograms;
@@ -1152,16 +1194,26 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     }
   }
 
-  Map<String, List<LiveTvProgram>> _indexProgramsByChannel(List<LiveTvProgram> programs, List<LiveTvChannel> channels) {
+  /// Chunked re-index (1.6.57 F8): the sync version blocked the main
+  /// isolate for the whole flat programme list plus every channel's
+  /// match + sort. Yields every 2000 programmes / channels so frames
+  /// and timers stay live while a Trex-scale list re-indexes.
+  Future<Map<String, List<LiveTvProgram>>> _indexProgramsByChannel(
+    List<LiveTvProgram> programs,
+    List<LiveTvChannel> channels,
+  ) async {
     final programsByIdentifier = <String, List<LiveTvProgram>>{};
+    var scanned = 0;
     for (final program in programs) {
+      if (++scanned % 2000 == 0) await Future.delayed(Duration.zero);
       final identifier = program.channelIdentifier?.trim();
       if (identifier == null || identifier.isEmpty) continue;
       (programsByIdentifier[identifier] ??= []).add(program);
     }
 
     final indexed = <String, List<LiveTvProgram>>{};
-    for (final channel in channels) {
+    for (var i = 0; i < channels.length; i++) {
+      final channel = channels[i];
       final candidates = <LiveTvProgram>{};
       candidates.addAll(programsByIdentifier[channel.key] ?? const []);
       final identifier = channel.identifier;
@@ -1171,6 +1223,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       final matching = candidates.where((program) => liveTvProgramMatchesChannel(program, channel)).toList()
         ..sort((a, b) => (a.beginsAt ?? 0).compareTo(b.beginsAt ?? 0));
       indexed[liveTvChannelScopeKey(channel)] = matching;
+      if ((i + 1) % 2000 == 0) await Future.delayed(Duration.zero);
     }
     return indexed;
   }
@@ -1311,9 +1364,14 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     }
   }
 
-  void _ensureIptvEpg(LiveTvChannel channel, {bool force = false}) {
+  /// Start the EPG fetch for [channel] (unless it is already loaded,
+  /// in flight, failed, or the shared in-flight budget is full).
+  /// Returns true only when a fetch actually started (1.6.57 F3): the
+  /// sweep counts real starts, so a budget-refused start is not
+  /// counted as started.
+  bool _ensureIptvEpg(LiveTvChannel channel, {bool force = false}) {
     final support = _iptvSupportFor(channel);
-    if (support == null) return;
+    if (support == null) return false;
     _subscribeIptvEpgVersion(support);
     final scopeKey = liveTvChannelScopeKey(channel);
     final serverId = channel.serverId;
@@ -1336,12 +1394,12 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       // 1.6.44 F8: a whole-guide bump is the T2 trigger — name it.
       appLogger.i('CableBox guide: EPG version bump (server $serverId), clearing per-channel state');
     }
-    if (_iptvEpgLoaded.contains(scopeKey) || _iptvEpgInFlight.contains(scopeKey)) return;
-    if (_iptvEpgFailed.contains(scopeKey)) return;
+    if (_iptvEpgLoaded.contains(scopeKey) || _iptvEpgInFlight.contains(scopeKey)) return false;
+    if (_iptvEpgFailed.contains(scopeKey)) return false;
     // 1.6.45 F5: the shared in-flight budget (see `_epgMaxInFlight`).
     // A start refused by the budget is silent — the sweep's next
     // pass (or the next visible-row build) retries once a slot frees.
-    if (_iptvEpgInFlight.length >= _epgMaxInFlight) return;
+    if (_iptvEpgInFlight.length >= _epgMaxInFlight) return false;
 
     _iptvEpgInFlight.add(scopeKey);
     final requestStart = _gridStart;
@@ -1375,11 +1433,25 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                 support: support,
                 requestStart: requestStart,
                 requestEnd: requestEnd,
+                // 1.6.57 F10: read now (arrival) — the feed may land
+                // between the fetch and the flush.
+                feedConsulted: support.feedConsultedForChannel(channel.key),
               ),
             );
           })
           .catchError((Object e) async {
             if (!mounted) return;
+            // 1.6.57 F5: a 10 s timeout while the feed is still loading
+            // is NOT a failure — the row was waiting on the parse, not
+            // on a dead panel. Leave it loading: drop it from the
+            // in-flight set (so the sweep retries it) without filing a
+            // failure record. The feed landing bumps the EPG version,
+            // which re-arms the sweep; the sweep is the backstop.
+            if (e is TimeoutException && support.hasInFlightFeedLoad) {
+              appLogger.i('CableBox guide: EPG fetch for $scopeKey timed out while the feed is still loading — row stays loading');
+              _iptvEpgInFlight.remove(scopeKey);
+              return;
+            }
             // 1.6.45 I11: a fetch that hit the 10 s timeout lands here
             // as a TimeoutException — say so, then let the existing
             // failed-marking below run (the row fails, it never hangs).
@@ -1404,6 +1476,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
             );
           }),
     );
+    return true;
   }
 
   /// 1.6.45 F5: apply a burst of fetch outcomes in one setState + one
@@ -1414,8 +1487,32 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   /// map and stale-kept set as earlier records in the batch updated
   /// them, so a repeated channel in one burst behaves as if its
   /// completions had landed one after another.
-  void _flushEpgCompletions(List<_EpgCompletionRecord> records) {
+  ///
+  /// 1.6.57 F8: the flush is async and serialized ([_epgFlushChain]):
+  /// the `_programs` rebuild is chunked with yields (a 260k-list
+  /// rebuild used to block the main isolate whole), and a second
+  /// flush awaits the first so records still apply in arrival order.
+  Future<void> _flushEpgCompletions(List<_EpgCompletionRecord> records) async {
     if (!mounted || records.isEmpty) return;
+    final previous = _epgFlushChain;
+    final completer = Completer<void>();
+    _epgFlushChain = completer.future;
+    await previous;
+    try {
+      if (!mounted) return;
+      await _flushEpgCompletionsLocked(records);
+    } finally {
+      completer.complete();
+    }
+  }
+
+  /// The flush body, run with the chain held (see
+  /// [_flushEpgCompletions]): records apply in arrival order and no
+  /// second flush interleaves.
+  Future<void> _flushEpgCompletionsLocked(List<_EpgCompletionRecord> records) async {
+    // 1.6.57 F11: name the flush in the watchdog line — a stall inside
+    // it names this step, not the last unrelated breadcrumb.
+    MainThreadWatchdog.instance.note('epg-completion-flush');
     // Accumulate the batch's scope-map and programme updates; both
     // are applied once, inside the single setState below.
     final newScope = Map<String, List<LiveTvProgram>>.of(_programsByChannelScope);
@@ -1465,15 +1562,22 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     // is clean. A single `.where` pass drops the old `epg:`
     // programmes for every changed channel, then all their new
     // programmes are appended.
+    // 1.6.57 F8: the rebuild is chunked with yields — the old single
+    // pass blocked the main isolate for the whole 260k list.
     List<LiveTvProgram>? rebuiltPrograms;
     if (changedPrograms.isNotEmpty) {
       final scanWatch = Stopwatch()..start();
-      rebuiltPrograms = [
-        ..._programs.where(
-          (p) => !(changedPrograms.containsKey(p.channelIdentifier) && (p.key?.startsWith('epg:') ?? false)),
-        ),
-        for (final programs in changedPrograms.values) ...programs,
-      ];
+      rebuiltPrograms = <LiveTvProgram>[];
+      var scanned = 0;
+      for (final p in _programs) {
+        if (!(changedPrograms.containsKey(p.channelIdentifier) && (p.key?.startsWith('epg:') ?? false))) {
+          rebuiltPrograms.add(p);
+        }
+        if (++scanned % 50000 == 0) await Future.delayed(Duration.zero);
+      }
+      for (final programs in changedPrograms.values) {
+        rebuiltPrograms.addAll(programs);
+      }
       SlowOpLog.instance.record('epg-completion-scan', scanWatch.elapsedMilliseconds);
     }
     var rearmSweep = false;
@@ -1528,10 +1632,13 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       final provenanceKey = '${record.scopeKey}@${requestStart.millisecondsSinceEpoch}';
       if (!_epgProvenanceLogged.add(provenanceKey)) continue;
       if (record.programs.isEmpty) {
+        // 1.6.57 F10: say honestly whether the feed was even asked —
+        // short-EPG answering outside the window while the feed was
+        // never loaded is not "both empty".
         appLogger.i(
           'CableBox EPG ${record.channelKey}: no programmes in window '
           '${requestStart.toIso8601String()}–${requestEnd.toIso8601String()} '
-          '(short-EPG and feed both empty)',
+          '${record.feedConsulted ? '(short-EPG and feed both empty)' : '(short-EPG empty; feed not yet loaded)'}',
         );
       } else {
         final keys = record.programs.map((p) => p.key ?? '?').join(', ');
@@ -1660,8 +1767,19 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     }
   }
 
-  bool _hasUnfetchedEpgChannels() {
-    for (final channel in _filteredChannels) {
+  /// Chunked unfetched scan (1.6.57 F8): the sync version walked all
+  /// filtered channels (17k at Trex scale) on the main isolate. Yields
+  /// every 2000 channels; early-returns on the first unfetched row,
+  /// as before.
+  Future<bool> _hasUnfetchedEpgChannels() async {
+    // 1.6.57 F11: the full scan is a named slow op (threshold 100 ms)
+    // — an early-true return is fast by construction, so only the
+    // full walk (everything already fetched) records.
+    final scanWatch = Stopwatch()..start();
+    final channels = _filteredChannels;
+    for (var i = 0; i < channels.length; i++) {
+      final channel = channels[i];
+      if ((i + 1) % 2000 == 0) await Future.delayed(Duration.zero);
       if (_iptvSupportFor(channel) == null) continue;
       final scopeKey = liveTvChannelScopeKey(channel);
       if (_iptvEpgInFlight.contains(scopeKey) || _iptvEpgFailed.contains(scopeKey)) continue;
@@ -1679,6 +1797,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       }
       return true;
     }
+    SlowOpLog.instance.record('epg-unfetched-scan', scanWatch.elapsedMilliseconds);
     return false;
   }
 
@@ -1705,6 +1824,17 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   bool _isAnyFeedFailedRecently() {
     for (final support in _visibleIptvSupports()) {
       if (support.isFeedFailedRecentlyWithoutCachedGuide) return true;
+    }
+    return false;
+  }
+
+  /// 1.6.57 F4: true when any visible IPTV support has a feed load
+  /// still in flight (download or parse) — the sweep's parse-in-flight
+  /// gate (mirrors the support's
+  /// [IptvLiveTvSupport.hasInFlightFeedLoad]).
+  bool _isAnyFeedLoadInFlight() {
+    for (final support in _visibleIptvSupports()) {
+      if (support.hasInFlightFeedLoad) return true;
     }
     return false;
   }
@@ -1807,6 +1937,27 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       _scheduleEpgSweepDelayed(const Duration(seconds: 60));
       return;
     }
+    // 1.6.57 F4: a feed is still loading (download or parse) — rows
+    // joining it would hit the 10 s timeout and fail (F5 covers the
+    // timeout itself, but the sweep must not burn a pass starting rows
+    // that cannot answer yet). Skip the pass, re-arm in 30 s, and log
+    // the block so the cadence log names it. No pass is consumed.
+    // While playing, cache-only rows serve from the persisted cache
+    // and are not blocked by a feed in flight.
+    if (!cacheOnly && _isAnyFeedLoadInFlight()) {
+      if (!mounted) return;
+      EpgCadenceLog.recordSweepPass(
+        pass: _epgSweepPassesDone + 1,
+        started: 0,
+        skippedLoaded: 0,
+        skippedFailed: 0,
+        skippedInFlight: 0,
+        blockedByPlayback: false,
+        blockedByFeedLoading: true,
+      );
+      _scheduleEpgSweepDelayed(const Duration(seconds: 30));
+      return;
+    }
     if (!mounted) return;
     // 1.6.45 I10: time the pass's synchronous section (the scan over
     // the filtered channels + the per-row fetch starts). Threshold
@@ -1873,17 +2024,23 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
               _iptvEpgLoadedEmptyRetried.add(scopeKey);
               _iptvEpgLoaded.remove(scopeKey);
               _iptvEpgLoadedEmpty.remove(scopeKey);
-              _ensureIptvEpg(channel);
-              started++;
-              startedKeys.add(scopeKey);
+              // 1.6.57 F3: count only a real start — a budget refusal
+              // leaves the row unfetched for the next pass.
+              if (_ensureIptvEpg(channel)) {
+                started++;
+                startedKeys.add(scopeKey);
+              }
               continue;
             }
             _iptvEpgLoadedEmptyRetried.add(scopeKey);
             _iptvEpgLoaded.remove(scopeKey);
             _iptvEpgLoadedEmpty.remove(scopeKey);
-            _ensureIptvEpg(channel, force: true);
-            started++;
-            startedKeys.add(scopeKey);
+            // 1.6.57 F3: count only a real start — a budget refusal
+            // leaves the row unfetched for the next pass.
+            if (_ensureIptvEpg(channel, force: true)) {
+              started++;
+              startedKeys.add(scopeKey);
+            }
             continue;
           }
           skippedLoaded++;
@@ -1915,9 +2072,12 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
             continue;
           }
         }
-        _ensureIptvEpg(channel);
-        started++;
-        startedKeys.add(scopeKey);
+        // 1.6.57 F3: count only a real start — a budget refusal leaves
+        // the row unfetched for the next pass.
+        if (_ensureIptvEpg(channel)) {
+          started++;
+          startedKeys.add(scopeKey);
+        }
       }
       if (started >= _epgSweepChannelsPerPass) break;
     }
@@ -1934,7 +2094,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       cacheOnly: cacheOnly,
       startedKeys: startedKeys,
     );
-    if (_epgSweepPassesDone < _epgSweepMaxPasses && _hasUnfetchedEpgChannels()) {
+    if (_epgSweepPassesDone < _epgSweepMaxPasses && await _hasUnfetchedEpgChannels()) {
       // 1.6.46 L4: while playing, a cache-only pass that started
       // nothing found nothing servable — do not spin the 2 s timer
       // on it. The playback-stop listener re-arms (see

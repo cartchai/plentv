@@ -113,7 +113,15 @@ class EpgCadenceLog {
     bool blockedByHidden = false,
     // 1.6.56: the pass found the feed already known-failed and started
     // nothing (the #44 50x burst) — distinct from a 403 refusal.
+    // 1.6.57 F4: the two feed gates are ALWAYS printed (true or false),
+    // so a normal pass reports the evaluation instead of silence — the
+    // old format appended `blockedByFeedFailure=true` only when true,
+    // so a pass that never evaluated the gate read the same as one
+    // that evaluated it and found nothing.
     bool blockedByFeedFailure = false,
+    // 1.6.57 F4: the pass found a feed still loading (download or
+    // parse) and started nothing instead of timing rows out against it.
+    bool blockedByFeedLoading = false,
     // 1.6.46 L1: the pass ran while the preview plays, starting only
     // rows the persisted cache can serve (no network).
     bool cacheOnly = false,
@@ -126,7 +134,7 @@ class EpgCadenceLog {
     List<String> startedKeys = const [],
   }) {
     final line =
-        'EPG-CADENCE sweep pass=$pass started=$started skippedLoaded=$skippedLoaded skippedFailed=$skippedFailed skippedInFlight=$skippedInFlight blockedByPlayback=$blockedByPlayback blockedByRefusal=$blockedByRefusal blockedByHidden=$blockedByHidden cacheOnly=$cacheOnly${startedKeys.isEmpty ? '' : ' startedKeys=${startedKeys.join(',')}'}${blockedByFeedFailure ? ' blockedByFeedFailure=true' : ''}';
+        'EPG-CADENCE sweep pass=$pass started=$started skippedLoaded=$skippedLoaded skippedFailed=$skippedFailed skippedInFlight=$skippedInFlight blockedByPlayback=$blockedByPlayback blockedByRefusal=$blockedByRefusal blockedByHidden=$blockedByHidden cacheOnly=$cacheOnly${startedKeys.isEmpty ? '' : ' startedKeys=${startedKeys.join(',')}'} blockedByFeedFailure=$blockedByFeedFailure blockedByFeedLoading=$blockedByFeedLoading';
     try {
       appLogger.i(line);
     } catch (_) {

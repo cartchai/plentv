@@ -5060,6 +5060,14 @@ class Translations$about$en {
 		'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
 		'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
 	];
+	List<String> get changelog2376 => [
+		'Fixed: the guide now fills almost instantly when you open it — a warm start serves the saved guide right away instead of waiting for a fresh download.',
+		'Fixed: Update now no longer re-downloads the guide minutes after it was just loaded.',
+		'Fixed: guide rows no longer show \'Guide couldn\'t load\' while the programme feed is still loading — they wait and fill in when it lands.',
+		'Fixed: more channels now show guide data, with a new name-word match for channels that have no guide id.',
+		'Fixed: the guide fills faster on Fire TV Stick, with more guide requests running at once.',
+		'Fixed: coming back to the guide no longer reloads everything from scratch.',
+	];
 	List<String> get changelog2375 => [
 		'Fixed: the guide no longer freezes while it rebuilds the channel list or reloads the programme guide — the heavy work is chunked, and the channel list survives a memory-pressure trim instead of being rebuilt from scratch.',
 		'Fixed: when the programme feed has just failed, the guide stops grinding through every channel and waits instead of logging the same failure fifty times.',
@@ -8358,8 +8366,8 @@ class Translations$iptv$en {
 	/// en: 'Download finished — the new programmes will appear when the guide reloads'
 	String get epgUpdateNowDownloadFinished => 'Download finished — the new programmes will appear when the guide reloads';
 
-	/// en: 'Match breakdown — manual: ${manual}, tvg-id: ${tvgId}, name: ${name}, loose name: ${loose}, affiliate guess: ${affiliate}, national guess: ${national}'
-	String epgReloadMatchBreakdown({required Object manual, required Object tvgId, required Object name, required Object loose, required Object affiliate, required Object national}) => 'Match breakdown — manual: ${manual}, tvg-id: ${tvgId}, name: ${name}, loose name: ${loose}, affiliate guess: ${affiliate}, national guess: ${national}';
+	/// en: 'Match breakdown — manual: ${manual}, tvg-id: ${tvgId}, name: ${name}, loose name: ${loose}, affiliate guess: ${affiliate}, national guess: ${national}, word guess: ${word}'
+	String epgReloadMatchBreakdown({required Object manual, required Object tvgId, required Object name, required Object loose, required Object affiliate, required Object national, required Object word}) => 'Match breakdown — manual: ${manual}, tvg-id: ${tvgId}, name: ${name}, loose name: ${loose}, affiliate guess: ${affiliate}, national guess: ${national}, word guess: ${word}';
 
 	/// en: 'No match — ambiguous: ${ambiguous}, foreign: ${foreign}, no tvg-id: ${noTvgId}, tvg-id not in feed: ${tvgIdNotInFeed}, matched but no programmes: ${matchedButNoProgrammes}'
 	String epgReloadUnmatchedBreakdown({required Object ambiguous, required Object foreign, required Object noTvgId, required Object tvgIdNotInFeed, required Object matchedButNoProgrammes}) => 'No match — ambiguous: ${ambiguous}, foreign: ${foreign}, no tvg-id: ${noTvgId}, tvg-id not in feed: ${tvgIdNotInFeed}, matched but no programmes: ${matchedButNoProgrammes}';
@@ -8513,6 +8521,9 @@ class Translations$iptv$en {
 
 	/// en: '${source}: waiting — will load when playback stops'
 	String epgFeedOutcomeDeferred({required Object source}) => '${source}: waiting — will load when playback stops';
+
+	/// en: '${source}: already fresh — guide loaded recently, no download needed'
+	String epgFeedOutcomeSkippedFresh({required Object source}) => '${source}: already fresh — guide loaded recently, no download needed';
 
 	/// en: '${source}: ${reason}'
 	String epgFeedOutcomeFailed({required Object source, required Object reason}) => '${source}: ${reason}';
@@ -13067,6 +13078,12 @@ extension on Translations {
 			'about.changelog2371.5' => 'New: opening Live TV the first time is quicker — the guide paints first and the programme listings warm up after it, instead of holding the first screen while they load.',
 			'about.changelog2372.0' => 'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
 			'about.changelog2372.1' => 'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
+			'about.changelog2376.0' => 'Fixed: the guide now fills almost instantly when you open it — a warm start serves the saved guide right away instead of waiting for a fresh download.',
+			'about.changelog2376.1' => 'Fixed: Update now no longer re-downloads the guide minutes after it was just loaded.',
+			'about.changelog2376.2' => 'Fixed: guide rows no longer show \'Guide couldn\'t load\' while the programme feed is still loading — they wait and fill in when it lands.',
+			'about.changelog2376.3' => 'Fixed: more channels now show guide data, with a new name-word match for channels that have no guide id.',
+			'about.changelog2376.4' => 'Fixed: the guide fills faster on Fire TV Stick, with more guide requests running at once.',
+			'about.changelog2376.5' => 'Fixed: coming back to the guide no longer reloads everything from scratch.',
 			'about.changelog2375.0' => 'Fixed: the guide no longer freezes while it rebuilds the channel list or reloads the programme guide — the heavy work is chunked, and the channel list survives a memory-pressure trim instead of being rebuilt from scratch.',
 			'about.changelog2375.1' => 'Fixed: when the programme feed has just failed, the guide stops grinding through every channel and waits instead of logging the same failure fifty times.',
 			'about.changelog2375.2' => 'Fixed: the category menu no longer opens under the status bar — All categories is tappable again.',
@@ -13133,14 +13150,14 @@ extension on Translations {
 			'startup.quitPlezTV' => 'Quit PlenTV',
 			'startup.repairFailed' => 'Repair failed',
 			'startup.repairKeptSignIns' => 'Your servers and profiles are still signed in.',
+			_ => null,
+		} ?? switch (path) {
 			'startup.repairLostSignIns' => 'The key protecting your saved sign-ins could not be recovered. You will have to sign in to every server and profile again.',
 			'startup.repairLostSessions' => 'At least one tracker or Seerr connection was lost and has to be reconnected.',
 			'startup.backupTitle' => 'A copy of the damaged file was kept',
 			'startup.backupWarning' => 'It contains your sign-in credentials. Do not upload or share it.',
 			'startup.deleteBackup' => 'Delete copy',
 			'startup.backupDeleted' => 'Copy deleted.',
-			_ => null,
-		} ?? switch (path) {
 			'startup.previousFailureTitle' => 'PlenTV failed to start last time',
 			'startup.survivalModeBanner' => 'Survival mode — only live TV, search, favourites and playback load at startup.',
 			'startup.survivalModeLoadMore' => 'Load more',
@@ -13647,14 +13664,14 @@ extension on Translations {
 			'watchTogether.notices.jumpedTo' => ({required Object name, required Object position}) => '${name} jumped to ${position}',
 			'watchTogether.notices.roomJumpedTo' => ({required Object position}) => 'Jumped to ${position}',
 			'watchTogether.notices.changedSpeed' => ({required Object name, required Object speed}) => '${name} set the speed to ${speed}',
+			_ => null,
+		} ?? switch (path) {
 			'watchTogether.notices.speedChanged' => ({required Object speed}) => 'Speed set to ${speed}',
 			'watchTogether.notices.startedMedia' => ({required Object name, required Object title}) => '${name} started ${title}',
 			'watchTogether.notices.mediaStarted' => ({required Object title}) => 'Now playing ${title}',
 			'watchTogether.notices.stoppedMedia' => ({required Object name}) => '${name} stopped the video',
 			'watchTogether.notices.mediaStopped' => 'The video stopped',
 			'watchTogether.notices.waitingFor' => ({required Object name}) => 'Waiting for ${name}...',
-			_ => null,
-		} ?? switch (path) {
 			'watchTogether.notices.waitingForSomeone' => 'Waiting for someone to catch up...',
 			'watchTogether.notices.finished' => 'Finished',
 			'watchTogether.notices.hostChangedTo' => ({required Object name}) => '${name} is now the host',
@@ -14161,14 +14178,14 @@ extension on Translations {
 			'services.libraryFilter.subtitleNoneSyncing' => 'Nothing syncing',
 			'services.libraryFilter.subtitleBlocked' => ({required Object count}) => '${count} blocked',
 			'services.libraryFilter.subtitleAllowed' => ({required Object count}) => '${count} allowed',
+			_ => null,
+		} ?? switch (path) {
 			'services.libraryFilter.mode' => 'Filter mode',
 			'services.libraryFilter.modeBlacklist' => 'Blacklist',
 			'services.libraryFilter.modeWhitelist' => 'Whitelist',
 			'services.libraryFilter.modeHintBlacklist' => 'Sync every library except the ones checked below.',
 			'services.libraryFilter.modeHintWhitelist' => 'Sync only the libraries checked below.',
 			'services.libraryFilter.libraries' => 'Libraries',
-			_ => null,
-		} ?? switch (path) {
 			'services.libraryFilter.noLibraries' => 'No libraries available',
 			'addServer.addMediaBrowserTitle' => ({required Object product}) => 'Add ${product} server',
 			'addServer.serverUrls' => 'Server URLs',
@@ -14413,7 +14430,7 @@ extension on Translations {
 			'iptv.epgUpdateNowDownloading' => 'Downloading the latest programmes…',
 			'iptv.epgUpdateNowDownloadingBytes' => ({required Object detail}) => 'Downloading the latest programmes… ${detail}',
 			'iptv.epgUpdateNowDownloadFinished' => 'Download finished — the new programmes will appear when the guide reloads',
-			'iptv.epgReloadMatchBreakdown' => ({required Object manual, required Object tvgId, required Object name, required Object loose, required Object affiliate, required Object national}) => 'Match breakdown — manual: ${manual}, tvg-id: ${tvgId}, name: ${name}, loose name: ${loose}, affiliate guess: ${affiliate}, national guess: ${national}',
+			'iptv.epgReloadMatchBreakdown' => ({required Object manual, required Object tvgId, required Object name, required Object loose, required Object affiliate, required Object national, required Object word}) => 'Match breakdown — manual: ${manual}, tvg-id: ${tvgId}, name: ${name}, loose name: ${loose}, affiliate guess: ${affiliate}, national guess: ${national}, word guess: ${word}',
 			'iptv.epgReloadUnmatchedBreakdown' => ({required Object ambiguous, required Object foreign, required Object noTvgId, required Object tvgIdNotInFeed, required Object matchedButNoProgrammes}) => 'No match — ambiguous: ${ambiguous}, foreign: ${foreign}, no tvg-id: ${noTvgId}, tvg-id not in feed: ${tvgIdNotInFeed}, matched but no programmes: ${matchedButNoProgrammes}',
 			'iptv.epgReloadFeedSample' => ({required Object samples}) => 'Feed sample: ${samples}',
 			'iptv.epgReloadUnmatchedSample' => ({required Object samples}) => 'Unmatched sample: ${samples}',
@@ -14465,6 +14482,7 @@ extension on Translations {
 			'iptv.epgFeedDeniedReason' => 'the panel denied access (HTTP 403)',
 			'iptv.epgFeedNotAnsweringReason' => 'the panel is not answering (timed out)',
 			'iptv.epgFeedOutcomeDeferred' => ({required Object source}) => '${source}: waiting — will load when playback stops',
+			'iptv.epgFeedOutcomeSkippedFresh' => ({required Object source}) => '${source}: already fresh — guide loaded recently, no download needed',
 			'iptv.epgFeedOutcomeFailed' => ({required Object source, required Object reason}) => '${source}: ${reason}',
 			'iptv.epgGuideDenied' => 'The panel denied access — the guide couldn\'t load',
 			'iptv.epgGuideNotAnswering' => 'The panel is not answering — the guide couldn\'t load',

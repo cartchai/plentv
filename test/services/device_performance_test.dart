@@ -94,7 +94,9 @@ void main() {
     test('EPG window, cache entries and short-EPG fan-out per tier', () {
       const expected = {
         DeviceTier.survival: (0, 16, 1),
-        DeviceTier.low: (16, 32, 1),
+        // 1.6.57 F9: tier low fans out 2 short-EPG calls (was 1) —
+        // serial fan-out starved the 10 s rows behind a 26-deep queue.
+        DeviceTier.low: (16, 32, 2),
         DeviceTier.standard: (32, 64, 2),
         DeviceTier.mid: (64, 64, 2),
         DeviceTier.full: (64, 64, 4),
