@@ -5060,6 +5060,13 @@ class Translations$about$en {
 		'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
 		'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
 	];
+	List<String> get changelog2375 => [
+		'Fixed: the guide no longer freezes while it rebuilds the channel list or reloads the programme guide — the heavy work is chunked, and the channel list survives a memory-pressure trim instead of being rebuilt from scratch.',
+		'Fixed: when the programme feed has just failed, the guide stops grinding through every channel and waits instead of logging the same failure fifty times.',
+		'Fixed: the category menu no longer opens under the status bar — All categories is tappable again.',
+		'Added: a Live TV filter on the search screen, so a search can be narrowed to live channels only.',
+		'Added: a favorite button on the channel detail screen — it adds the channel to the Favorites category.',
+	];
 	List<String> get changelog2374 => [
 		'Fixed: the Reload Guide button in the guide now really reloads the guide — it checks the provider with one request instead of trusting an old refusal, then reloads the guide from the saved data, so the rows fill in again.',
 		'Fixed: when the provider is still refusing the guide, Reload Guide now says so on screen instead of silently doing nothing.',
@@ -13060,6 +13067,11 @@ extension on Translations {
 			'about.changelog2371.5' => 'New: opening Live TV the first time is quicker — the guide paints first and the programme listings warm up after it, instead of holding the first screen while they load.',
 			'about.changelog2372.0' => 'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
 			'about.changelog2372.1' => 'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
+			'about.changelog2375.0' => 'Fixed: the guide no longer freezes while it rebuilds the channel list or reloads the programme guide — the heavy work is chunked, and the channel list survives a memory-pressure trim instead of being rebuilt from scratch.',
+			'about.changelog2375.1' => 'Fixed: when the programme feed has just failed, the guide stops grinding through every channel and waits instead of logging the same failure fifty times.',
+			'about.changelog2375.2' => 'Fixed: the category menu no longer opens under the status bar — All categories is tappable again.',
+			'about.changelog2375.3' => 'Added: a Live TV filter on the search screen, so a search can be narrowed to live channels only.',
+			'about.changelog2375.4' => 'Added: a favorite button on the channel detail screen — it adds the channel to the Favorites category.',
 			'about.changelog2374.0' => 'Fixed: the Reload Guide button in the guide now really reloads the guide — it checks the provider with one request instead of trusting an old refusal, then reloads the guide from the saved data, so the rows fill in again.',
 			'about.changelog2374.1' => 'Fixed: when the provider is still refusing the guide, Reload Guide now says so on screen instead of silently doing nothing.',
 			'about.changelog2373.0' => 'Fixed: the mini player no longer shows a black picture with sound when the first frame never really arrived — it now waits for a real frame before uncovering, instead of trusting a restart that only meant the video output changed.',
@@ -13127,13 +13139,13 @@ extension on Translations {
 			'startup.backupWarning' => 'It contains your sign-in credentials. Do not upload or share it.',
 			'startup.deleteBackup' => 'Delete copy',
 			'startup.backupDeleted' => 'Copy deleted.',
+			_ => null,
+		} ?? switch (path) {
 			'startup.previousFailureTitle' => 'PlenTV failed to start last time',
 			'startup.survivalModeBanner' => 'Survival mode — only live TV, search, favourites and playback load at startup.',
 			'startup.survivalModeLoadMore' => 'Load more',
 			'licenses.relatedPackages' => 'Related Packages',
 			'licenses.license' => 'License',
-			_ => null,
-		} ?? switch (path) {
 			'licenses.licenseNumber' => ({required Object number}) => 'License ${number}',
 			'licenses.licensesCount' => ({required Object count}) => '${count} licenses',
 			'navigation.libraries' => 'Libraries',
@@ -13641,13 +13653,13 @@ extension on Translations {
 			'watchTogether.notices.stoppedMedia' => ({required Object name}) => '${name} stopped the video',
 			'watchTogether.notices.mediaStopped' => 'The video stopped',
 			'watchTogether.notices.waitingFor' => ({required Object name}) => 'Waiting for ${name}...',
+			_ => null,
+		} ?? switch (path) {
 			'watchTogether.notices.waitingForSomeone' => 'Waiting for someone to catch up...',
 			'watchTogether.notices.finished' => 'Finished',
 			'watchTogether.notices.hostChangedTo' => ({required Object name}) => '${name} is now the host',
 			'watchTogether.notices.youAreNowHost' => 'You are now the host',
 			'watchTogether.notices.joined' => ({required Object name}) => '${name} joined',
-			_ => null,
-		} ?? switch (path) {
 			'watchTogether.notices.left' => ({required Object name}) => '${name} left',
 			'watchTogether.notices.controlRefused' => 'Only the host can control playback',
 			'watchTogether.notices.searchFailed' => 'Some servers couldn\'t be searched for the room\'s video',
@@ -14155,13 +14167,13 @@ extension on Translations {
 			'services.libraryFilter.modeHintBlacklist' => 'Sync every library except the ones checked below.',
 			'services.libraryFilter.modeHintWhitelist' => 'Sync only the libraries checked below.',
 			'services.libraryFilter.libraries' => 'Libraries',
+			_ => null,
+		} ?? switch (path) {
 			'services.libraryFilter.noLibraries' => 'No libraries available',
 			'addServer.addMediaBrowserTitle' => ({required Object product}) => 'Add ${product} server',
 			'addServer.serverUrls' => 'Server URLs',
 			'addServer.serverUrlsHelper' => 'Multiple URLs allowed, separated by commas.',
 			'addServer.findServer' => 'Find server',
-			_ => null,
-		} ?? switch (path) {
 			'addServer.searchingLocalMediaBrowserServers' => ({required Object product}) => 'Looking for local ${product} servers...',
 			'addServer.localMediaBrowserServers' => ({required Object product}) => 'Local ${product} servers',
 			'addServer.username' => 'Username',

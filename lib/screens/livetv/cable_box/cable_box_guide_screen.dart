@@ -739,7 +739,13 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   /// [resumeEpgSweep] drives: catch up the window if it drifted while
   /// away, then re-arm the sweep with a fresh budget.
   void _onEpgSweepShown() {
-    _epgSweepPassesDone = 0;
+    // 1.6.56: the sweep budget is NO LONGER reset here. Every tab
+    // return used to re-arm a full 10-pass sweep, so a BACK press
+    // re-drove the heavy guide/sweep work per press (the #44 tab-back
+    // WATCHDOG gaps). The budget is per window/mount: it resets on a
+    // channel change, on app resume, and on a window drift (see
+    // [_resetIptvEpgStateForWindow]) — a tab return resumes the passes
+    // that are left.
     // 1.6.46 L5: the loaded-empty retry set is NOT cleared here — every
     // return used to re-force every empty row with a network call. An
     // empty row retries at most once per window drift (the set is
@@ -910,6 +916,11 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   /// identical-list parent rebuild must not move it.
   @visibleForTesting
   int get debugDataVersion => _dataVersionNotifier.value;
+
+  /// Test-only read of the sweep budget (1.6.56): a tab return must
+  /// not reset the passes already done.
+  @visibleForTesting
+  int get debugEpgSweepPassesDone => _epgSweepPassesDone;
 
   @override
   void dispose() {
@@ -1571,6 +1582,10 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     _staleGuideUpdatedAt = null;
     _staleGuideStampCheckedAt = null;
     _programsByChannelScope = const {};
+    // 1.6.56: the window changed, so the rows need re-prefetching —
+    // the sweep budget refreshes here (not on every tab return; see
+    // [_onEpgSweepShown]).
+    _epgSweepPassesDone = 0;
   }
 
   // --- Idle EPG sweep (bounded: 2 s idle, 16/pass, max 10) -----------
@@ -1683,6 +1698,17 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     return false;
   }
 
+  /// 1.6.56: true when any visible IPTV support's feed failed recently
+  /// (inside the negative-cache TTL) with no cached guide to serve —
+  /// the sweep's fail-fast gate (mirrors the support's
+  /// [IptvLiveTvSupport.isFeedFailedRecentlyWithoutCachedGuide]).
+  bool _isAnyFeedFailedRecently() {
+    for (final support in _visibleIptvSupports()) {
+      if (support.isFeedFailedRecentlyWithoutCachedGuide) return true;
+    }
+    return false;
+  }
+
   Future<void> _refreshStaleGuideStamp() async {
     if (_staleGuideUpdatedAt != null) return;
     final now = DateTime.now();
@@ -1753,6 +1779,34 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       unawaited(_refreshStaleGuideStamp());
       return;
     }
+    // 1.6.56: the 403 check awaited above, and the widget can be
+    // disposed while it runs (a delayed re-arm firing after the guide
+    // is gone). Its mounted guard only covers the refusal branch —
+    // re-check before the gate below touches context again, or the
+    // disposed State throws on `context`.
+    if (!mounted) return;
+    // 1.6.56: the feed already failed recently — every channel's fetch
+    // would burn a short-EPG call and log the same "failed recently"
+    // failure (the #44 50x burst). Skip the pass and re-arm after the
+    // negative-cache window instead of grinding channel by channel.
+    // Visible rows still fetch on scroll (their row builder asks
+    // short-EPG first, which can still answer); only the prefetch
+    // sweep backs off.
+    if (!cacheOnly && _isAnyFeedFailedRecently()) {
+      if (!mounted) return;
+      EpgCadenceLog.recordSweepPass(
+        pass: _epgSweepPassesDone + 1,
+        started: 0,
+        skippedLoaded: 0,
+        skippedFailed: 0,
+        skippedInFlight: 0,
+        blockedByPlayback: false,
+        blockedByRefusal: false,
+        blockedByFeedFailure: true,
+      );
+      _scheduleEpgSweepDelayed(const Duration(seconds: 60));
+      return;
+    }
     if (!mounted) return;
     // 1.6.45 I10: time the pass's synchronous section (the scan over
     // the filtered channels + the per-row fetch starts). Threshold
@@ -1766,109 +1820,106 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     // 1.6.46 L3: rotated order — prefetch ahead of the viewport (rows
     // around the current scroll offset), wrapping to the top only
     // after the tail, instead of from index 0 every pass.
+    // 1.6.56: no rotated/partitioned copies — at Trex scale the sweep
+    // built three 17k lists per pass (rotated + favourites + rest).
+    // Iterate by index instead: favourites first, then the rest, in
+    // rotated order, two passes over the same list.
     final channels = _filteredChannels;
     final startIndex = _sweepStartIndex(channels.length);
-    final rotated = [
-      for (var i = 0; i < channels.length; i++) channels[(startIndex + i) % channels.length],
-    ];
     // 1.6.49: favourites first — the rotated order above is partitioned
     // so favourite rows start before any non-favourite, keeping the
     // existing order inside each half. With no favourites callback the
     // order is unchanged (all fall in the second half).
-    final favoriteChannels = <LiveTvChannel>[];
-    final otherChannels = <LiveTvChannel>[];
-    for (final channel in rotated) {
-      if (widget.isFavoriteChannel?.call(channel) ?? false) {
-        favoriteChannels.add(channel);
-      } else {
-        otherChannels.add(channel);
-      }
-    }
-    final sweepChannels = [...favoriteChannels, ...otherChannels];
-    for (final channel in sweepChannels) {
-      if (started >= _epgSweepChannelsPerPass) break;
-      final scopeKey = liveTvChannelScopeKey(channel);
-      if (_iptvEpgLoaded.contains(scopeKey)) {
-        if (_iptvEpgLoadedEmpty.contains(scopeKey) && !_iptvEpgLoadedEmptyRetried.contains(scopeKey)) {
-          // 1.6.44 F4: do not burn the one retry on a row kept stale
-          // once (its next fetch comes from a version bump, which
-          // accepts the empty), or on a row whose feed is deferred by
-          // the playback gate (the retry would defer again — the
-          // playback-stop bump re-fetches it).
-          if (_iptvEpgStaleKept.contains(scopeKey)) {
-            skippedLoaded++;
-            continue;
-          }
-          final retrySupport = _iptvSupportFor(channel);
-          if (retrySupport != null && retrySupport.isEpgFetchDeferredFor(channel.key)) {
-            skippedLoaded++;
-            continue;
-          }
-          if (cacheOnly) {
-            // 1.6.46 L1: a loaded-empty retry while playing must not
-            // pay a network fetch — only retry when the persisted
-            // entry is now servable WITH programmes, and re-serve it
-            // (force: false) instead of re-asking.
-            final count = retrySupport == null
-                ? null
-                : await retrySupport.servableCachedEpgProgramCount(
-                    channel.key,
-                    from: _gridStart,
-                    to: _gridEnd,
-                  );
-            if (!mounted) return;
-            if (count == null || count == 0) {
+    for (var favouritesFirst = 0; favouritesFirst < 2; favouritesFirst++) {
+      for (var i = 0; i < channels.length; i++) {
+        if (started >= _epgSweepChannelsPerPass) break;
+        final channel = channels[(startIndex + i) % channels.length];
+        final isFavourite = widget.isFavoriteChannel?.call(channel) ?? false;
+        if ((favouritesFirst == 0) != isFavourite) continue;
+        final scopeKey = liveTvChannelScopeKey(channel);
+        if (_iptvEpgLoaded.contains(scopeKey)) {
+          if (_iptvEpgLoadedEmpty.contains(scopeKey) && !_iptvEpgLoadedEmptyRetried.contains(scopeKey)) {
+            // 1.6.44 F4: do not burn the one retry on a row kept stale
+            // once (its next fetch comes from a version bump, which
+            // accepts the empty), or on a row whose feed is deferred by
+            // the playback gate (the retry would defer again — the
+            // playback-stop bump re-fetches it).
+            if (_iptvEpgStaleKept.contains(scopeKey)) {
               skippedLoaded++;
+              continue;
+            }
+            final retrySupport = _iptvSupportFor(channel);
+            if (retrySupport != null && retrySupport.isEpgFetchDeferredFor(channel.key)) {
+              skippedLoaded++;
+              continue;
+            }
+            if (cacheOnly) {
+              // 1.6.46 L1: a loaded-empty retry while playing must not
+              // pay a network fetch — only retry when the persisted
+              // entry is now servable WITH programmes, and re-serve it
+              // (force: false) instead of re-asking.
+              final count = retrySupport == null
+                  ? null
+                  : await retrySupport.servableCachedEpgProgramCount(
+                      channel.key,
+                      from: _gridStart,
+                      to: _gridEnd,
+                    );
+              if (!mounted) return;
+              if (count == null || count == 0) {
+                skippedLoaded++;
+                continue;
+              }
+              _iptvEpgLoadedEmptyRetried.add(scopeKey);
+              _iptvEpgLoaded.remove(scopeKey);
+              _iptvEpgLoadedEmpty.remove(scopeKey);
+              _ensureIptvEpg(channel);
+              started++;
+              startedKeys.add(scopeKey);
               continue;
             }
             _iptvEpgLoadedEmptyRetried.add(scopeKey);
             _iptvEpgLoaded.remove(scopeKey);
             _iptvEpgLoadedEmpty.remove(scopeKey);
-            _ensureIptvEpg(channel);
+            _ensureIptvEpg(channel, force: true);
             started++;
             startedKeys.add(scopeKey);
             continue;
           }
-          _iptvEpgLoadedEmptyRetried.add(scopeKey);
-          _iptvEpgLoaded.remove(scopeKey);
-          _iptvEpgLoadedEmpty.remove(scopeKey);
-          _ensureIptvEpg(channel, force: true);
-          started++;
-          startedKeys.add(scopeKey);
-          continue;
-        }
-        skippedLoaded++;
-        continue;
-      }
-      if (_iptvEpgInFlight.contains(scopeKey)) {
-        skippedInFlight++;
-        continue;
-      }
-      if (_iptvEpgFailed.contains(scopeKey)) {
-        skippedFailed++;
-        continue;
-      }
-      final support = _iptvSupportFor(channel);
-      if (support == null) continue;
-      if (cacheOnly) {
-        // 1.6.46 L1: start only rows the cache can serve — a
-        // non-servable row would open a network fetch while the
-        // preview plays. Counted as skipped-loaded: the pass ran,
-        // the row simply had nothing free to serve.
-        final servable = await support.servableCachedEpgProgramCount(
-          channel.key,
-          from: _gridStart,
-          to: _gridEnd,
-        );
-        if (!mounted) return;
-        if (servable == null) {
           skippedLoaded++;
           continue;
         }
+        if (_iptvEpgInFlight.contains(scopeKey)) {
+          skippedInFlight++;
+          continue;
+        }
+        if (_iptvEpgFailed.contains(scopeKey)) {
+          skippedFailed++;
+          continue;
+        }
+        final support = _iptvSupportFor(channel);
+        if (support == null) continue;
+        if (cacheOnly) {
+          // 1.6.46 L1: start only rows the cache can serve — a
+          // non-servable row would open a network fetch while the
+          // preview plays. Counted as skipped-loaded: the pass ran,
+          // the row simply had nothing free to serve.
+          final servable = await support.servableCachedEpgProgramCount(
+            channel.key,
+            from: _gridStart,
+            to: _gridEnd,
+          );
+          if (!mounted) return;
+          if (servable == null) {
+            skippedLoaded++;
+            continue;
+          }
+        }
+        _ensureIptvEpg(channel);
+        started++;
+        startedKeys.add(scopeKey);
       }
-      _ensureIptvEpg(channel);
-      started++;
-      startedKeys.add(scopeKey);
+      if (started >= _epgSweepChannelsPerPass) break;
     }
     sweepWatch.stop();
     SlowOpLog.instance.record('epg-sweep-pass', sweepWatch.elapsedMilliseconds, detail: 'started=$started');

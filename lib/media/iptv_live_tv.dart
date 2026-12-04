@@ -1014,6 +1014,10 @@ class _XmltvFeedParseRequest {
   final int? storeXmlMtimeMs;
   final int? storeXmlSizeBytes;
 
+  /// 1.6.56: the feed's cache key, so the worker can name a missing
+  /// file in the same terms as the download path.
+  final String? cacheKey;
+
   const _XmltvFeedParseRequest({
     required this.path,
     required this.windowFromEpoch,
@@ -1024,6 +1028,7 @@ class _XmltvFeedParseRequest {
     this.storeSha256,
     this.storeXmlMtimeMs,
     this.storeXmlSizeBytes,
+    this.cacheKey,
   });
 }
 
@@ -1040,6 +1045,10 @@ class _XmltvFeedParseRequest {
 /// by the guide constructor. The parse path touches no translations
 /// and no loggers, so nothing in it depends on main-isolate state.
 Future<_CachedXmltvGuide> _parseXmltvFeedFile(_XmltvFeedParseRequest request) async {
+  // 1.6.56: the file can vanish between download-complete and parse
+  // (the #44 race) — refuse it up front instead of dying mid-parse
+  // opening it (see [IptvLiveTvSupport.checkFeedFileExists]).
+  IptvLiveTvSupport.checkFeedFileExists(File(request.path), request.cacheKey ?? request.path);
   final stats = XmltvParseStats();
   final windowFrom = DateTime.fromMillisecondsSinceEpoch(request.windowFromEpoch * 1000);
   final windowTo = DateTime.fromMillisecondsSinceEpoch(request.windowToEpoch * 1000);
@@ -1467,6 +1476,77 @@ class IptvLiveTvSupport implements LiveTvSupport {
   /// is not re-downloaded channel by channel — rows show the existing
   /// tap-to-retry state instead until the window passes.
   final Map<String, DateTime> _xmltvFailedAt = {};
+
+  /// 1.6.56: the cache key of a feed that failed within the
+  /// negative-cache TTL, or null when no feed is known-failed. The sweep
+  /// and the per-channel fetch fail fast on it instead of grinding
+  /// channel-by-channel (the #44 50x burst: 25 channels × 2 warnings
+  /// for one dead feed).
+  String? get feedFailedRecentlyCacheKey {
+    final now = DateTime.now();
+    for (final entry in _xmltvFailedAt.entries) {
+      if (now.difference(entry.value) < xmltvNegativeCacheTtl) return entry.key;
+    }
+    return null;
+  }
+
+  /// True when any feed failed within the negative-cache TTL.
+  bool get isFeedFailedRecently => feedFailedRecentlyCacheKey != null;
+
+  /// 1.6.56: true when a feed failed within the negative-cache TTL
+  /// and there is NO in-memory guide to serve for it — mirrors
+  /// [_xmltvGuideForKey]'s negative-cache branch, which returns a
+  /// stale in-memory guide instead of throwing. A failed feed WITH a
+  /// cached guide is not a reason to fail fast: the rows serve from
+  /// the cache (the G1 refused-feed case — a 403 must still serve the
+  /// seeded guide, not fail the row).
+  bool get isFeedFailedRecentlyWithoutCachedGuide {
+    final now = DateTime.now();
+    for (final entry in _xmltvFailedAt.entries) {
+      if (now.difference(entry.value) < xmltvNegativeCacheTtl && !_xmltvCache.containsKey(entry.key)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// True when the feed for [cacheKey] failed within the
+  /// negative-cache TTL (1.6.56).
+  bool isFeedFailedRecentlyFor(String cacheKey) {
+    final failedAt = _xmltvFailedAt[cacheKey];
+    return failedAt != null && DateTime.now().difference(failedAt) < xmltvNegativeCacheTtl;
+  }
+
+  /// 1.6.56: when the same "feed failed recently" failure was already
+  /// logged at warning within the last minute, log repeats at debug —
+  /// the #44 burst logged the identical failure 50x, once per channel.
+  /// Returns true when the caller should log at warning.
+  final Map<String, DateTime> _lastFeedFailureLoggedAt = {};
+
+  bool _logFeedFailureAtWarning(Object error) {
+    final key = error.toString();
+    final now = DateTime.now();
+    final last = _lastFeedFailureLoggedAt[key];
+    if (last != null && now.difference(last) < const Duration(minutes: 1)) return false;
+    _lastFeedFailureLoggedAt[key] = now;
+    // Prune stale entries so the map stays bounded by the feed count.
+    _lastFeedFailureLoggedAt.removeWhere((_, at) => now.difference(at) >= const Duration(minutes: 1));
+    return true;
+  }
+
+  /// Log a per-channel fetch failure, suppressing repeats of the same
+  /// "feed failed recently" failure to debug for one minute (1.6.56).
+  void _logChannelFetchFailure(String message, Object error) {
+    if (error is StateError && error.message.contains('failed recently')) {
+      if (_logFeedFailureAtWarning(error)) {
+        appLogger.w(message, error: error);
+      } else {
+        appLogger.d('$message (repeat suppressed — feed failed recently)', error: error);
+      }
+      return;
+    }
+    appLogger.w(message, error: error);
+  }
 
   /// Cap on concurrent per-channel `get_short_epg` calls (build #15,
   /// item 6): the guide opens many rows at once and each used to fire its
@@ -2119,7 +2199,9 @@ class IptvLiveTvSupport implements LiveTvSupport {
       // Build #8 Task 3: a failed fetch must surface (see the doc comment
       // above) — swallowing it as [] recorded failures as loaded-empty.
       // A failed fetch writes no cache entry, so a retry refetches.
-      appLogger.w('IPTV EPG fetch failed for channel $channelKey', error: e);
+      // 1.6.56: the same dead feed logs once a minute, not once per
+      // channel (see [_logChannelFetchFailure]).
+      _logChannelFetchFailure('IPTV EPG fetch failed for channel $channelKey', e);
       rethrow;
     }
 
@@ -2647,9 +2729,11 @@ class IptvLiveTvSupport implements LiveTvSupport {
         // here and the caller cached it for the whole interval — the
         // phone symptom (every channel hour blocks, no retry state).
         if (!IptvPlaybackActivity.instance.isPlaying) {
-          appLogger.w(
+          // 1.6.56: the same dead feed logs once a minute, not once
+          // per channel (see [_logChannelFetchFailure]).
+          _logChannelFetchFailure(
             'IPTV: xmltv.php fetch failed for channel $channelKey; get_short_epg already answered empty',
-            error: e,
+            e,
           );
         }
         rethrow;
@@ -3455,6 +3539,22 @@ class IptvLiveTvSupport implements LiveTvSupport {
         shortEpgTimedOut: false,
         lateShortEpg: null,
       );
+    }
+    // 1.6.56: the feed already failed recently — fail fast instead of
+    // re-attempting it per channel (the #44 50x burst: every channel's
+    // short-EPG miss fell through to the dead feed, one short-EPG call
+    // + two warnings each). The same message [_xmltvGuideForKey]
+    // throws, so the callers' handling is unchanged — only earlier.
+    // Mirrors that method's negative-cache branch exactly: only when
+    // EVERY attempt's feed failed recently AND none has an in-memory
+    // guide to serve. A failed feed WITH a cached guide still serves
+    // it (the G1 refused-feed case — a 403 must serve the seeded
+    // guide, not fail the row). An explicit retry (force) or an
+    // explicitly opened channel (bypassFeedGate) still attempts it (D8).
+    if (!force &&
+        !bypassFeedGate &&
+        attempts.every((a) => isFeedFailedRecentlyFor(a.cacheKey) && !_xmltvCache.containsKey(a.cacheKey))) {
+      throw StateError('XMLTV feed for ${attempts.first.cacheKey} failed recently; retry shortly');
     }
     // 1.2.14 G1: the feed gate exists only on low-end hardware, and
     // it opens on the FIRST short-EPG miss — reaching here means a
@@ -5697,6 +5797,19 @@ class IptvLiveTvSupport implements LiveTvSupport {
   /// guard.
   static final Set<String> _feedStoreBuildsInFlight = {};
 
+  /// 1.6.56: refuse a missing feed file up front, with a clear
+  /// StateError, instead of spawning an isolate that dies opening it.
+  /// The temp file can vanish between download-complete and parse (the
+  /// #44 race: the SAME PathNotFoundException 50x for one file) — a
+  /// missing file is a failed download, not a parse error, so the
+  /// caller records it once as a failed feed and the sweep backs off.
+  @visibleForTesting
+  static void checkFeedFileExists(File file, String cacheKey) {
+    if (!file.existsSync()) {
+      throw StateError('XMLTV feed file for $cacheKey is gone; the download must run again');
+    }
+  }
+
   static Future<_CachedXmltvGuide> _parseFeedFile(
     File file,
     DateTime windowFrom,
@@ -5734,6 +5847,9 @@ class IptvLiveTvSupport implements LiveTvSupport {
     int? storeXmlMtimeMs;
     int? storeXmlSizeBytes;
     var buildStore = false;
+    // 1.6.56: the file can vanish between download-complete and parse
+    // (the #44 race) — refuse it before the store stat + isolate spawn.
+    checkFeedFileExists(file, cacheKey ?? file.path);
     if (cacheKey != null &&
         storeSha256 != null &&
         !debugDisableFeedRowStore &&
@@ -5762,6 +5878,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
       storeSha256: storeSha256,
       storeXmlMtimeMs: storeXmlMtimeMs,
       storeXmlSizeBytes: storeXmlSizeBytes,
+      cacheKey: cacheKey,
     );
     // 1.2.18 S-3: the feed parse is a heavy job — it waits its turn
     // behind any running sync/seed/M3U parse, and jumps ahead of a

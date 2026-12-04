@@ -195,6 +195,11 @@ class _AnchoredPanel extends StatelessWidget {
     final screenSize = MediaQuery.sizeOf(context);
     const edgePadding = 8.0;
     const gap = 4.0;
+    // 1.6.56: same top safe area as the menu (status bar + edge
+    // padding) — a panel flipped above its anchor used to size itself
+    // against the raw screen top, so its first rows could slide under
+    // the status bar.
+    final topSafeArea = MediaQuery.paddingOf(context).top + edgePadding;
     final colorScheme = Theme.of(context).colorScheme;
     final panelWidth = width.clamp(0.0, math.max(160.0, screenSize.width - edgePadding * 2)).toDouble();
     final leftCandidate = switch (anchorAlignment) {
@@ -210,7 +215,7 @@ class _AnchoredPanel extends StatelessWidget {
     // keeps a content-sized panel attached to the chip instead of floating.
     final spaceBelow = screenSize.height - anchorRect.bottom - gap - edgePadding;
     final openBelow = spaceBelow >= math.min(maxHeight, 220.0);
-    final availableHeight = openBelow ? spaceBelow : anchorRect.top - gap - edgePadding;
+    final availableHeight = openBelow ? spaceBelow : anchorRect.top - gap - topSafeArea;
     final effectiveMaxHeight = math.max(120.0, math.min(maxHeight, availableHeight));
 
     final panel = Material(
@@ -736,12 +741,19 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
   Widget build(BuildContext context) {
     final screenSize = MediaQuery.sizeOf(context);
     const edgePadding = 8.0;
+    // 1.6.56: the menu must start below the status bar — the Live TV
+    // category dropdown sits near the top of the phone screen and its
+    // menu used to clamp to the 8 px edge padding, so the status bar
+    // covered the first row ("All categories", the reset) and it could
+    // not be tapped. The top safe area is the status-bar height plus
+    // the edge padding, and the available height shrinks by the same.
+    final topSafeArea = MediaQuery.paddingOf(context).top + edgePadding;
     final desiredWidth = math.max(_minMenuWidth, _estimateMenuWidth(context));
     final menuWidth = desiredWidth.clamp(_minMenuWidth, math.max(_minMenuWidth, screenSize.width - edgePadding * 2));
     final estimatedHeight = _estimateMenuHeight(widget.entries);
-    final availableHeight = math.max(0.0, screenSize.height - edgePadding * 2);
+    final availableHeight = math.max(0.0, screenSize.height - topSafeArea - edgePadding);
     final menuHeight = estimatedHeight.clamp(0.0, availableHeight).toDouble();
-    final (:left, :top) = _resolvePosition(screenSize, menuWidth.toDouble(), menuHeight, edgePadding);
+    final (:left, :top) = _resolvePosition(screenSize, menuWidth.toDouble(), menuHeight, edgePadding, topSafeArea);
 
     return FocusScope(
       autofocus: false,
@@ -783,6 +795,10 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
     double menuWidth,
     double menuHeight,
     double edgePadding,
+    // 1.6.56: the menu's top floor — the status-bar height plus the
+    // edge padding (see build). The old clamp used edgePadding alone,
+    // which put the first row under the status bar.
+    double minTop,
   ) {
     final anchorRect = widget.anchorRect;
     if (anchorRect != null) {
@@ -800,7 +816,7 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
       final fitsBelow = below + menuHeight <= screenSize.height - edgePadding;
       final topCandidate = fitsBelow ? below : above;
       final maxTop = screenSize.height - menuHeight - edgePadding;
-      final top = topCandidate.clamp(edgePadding, maxTop < edgePadding ? edgePadding : maxTop).toDouble();
+      final top = topCandidate.clamp(minTop, maxTop < minTop ? minTop : maxTop).toDouble();
       return (left: left, top: top);
     }
 
@@ -811,7 +827,7 @@ class _AppMenuPopupState<T> extends State<_AppMenuPopup<T>> {
         .toDouble();
     final maxTop = screenSize.height - menuHeight - edgePadding;
     final top = (position.dy - menuHeight / 2)
-        .clamp(edgePadding, maxTop < edgePadding ? edgePadding : maxTop)
+        .clamp(minTop, maxTop < minTop ? minTop : maxTop)
         .toDouble();
     return (left: left, top: top);
   }

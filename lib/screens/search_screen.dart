@@ -104,6 +104,15 @@ class _SearchScreenState extends State<SearchScreen>
   /// re-runs the query scoped to that library; the scope survives query
   /// refinements and clearing the field, and resets only via "All
   /// libraries". Hidden libraries are never offered as a scope.
+  ///
+  /// 1.6.56: the Live TV scope ([liveTvScopeKey]) is not a real library
+  /// — no live [MediaLibrary] exists — so it is a sentinel, filtered
+  /// locally in [onSearchCompleted] to candidates whose libraryId ends
+  /// with `:live`. The search-execution guards already exclude it (they
+  /// validate the scope against loaded libraries), so the aggregation
+  /// runs unscoped and the filter applies on the returned pool.
+  static const String liveTvScopeKey = '__live_tv__';
+
   String? _selectedLibraryKey;
   late final FocusNode _allLibrariesScopeFocusNode = FocusNode(debugLabel: 'SearchScopeChipAll');
   final Map<String, FocusNode> _libraryScopeFocusNodes = {};
@@ -351,8 +360,30 @@ class _SearchScreenState extends State<SearchScreen>
             if (hit case PersonSearchHit(:final person)) person,
         ];
     _candidateKinds = _kindsIn(_searchCandidates);
+    // 1.6.56: the Live TV scope filters the pool to live channels
+    // (libraryId ending `:live`) and drops people — the scope is a
+    // sentinel, not a library, so the aggregation cannot scope it.
+    // A live channel ranked out of the aggregation top-N stays
+    // unreachable this way (local filtering only sees the pool).
+    if (_selectedLibraryKey == liveTvScopeKey) {
+      _searchCandidates = [
+        for (final item in _searchCandidates)
+          if (item.libraryId?.endsWith(':live') ?? false) item,
+      ];
+      _searchPeople = const [];
+      _candidateKinds = _kindsIn(_searchCandidates);
+    }
     if (!_hasCandidatesFor(_selectedFilter)) _selectedFilter = const _AllResults();
     _filteredResults = _rankFilteredResults(_selectedFilter, query);
+    if (_selectedLibraryKey == liveTvScopeKey) {
+      // The All filter ranks nothing (null = show the aggregation's
+      // hits), so the live-only pool must be ranked explicitly here —
+      // otherwise the unfiltered hits would show under the Live TV chip.
+      _filteredResults = [
+        for (final item in rankMediaSearchResults(_searchCandidates, query, limit: defaultMediaSearchLimit))
+          MediaSearchHit(item),
+      ];
+    }
 
     if (matched != null && matched.failedServerIds.isNotEmpty) {
       showAppSnackBar(context, t.messages.searchPartialResults);
@@ -643,9 +674,12 @@ class _SearchScreenState extends State<SearchScreen>
   }
 
   /// The library scope currently in effect, or null for All. A scope whose
-  /// library is no longer loaded (or was hidden) reads as All.
+  /// library is no longer loaded (or was hidden) reads as All. The Live TV
+  /// scope is a sentinel, not a library — it always reads as itself.
   String? _effectiveScopeKey(List<MediaLibrary> visibleLibraries) =>
-      visibleLibraries.any((library) => library.globalKey == _selectedLibraryKey) ? _selectedLibraryKey : null;
+      _selectedLibraryKey == liveTvScopeKey
+          ? liveTvScopeKey
+          : (visibleLibraries.any((library) => library.globalKey == _selectedLibraryKey) ? _selectedLibraryKey : null);
 
   FocusNode _scopeChipFocusNode(String? libraryKey) => libraryKey == null
       ? _allLibrariesScopeFocusNode
@@ -667,8 +701,10 @@ class _SearchScreenState extends State<SearchScreen>
   /// search to one library even when that library currently returns
   /// nothing. Same chip pattern as the kind filters (explicit left/right
   /// neighbours, up to the input, down to the first result).
+  /// 1.6.56: the Live TV chip sits right after "All libraries" — the
+  /// scope is a sentinel (see [liveTvScopeKey]), not a library.
   Widget _buildLibraryScopeStrip(List<MediaLibrary> visibleLibraries, String? effectiveScopeKey) {
-    final options = <String?>[null, for (final library in visibleLibraries) library.globalKey];
+    final options = <String?>[null, liveTvScopeKey, for (final library in visibleLibraries) library.globalKey];
     return SliverToBoxAdapter(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -679,7 +715,9 @@ class _SearchScreenState extends State<SearchScreen>
               FocusableTabChip(
                 label: libraryKey == null
                     ? t.search.allLibraries
-                    : visibleLibraries.firstWhere((library) => library.globalKey == libraryKey).title,
+                    : libraryKey == liveTvScopeKey
+                        ? t.liveTv.title
+                        : visibleLibraries.firstWhere((library) => library.globalKey == libraryKey).title,
                 isSelected: effectiveScopeKey == libraryKey,
                 focusNode: _scopeChipFocusNode(libraryKey),
                 onSelect: () => _selectLibraryScope(libraryKey),
@@ -831,7 +869,9 @@ class _SearchScreenState extends State<SearchScreen>
     final effectiveScopeKey = _effectiveScopeKey(visibleLibraries);
     final scopeTitle = effectiveScopeKey == null
         ? null
-        : visibleLibraries.firstWhere((library) => library.globalKey == effectiveScopeKey).title;
+        : effectiveScopeKey == liveTvScopeKey
+            ? t.liveTv.title
+            : visibleLibraries.firstWhere((library) => library.globalKey == effectiveScopeKey).title;
     // (build #17) When a scoped search returns [] but the hidden-category
     // filter removed matches, the empty state says so and links to the
     // categories screen — instead of a bare "No results" that looks like
@@ -842,7 +882,9 @@ class _SearchScreenState extends State<SearchScreen>
     // empty state can name the hiding group.
     List<String> hiddenGroups = const [];
     Connection? scopedIptvConnection;
-    if (effectiveScopeKey != null) {
+    // 1.6.56: the Live TV scope is a sentinel, not a library — there
+    // is no scoped library to look up hidden matches on.
+    if (effectiveScopeKey != null && effectiveScopeKey != liveTvScopeKey) {
       final scopedLibrary = visibleLibraries.firstWhere((library) => library.globalKey == effectiveScopeKey);
       final serverId = serverIdOrNull(scopedLibrary.serverId);
       final client = serverId == null ? null : context.tryGetMediaClientForServer(serverId);

@@ -329,7 +329,34 @@ final class _CableBoxHarness {
   Future<void> init() async {
     client = IptvClient.xtream(xtreamConnection: _trexConnection());
     client.testXtreamApi = api;
-    visibleChannels = await client.iptvChannels();
+    // 1.6.56: the guide cache builds in 2000-row chunks that yield to
+    // the event loop between chunks (delayed-zero, the codebase idiom).
+    // In fake-async a delayed-zero timer only fires when the clock
+    // advances, so a direct await here would hang at Trex scale — pump
+    // the binding until the load lands. (runAsync would also unstick
+    // it, but it starves the frame scheduling the guide's completion
+    // batcher relies on: with a runAsync init the refused-strip test
+    // fails on base too, with zero scheduleFrame calls after the
+    // failures. Pumping keeps the frames flowing.)
+    List<LiveTvChannel>? loaded;
+    Object? loadError;
+    StackTrace? loadStack;
+    unawaited(
+      client.iptvChannels().then(
+        (v) => loaded = v,
+        onError: (Object e, StackTrace s) {
+          loadError = e;
+          loadStack = s;
+        },
+      ),
+    );
+    final binding = TestWidgetsFlutterBinding.instance;
+    for (var i = 0; i < 500 && loaded == null && loadError == null; i++) {
+      await binding.pump(const Duration(milliseconds: 50));
+    }
+    if (loadError != null) Error.throwWithStackTrace(loadError!, loadStack ?? StackTrace.empty);
+    if (loaded == null) throw StateError('guide channels did not load');
+    visibleChannels = loaded!;
     final manager = MultiServerManager()..debugRegisterClientForTesting(client);
     provider = testMultiServerProvider(manager)
       ..debugSetLiveTvServersForTesting([

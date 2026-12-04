@@ -20,6 +20,7 @@ import '../../media/iptv_live_tv.dart';
 import '../../media/live_tv_support.dart';
 import '../../media/media_server_client.dart';
 import '../../models/livetv_channel.dart';
+import '../../services/favorite_channels_repository.dart';
 import '../../models/livetv_dvr.dart';
 import '../../models/livetv_program.dart';
 import '../../mixins/refreshable.dart';
@@ -389,6 +390,9 @@ class _LiveTvScreenState extends State<LiveTvScreen>
     _multiServer = provider;
     _knownLiveTvServerIds = provider.liveTvServers.map((s) => s.serverId).toSet();
     provider.addListener(_onLiveTvServersChanged);
+    // 1.6.56: a favorite added/removed outside the guide (e.g. on a
+    // channel detail screen) re-reads the store — see [_onFavoritesChanged].
+    FavoriteChannelsRepository.favoritesChanged.addListener(_onFavoritesChanged);
     _catalogSubscription = LibraryContentNotifier().stream.listen((event) {
       // Only our own servers' catalogs matter; other servers' refreshes
       // must not reload this guide (and a rebind of one of ours is
@@ -462,6 +466,7 @@ class _LiveTvScreenState extends State<LiveTvScreen>
     _catalogReloadDebounce?.cancel();
     _catalogSubscription?.cancel();
     _multiServer.removeListener(_onLiveTvServersChanged);
+    FavoriteChannelsRepository.favoritesChanged.removeListener(_onFavoritesChanged);
     _guideTabFocusNode.dispose();
     _whatsOnTabFocusNode.dispose();
     _recordingsTabFocusNode.dispose();
@@ -469,6 +474,15 @@ class _LiveTvScreenState extends State<LiveTvScreen>
     _favoritesFilterFocusNode.dispose();
     disposeTabNavigation();
     super.dispose();
+  }
+
+  /// 1.6.56: a favorite added/removed outside the guide (e.g. on a
+  /// channel detail screen) re-reads the store — the guide otherwise
+  /// only loads favorites on channel load. The load's generation guard
+  /// makes a burst collapse into the newest read.
+  void _onFavoritesChanged() {
+    if (!mounted) return;
+    unawaited(_loadFavorites(_multiServer));
   }
 
   /// Reload channels when the live-TV server set changes (a late-bound

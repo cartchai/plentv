@@ -679,6 +679,15 @@ class IptvClient implements MediaServerClient {
   @visibleForTesting
   set testXtreamApi(XtreamApi api) => _api = api;
 
+  /// Test-only index override, so unit tests can seed an in-memory
+  /// index and point the client at it instead of the disk index.
+  /// Production code never sets this.
+  @visibleForTesting
+  set testSearchIndex(IptvSearchIndex index) {
+    _searchIndexInstance = index;
+    _searchIndexFuture = Future.value(index);
+  }
+
   /// The M3U playlist client (1.6.28 G4): built through the tunnel
   /// proxy, so the M3U health HEAD rides the tunnel when it is on and
   /// goes direct when it is off — like the Xtream health branch beside
@@ -1196,13 +1205,34 @@ class IptvClient implements MediaServerClient {
   /// every guide fetch; the index's live stamp + row count say whether
   /// the index changed, so an unchanged index serves the same list
   /// instead of re-paying the paging + materialization. Invalidated
-  /// whenever the in-memory catalogs are dropped or the hidden filter
-  /// changes (both also clear [_xtreamChannelByKey], so the cached
-  /// list and the key map can never disagree).
+  /// whenever the catalogs are cleared ([clearCatalogCache]) or the
+  /// hidden filter changes — both also clear [_xtreamChannelByKey], so
+  /// the cached list and the key map can never disagree. A RELIEF drop
+  /// ([dropCatalogFromMemory]) deliberately does NOT invalidate it (see
+  /// there): re-materializing the whole guide costs far more than the
+  /// list retains, and the #45 thrash loop proved it.
   List<LiveTvChannel>? _cachedGuideChannels;
   Map<String, int>? _cachedGuideChannelIndex;
   DateTime? _cachedGuideIndexLastSync;
   int? _cachedGuideIndexRowCount;
+
+  /// 1.6.56: the guide-channel cache build yields to the event loop every
+  /// [debugGuideCacheChunkSize] rows, so a 17k-channel rebuild never holds
+  /// the UI thread for one long block (the #45 8–35 s guide-materialize
+  /// blocks — the isolate returns, then the stream-map fill + the
+  /// key→index build ran unbroken on the UI thread).
+  /// [debugGuideCacheChunkYields] counts the yields, for tests.
+  @visibleForTesting
+  static int debugGuideCacheChunkSize = 2000;
+  @visibleForTesting
+  static int debugGuideCacheChunkYields = 0;
+
+  /// Yield once at a guide-cache chunk boundary (see above). Called only
+  /// at boundaries, so the per-row cost is one integer comparison.
+  Future<void> _yieldGuideCacheChunk() async {
+    debugGuideCacheChunkYields++;
+    await Future<void>.delayed(Duration.zero);
+  }
 
   void _invalidateGuideChannelCache() {
     _cachedGuideChannels = null;
@@ -3217,7 +3247,7 @@ class IptvClient implements MediaServerClient {
 
   /// Drop the in-memory catalogs under memory pressure (1.2.4, item
   /// 1): null the three memo futures + loaded flags + partials +
-  /// category futures + channel maps + series-info futures, so the
+  /// category futures + series-info futures, so the
   /// whole memo heap is collectable and the next browse/search re-reads
   /// from disk (no network). A RELIEF VALVE, not a refresh — unlike
   /// [clearCatalogCache] it deletes NO disk/index data, bumps NO
@@ -3225,6 +3255,17 @@ class IptvClient implements MediaServerClient {
   /// disk on the next load, and nothing the user sees changes except
   /// the memory footprint. Wired to [didHaveMemoryPressure] and the
   /// RSS watchdog (see main.dart).
+  ///
+  /// 1.6.56: the guide channel list + the channel by-key maps are
+  /// deliberately KEPT across a relief drop. The old drop cleared them,
+  /// so the next guide access re-materialized the whole 17k-channel
+  /// guide (isolate spawn + 35k-object round-trip + UI-thread cache
+  /// build, 8–35 s at #45 scale) — and the re-materialize spiked RSS
+  /// past the threshold again, so the valve tripped 9x and freed ~0 MB
+  /// while the guide re-materialized 19x. The VOD (200k rows) and
+  /// series (46k rows) memos are the actual heap; the live maps are
+  /// ~25 MB and cost seconds to rebuild. A manual clear
+  /// ([clearCatalogCache]) still drops everything.
   void dropCatalogFromMemory() {
     _liveStreamsFuture = null;
     _vodStreamsFuture = null;
@@ -3247,9 +3288,9 @@ class IptvClient implements MediaServerClient {
     _seriesInfoFutures.clear();
     _seasonEpisodeItemsCache.clear();
     _vodInfoFutures.clear();
-    _xtreamChannelByKey.clear();
-    _invalidateGuideChannelCache();
-    _m3uChannelByKey.clear();
+    // 1.6.56: the guide caches + channel maps survive the drop (see
+    // above) — no _invalidateGuideChannelCache(), no
+    // _xtreamChannelByKey.clear(), no _m3uChannelByKey.clear().
     // 1.6.11 P6: the M3U live-entries list survived the drop, so part
     // of the browsing heap stayed resident through trim / watchdog /
     // background drops. Re-reads from the disk cache file on next use
@@ -7813,10 +7854,13 @@ class IptvClient implements MediaServerClient {
         final streams = await _liveStreams();
         final liveCategoryNames = await _liveCategoryNames();
         final channels = <LiveTvChannel>[];
-        for (final stream in streams) {
+        for (var i = 0; i < streams.length; i++) {
+          final stream = streams[i];
           if (_isHiddenCategory(stream.categoryId, liveCategoryNames[stream.categoryId])) continue;
           _xtreamChannelByKey['${stream.streamId}'] = stream;
           channels.add(_liveTvChannelForStream(stream));
+          // 1.6.56: chunk the cache build (see debugGuideCacheChunkSize).
+          if ((i + 1) % debugGuideCacheChunkSize == 0) await _yieldGuideCacheChunk();
         }
         return channels;
       }
@@ -7878,8 +7922,11 @@ class IptvClient implements MediaServerClient {
           // hiding behind the single `guide-materialize` note (#18's
           // label only ever said the isolate path was entered).
           MainThreadWatchdog.instance.note('guide-materialize-cache');
-          for (final stream in materialized.streams) {
+          for (var i = 0; i < materialized.streams.length; i++) {
+            final stream = materialized.streams[i];
             _xtreamChannelByKey['${stream.streamId}'] = stream;
+            // 1.6.56: chunk the cache build (see debugGuideCacheChunkSize).
+            if ((i + 1) % debugGuideCacheChunkSize == 0) await _yieldGuideCacheChunk();
           }
           if (indexStateChanged) {
             _lastGuideIndexLastSync = lastSync;
@@ -7891,11 +7938,16 @@ class IptvClient implements MediaServerClient {
             }
           }
           // 1.2.18 C-1: cache the list + key→index map for the next
-          // fetch over this same index generation.
+          // fetch over this same index generation. 1.6.56: the map
+          // build yields per chunk instead of running as one
+          // comprehension over the whole catalogue.
           _cachedGuideChannels = materialized.channels;
-          _cachedGuideChannelIndex = {
-            for (var i = 0; i < materialized.channels.length; i++) materialized.channels[i].key: i,
-          };
+          final guideIndex = <String, int>{};
+          for (var i = 0; i < materialized.channels.length; i++) {
+            guideIndex[materialized.channels[i].key] = i;
+            if ((i + 1) % debugGuideCacheChunkSize == 0) await _yieldGuideCacheChunk();
+          }
+          _cachedGuideChannelIndex = guideIndex;
           _cachedGuideIndexLastSync = lastSync;
           _cachedGuideIndexRowCount = rowCount;
           MainThreadWatchdog.instance.note('guide-materialize-done');
@@ -7919,10 +7971,13 @@ class IptvClient implements MediaServerClient {
         if (rows != null) {
           MainThreadWatchdog.instance.note('guide-materialize-fallback-rows');
           final channels = <LiveTvChannel>[];
-          for (final stream in rows.map((r) => r.toLiveStream())) {
+          for (var i = 0; i < rows.length; i++) {
+            final stream = rows[i].toLiveStream();
             if (_isHiddenCategory(stream.categoryId, liveCategoryNames[stream.categoryId])) continue;
             _xtreamChannelByKey['${stream.streamId}'] = stream;
             channels.add(_liveTvChannelForStream(stream));
+            // 1.6.56: chunk the cache build (see debugGuideCacheChunkSize).
+            if ((i + 1) % debugGuideCacheChunkSize == 0) await _yieldGuideCacheChunk();
           }
           if (indexStateChanged) {
             _lastGuideIndexLastSync = lastSync;
@@ -7936,11 +7991,16 @@ class IptvClient implements MediaServerClient {
             }
           }
           // 1.2.18 C-1: cache the list + key→index map for the next
-          // fetch over this same index generation.
+          // fetch over this same index generation. 1.6.56: the map
+          // build yields per chunk instead of running as one
+          // comprehension over the whole catalogue.
           _cachedGuideChannels = channels;
-          _cachedGuideChannelIndex = {
-            for (var i = 0; i < channels.length; i++) channels[i].key: i,
-          };
+          final fallbackIndex = <String, int>{};
+          for (var i = 0; i < channels.length; i++) {
+            fallbackIndex[channels[i].key] = i;
+            if ((i + 1) % debugGuideCacheChunkSize == 0) await _yieldGuideCacheChunk();
+          }
+          _cachedGuideChannelIndex = fallbackIndex;
           _cachedGuideIndexLastSync = lastSync;
           _cachedGuideIndexRowCount = rowCount;
           fallbackWatch.stop();
@@ -7955,10 +8015,13 @@ class IptvClient implements MediaServerClient {
       final streams = await _liveStreams();
       final liveCategoryNames = await _liveCategoryNames();
       final channels = <LiveTvChannel>[];
-      for (final stream in streams) {
+      for (var i = 0; i < streams.length; i++) {
+        final stream = streams[i];
         if (_isHiddenCategory(stream.categoryId, liveCategoryNames[stream.categoryId])) continue;
         _xtreamChannelByKey['${stream.streamId}'] = stream;
         channels.add(_liveTvChannelForStream(stream));
+        // 1.6.56: chunk the cache build (see debugGuideCacheChunkSize).
+        if ((i + 1) % debugGuideCacheChunkSize == 0) await _yieldGuideCacheChunk();
       }
       if (wasFresh) {
         await _maybeRefreshEpgForPlaylistChange(
@@ -7970,13 +8033,16 @@ class IptvClient implements MediaServerClient {
     final wasFresh = _m3uEntriesFuture == null;
     final entries = await _m3uEntries();
     final channels = <LiveTvChannel>[];
-    for (final entry in entries) {
+    for (var i = 0; i < entries.length; i++) {
+      final entry = entries[i];
       // M3U categories are group titles; a hidden group hides its
       // channels from Live TV (same as Xtream's category filter above).
       if (_isHiddenGroup(entry.groupTitle)) continue;
       final key = entry.tvgId ?? entry.url;
       _m3uChannelByKey[key] = entry;
       channels.add(_liveTvChannelForM3uEntry(entry, key));
+      // 1.6.56: chunk the cache build (see debugGuideCacheChunkSize).
+      if ((i + 1) % debugGuideCacheChunkSize == 0) await _yieldGuideCacheChunk();
     }
     if (wasFresh) {
       await _maybeRefreshEpgForPlaylistChange(

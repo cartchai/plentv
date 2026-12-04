@@ -67,6 +67,10 @@ MediaItem testMediaItem({
   String? serverName,
   String? backendFolderKey,
   String? categoryId,
+  // 1.6.56: IPTV extras for live-channel fixtures (streamUrl /
+  // epgChannelId) — only the xtream/m3u cases take them.
+  String? streamUrl,
+  String? epgChannelId,
   Map<String, Object?>? raw,
 }) {
   // Dispatch straight to the concrete variants: the fixture keeps the full
@@ -253,6 +257,8 @@ MediaItem testMediaItem({
       serverName: serverName,
       categoryId: categoryId,
       backendFolderKey: backendFolderKey,
+      streamUrl: streamUrl,
+      epgChannelId: epgChannelId,
       raw: raw,
     ),
     MediaBackend.xtream => MediaItem.xtream(
@@ -312,6 +318,8 @@ MediaItem testMediaItem({
       serverName: serverName,
       categoryId: categoryId,
       backendFolderKey: backendFolderKey,
+      streamUrl: streamUrl,
+      epgChannelId: epgChannelId,
       raw: raw,
     ),
   };

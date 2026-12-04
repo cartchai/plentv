@@ -308,6 +308,28 @@ extension _MediaDetailActionButtons on _MediaDetailScreenState {
           _buildWatchedToggleButton(metadata, actionButtonStyle, tvScale, showFocus: state.showFocus),
     );
 
+    // Favorite toggle for a live channel (1.6.56): the SAME Favorites
+    // store the guide uses, through the LiveTvSupport seam — no new
+    // store. Hidden while the store still answers (null state) and
+    // for non-live items (null target). Filled star when favorited.
+    // Unlike the watchlist it stays in the compact tiers: a local
+    // toggle, like watched, not a catalog action.
+    final favoriteAction = _liveFavoriteTarget == null || _isLiveFavorite == null
+        ? null
+        : FocusableAction(
+            debugLabel: 'detail_favorite',
+            onPressed: () => unawaited(_handleLiveFavoriteTogglePressed()),
+            builder: (context, state) => iconActionButton(
+              state,
+              onPressed: () => unawaited(_handleLiveFavoriteTogglePressed()),
+              icon: AppIcon(
+                _isLiveFavorite! ? Symbols.star_rounded : Symbols.star_outline_rounded,
+                fill: 1,
+              ),
+              tooltip: _isLiveFavorite! ? t.liveTv.cableBox.removeFromFavorites : t.liveTv.cableBox.addToFavorites,
+            ),
+          );
+
     // Watchlist toggle for the connected catalog sources (Trakt, MAL).
     // Membership reads each source's session snapshot — no per-open API
     // call. Filled when the item is on ANY source's watchlist; with several
@@ -364,6 +386,7 @@ extension _MediaDetailActionButtons on _MediaDetailScreenState {
       ?shuffleAction,
       ?downloadAction,
       watchedAction,
+      ?favoriteAction,
       ?watchlistAction,
       ?moreActionsAction,
     ];
@@ -395,12 +418,19 @@ extension _MediaDetailActionButtons on _MediaDetailScreenState {
 
     List<FocusableAction> compactActionsFor(double maxWidth) {
       if (widget.isOffline) {
-        final compact = <FocusableAction>[playAction, watchedAction];
+        final compact = <FocusableAction>[playAction, watchedAction, ?favoriteAction];
         if (maxWidth.isFinite && estimatedRowWidth(compact) > maxWidth) return [playAction];
         return compact;
       }
 
-      final medium = <FocusableAction>[playAction, ?versionAction, ?downloadAction, watchedAction, ?moreActionsAction];
+      final medium = <FocusableAction>[
+        playAction,
+        ?versionAction,
+        ?downloadAction,
+        watchedAction,
+        ?favoriteAction,
+        ?moreActionsAction,
+      ];
       if (!maxWidth.isFinite || estimatedRowWidth(medium) <= maxWidth) return medium;
 
       final compact = <FocusableAction>[playAction, ?versionAction, watchedAction, ?moreActionsAction];

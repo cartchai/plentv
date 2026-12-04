@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import '../media/ids.dart';
 import '../exceptions/media_server_exceptions.dart';
 import '../media/iptv_client.dart';
+import '../media/live_tv_support.dart';
+import '../models/livetv_channel.dart';
 
 import 'package:flutter/material.dart';
 
@@ -445,6 +447,15 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   List<CatalogSource> _watchlistListenedSources = const [];
   final GlobalKey _watchlistButtonKey = GlobalKey();
   bool _watchlistMutationInFlight = false;
+
+  // Live-channel favorite action (1.6.56): the SAME Favorites store the
+  // guide uses, through the [LiveTvSupport] seam — no new store. The
+  // target resolves once (null when this is not a live channel, so no
+  // button); [_isLiveFavorite] is null until the store answers, then
+  // reflects the state (filled star when favorited).
+  ({String source, String key})? _liveFavoriteTarget;
+  LiveTvSupport? _liveFavoriteSupport;
+  bool? _isLiveFavorite;
 
   // The connected trackers' scores for this title, merged as each answers
   // (see [_initCommunityRatings]); empty until then.
@@ -905,6 +916,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     _loadFullMetadata();
     unawaited(_listenForPlaybackVersionChanges());
     _initWatchlistState();
+    _initLiveChannelFavoriteState();
     _initCommunityRatings();
   }
 
@@ -955,6 +967,65 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       setState(() => _watchlistCandidates = candidates);
     } catch (e) {
       appLogger.d('Watchlist external-id resolution failed', error: e);
+    }
+  }
+
+  /// Hook up the live-channel favorite action's data (1.6.56): resolve
+  /// the item to its channel target and read the SAME Favorites store
+  /// the guide uses, through the [LiveTvSupport] seam. No-ops offline
+  /// and for non-live items (target null — no button). The store is
+  /// local prefs, so the read is one cheap call, not a panel request.
+  void _initLiveChannelFavoriteState() {
+    if (widget.isOffline) return;
+    final target = liveChannelFavoriteTarget(_metadata);
+    if (target == null) return;
+    final support = _getMediaClientForMetadata(context)?.liveTv;
+    if (support == null) return;
+    _liveFavoriteTarget = target;
+    _liveFavoriteSupport = support;
+    unawaited(_loadLiveFavoriteState());
+  }
+
+  Future<void> _loadLiveFavoriteState() async {
+    final support = _liveFavoriteSupport;
+    final target = _liveFavoriteTarget;
+    if (support == null || target == null) return;
+    try {
+      final favorites = await support.fetchFavoriteChannels();
+      if (!_canUseDetail) return;
+      setState(
+        () => _isLiveFavorite = favorites.any((f) => f.stableKey == favoriteChannelKey(target.source, target.key)),
+      );
+    } catch (e) {
+      appLogger.d('Detail live-favorite load failed', error: e);
+    }
+  }
+
+  /// Toggle this channel in the guide's Favorites store (1.6.56).
+  /// Optimistic: the star flips at once, reverts on a failed write.
+  /// The store write bumps the favorites-changed notifier, so the
+  /// guide re-reads without a channel reload.
+  Future<void> _handleLiveFavoriteTogglePressed() async {
+    final support = _liveFavoriteSupport;
+    final target = _liveFavoriteTarget;
+    if (support == null || target == null) return;
+    final wasFavorite = _isLiveFavorite ?? false;
+    setState(() => _isLiveFavorite = !wasFavorite);
+    try {
+      final favorites = await support.fetchFavoriteChannels();
+      final key = favoriteChannelKey(target.source, target.key);
+      final updated = wasFavorite
+          ? [for (final f in favorites) if (f.stableKey != key) f]
+          : [
+              ...favorites,
+              FavoriteChannel(source: target.source, id: target.key, title: _metadata.title),
+            ];
+      await support.setFavoriteChannels(updated);
+      if (!_canUseDetail) return;
+      setState(() => _isLiveFavorite = !wasFavorite);
+    } catch (e) {
+      appLogger.w('Detail live-favorite toggle failed', error: e);
+      if (_canUseDetail) setState(() => _isLiveFavorite = wasFavorite);
     }
   }
 

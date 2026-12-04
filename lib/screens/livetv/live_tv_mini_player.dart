@@ -1295,6 +1295,18 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     // await, so the note lands even if the tune stalls at its first
     // await. The first-frame / fail notes below close the tune out.
     MainThreadWatchdog.instance.note('preview-tune');
+    // 1.6.56: the tune is playing from HERE, not from the open — the
+    // rect wait (500 ms), surface-ready wait (500 ms), session build
+    // and decoder-memo read all run before `player.open` returns, and
+    // during them `isPlaying` was false, so the sweep kept firing
+    // full network passes concurrently with the tune and the feed
+    // download was not deferred (the #46 preview-tune 10 s hits).
+    // Marking playing at tune start makes the sweep cache-only and
+    // defers the feed until the tune settles; a failed tune clears it
+    // again ([_fail] marks idle), and a stale tune never reaches here
+    // for the newer generation. The post-open mark below stays as a
+    // no-op confirmation.
+    IptvPlaybackActivity.instance.markPlaying();
     // 1.6.42: attribute any format rejection this tune earns to the
     // channel (the fullscreen does the same at open), so preview tunes
     // teach the memo instead of paying the failed plane attempt on

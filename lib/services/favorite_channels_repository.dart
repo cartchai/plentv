@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/livetv_channel.dart';
@@ -15,6 +16,12 @@ import 'prefs_recovery.dart';
 /// (which depends on connection id + machineId — backend-specific concerns
 /// the repo shouldn't have to know about).
 abstract class FavoriteChannelsRepository {
+  /// 1.6.56: bumped whenever the production repository writes — the
+  /// guide listens and re-reads its favorites, so a favorite added on
+  /// a channel detail screen shows in the guide without a channel
+  /// reload (the guide otherwise only loads favorites on channel load).
+  static final ValueNotifier<int> favoritesChanged = ValueNotifier<int>(0);
+
   /// Reads channels for [key]. If absent, falls back to [legacyKey] one
   /// time, migrating the value into [key] and clearing the legacy slot.
   Future<List<FavoriteChannel>> read({
@@ -99,6 +106,8 @@ class SharedPreferencesFavoriteChannelsRepository implements FavoriteChannelsRep
     final prefs = await BaseSharedPreferencesService.sharedCache();
     checkCurrent?.call();
     await prefs.setString(key, jsonEncode(channels.map((c) => c.toJson()).toList()));
+    // 1.6.56: tell the guide the store changed (see [FavoriteChannelsRepository.favoritesChanged]).
+    FavoriteChannelsRepository.favoritesChanged.value++;
   }
 
   static Future<void> _removeLegacy(SharedPreferences legacyStore, String key) async {

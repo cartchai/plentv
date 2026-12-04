@@ -1,3 +1,4 @@
+import 'media_item.dart';
 import 'media_source_info.dart';
 import '../models/livetv_capture_buffer.dart';
 import '../models/livetv_channel.dart';
@@ -6,6 +7,38 @@ import '../models/livetv_program.dart';
 import '../models/media_grab_operation.dart';
 import '../models/media_subscription.dart';
 import '../models/transcode_quality_preset.dart';
+
+/// Resolve a search/detail [MediaItem] to the live channel it names,
+/// for the Favorites store (1.6.56).
+///
+/// Live TV channels are [MediaItem]s in a synthetic `:live` library:
+/// Xtream items carry id `live:<streamId>`, M3U items
+/// `m3u:<tvgId-or-name>`. The channel key is the Xtream stream id, or
+/// the M3U tvg id falling back to the stream URL — the same derivation
+/// the guide uses ([LiveTvChannel.key], `_liveTvChannelForM3uEntry`).
+/// The source is the IPTV favorite source for the item's connection
+/// (`server://<connectionId>/iptv`, the same string
+/// [IptvLiveTvSupport.buildFavoriteChannelSource] returns). Returns null
+/// for anything that is not a live channel (a non-`:live` library, no
+/// server id, or no usable key).
+({String source, String key})? liveChannelFavoriteTarget(MediaItem item) {
+  if (!(item.libraryId?.endsWith(':live') ?? false)) return null;
+  final serverId = item.serverId;
+  if (serverId == null || serverId.isEmpty) return null;
+  // streamUrl / epgChannelId live on the M3U + Xtream variants only.
+  final epgChannelId = item.maybeMap(m3u: (m) => m.epgChannelId, xtream: (x) => x.epgChannelId, orElse: () => null);
+  final streamUrl = item.maybeMap(m3u: (m) => m.streamUrl, xtream: (x) => x.streamUrl, orElse: () => null);
+  final String key;
+  if (item.id.startsWith('live:')) {
+    key = item.id.substring('live:'.length);
+  } else if (item.id.startsWith('m3u:')) {
+    key = epgChannelId ?? streamUrl ?? '';
+  } else {
+    key = epgChannelId ?? streamUrl ?? item.id;
+  }
+  if (key.isEmpty) return null;
+  return (source: 'server://$serverId/iptv', key: key);
+}
 
 /// Program info captured when a live session starts. Plex's tune response
 /// carries the airing program; Jellyfin streams the channel without a

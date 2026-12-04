@@ -2349,6 +2349,13 @@
       "Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn't. Nothing changes on Android 10 and up.",
       "Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out."
     ],
+    "changelog2375": [
+      "Fixed: the guide no longer freezes while it rebuilds the channel list or reloads the programme guide — the heavy work is chunked, and the channel list survives a memory-pressure trim instead of being rebuilt from scratch.",
+      "Fixed: when the programme feed has just failed, the guide stops grinding through every channel and waits instead of logging the same failure fifty times.",
+      "Fixed: the category menu no longer opens under the status bar — All categories is tappable again.",
+      "Added: a Live TV filter on the search screen, so a search can be narrowed to live channels only.",
+      "Added: a favorite button on the channel detail screen — it adds the channel to the Favorites category."
+    ],
     "changelog2374": [
       "Fixed: the Reload Guide button in the guide now really reloads the guide — it checks the provider with one request instead of trusting an old refusal, then reloads the guide from the saved data, so the rows fill in again.",
       "Fixed: when the provider is still refusing the guide, Reload Guide now says so on screen instead of silently doing nothing."
