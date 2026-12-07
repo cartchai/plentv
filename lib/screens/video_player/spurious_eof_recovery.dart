@@ -85,6 +85,19 @@ class SpuriousEofRecovery {
         (log.level == PlayerLogLevel.warn || log.level == PlayerLogLevel.error || log.level == PlayerLogLevel.fatal);
   }
 
+  /// Whether a player log line is the lavf demuxer reporting it could not
+  /// reload an HLS playlist or open a segment — the signature of a live
+  /// channel whose playlist stopped refreshing (#50: Comedy Central played
+  /// 7m24s, the playlist failed to reload twice, the buffer drained and
+  /// mpv hit EOF). Lives under the `ffmpeg/demuxer` prefix, separate from
+  /// [isTransportFaultLog]'s bare `ffmpeg` transport lines, so a genuine
+  /// end-of-list (no reload failure anywhere behind it) never retries.
+  static bool isDemuxerReloadFailureLog(PlayerLog log) {
+    return log.prefix == 'ffmpeg/demuxer' &&
+        (log.level == PlayerLogLevel.warn || log.level == PlayerLogLevel.error || log.level == PlayerLogLevel.fatal) &&
+        (log.text.contains('Failed to reload playlist') || log.text.contains('Failed to open segment'));
+  }
+
   /// Playback is parked mid-file on a dead stream: automatic recovery failed
   /// or its budget is spent.
   bool get parked => _parked;

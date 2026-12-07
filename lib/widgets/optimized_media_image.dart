@@ -39,6 +39,17 @@ class UnresolvedImageUrl implements Exception {
   String toString() => 'No image URL could be built for $imagePath';
 }
 
+/// Passed to [OptimizedMediaImage.errorWidget] when the URL is in the
+/// 1.6.58 F9 negative cache (it failed within the last 10 minutes) — no
+/// network attempt was made for this build, so callers must not treat
+/// it as a fresh failure to record.
+class NegativeCachedImageUrl implements Exception {
+  const NegativeCachedImageUrl(this.imageUrl);
+  final String imageUrl;
+  @override
+  String toString() => 'Image URL recently failed, not retried: $imageUrl';
+}
+
 Widget blurArtwork(Widget child, {double sigma = 30, bool clip = true}) {
   // 1.2.19 L-38: blur is a tier default — off on T0–T1 (a full-screen
   // backdrop blur is a GPU pass per frame on a Mali-G31-class GPU),
@@ -82,6 +93,12 @@ class OptimizedMediaImage extends StatefulWidget {
   final ImageType imageType;
   final String? localFilePath;
   final bool cacheMissingLocalFile;
+
+  /// Test-only: clear the 1.6.58 F9 negative cache (dead artwork URLs
+  /// are otherwise remembered for 10 minutes per process).
+  @visibleForTesting
+  static void debugResetFailedArtworkUrlsForTesting() =>
+      _OptimizedMediaImageState.debugResetFailedArtworkUrlsForTesting();
 
   /// Black tint applied at image paint time without an opacity save layer.
   final Animation<double>? artworkDim;
@@ -210,6 +227,41 @@ class OptimizedMediaImage extends StatefulWidget {
 }
 
 class _OptimizedMediaImageState extends State<OptimizedMediaImage> {
+  /// 1.6.58 F9: negative cache for dead artwork URLs — a URL that
+  /// failed to load is not re-requested for 10 minutes; the tile
+  /// renders its error UI immediately instead of burning another
+  /// connect timeout per row visit (a dead host cost 8 × 10s timeouts
+  /// for one logo in #50). This stops wasted requests — it does NOT
+  /// fix logos; a dead host stays dead. In-session only: a restart
+  /// retries. Keyed by the resolved URL, so a different size of the
+  /// same dead image is the same dead URL.
+  static final Map<String, DateTime> _failedArtworkUrls = {};
+  static const _failedArtworkTtl = Duration(minutes: 10);
+
+  static bool _isFailedArtworkUrl(String url) {
+    final failedAt = _failedArtworkUrls[url];
+    if (failedAt == null) return false;
+    if (DateTime.now().difference(failedAt) >= _failedArtworkTtl) {
+      _failedArtworkUrls.remove(url);
+      return false;
+    }
+    return true;
+  }
+
+  static void _recordFailedArtworkUrl(String url) {
+    final now = DateTime.now();
+    final previous = _failedArtworkUrls[url];
+    _failedArtworkUrls[url] = now;
+    // Log once per URL per TTL — a dead host's rows would otherwise
+    // spam one line per tile per visit.
+    if (previous == null || now.difference(previous) >= _failedArtworkTtl) {
+      appLogger.d('Image load failed (negative cache, 10m): $url');
+    }
+  }
+
+  @visibleForTesting
+  static void debugResetFailedArtworkUrlsForTesting() => _failedArtworkUrls.clear();
+
   double? _committedWidth;
   double? _committedHeight;
   double? _committedDensity;
@@ -505,6 +557,17 @@ class _OptimizedMediaImageState extends State<OptimizedMediaImage> {
       return _buildFallback(context);
     }
 
+    // 1.6.58 F9: this URL failed within the last 10 minutes — render
+    // the failure UI without another network attempt. The error
+    // carries its own type so callers can tell a cached failure from
+    // a fresh one.
+    if (_isFailedArtworkUrl(imageUrl)) {
+      if (widget.errorWidget != null) {
+        return widget.errorWidget!(context, imageUrl, NegativeCachedImageUrl(imageUrl));
+      }
+      return _buildErrorWidget(context, NegativeCachedImageUrl(imageUrl));
+    }
+
     final scaledWidth = renderWidth * pixelRatio;
     final scaledHeight = renderHeight * pixelRatio;
     final (memWidth, memHeight) = MediaImageHelper.getMemCacheDimensions(
@@ -600,6 +663,9 @@ class _OptimizedMediaImageState extends State<OptimizedMediaImage> {
   ImageErrorWidgetBuilder _networkErrorBuilder(String imageUrl) {
     return (context, error, stackTrace) {
       _imageFailureCount++;
+      // 1.6.58 F9: record the failure so the next build of this URL
+      // within 10 minutes renders the error tile without retrying.
+      _recordFailedArtworkUrl(imageUrl);
       final now = DateTime.now();
       if (now.difference(_lastFailureLog) >= _logInterval) {
         appLogger.w('Image load failed ($_imageFailureCount since last log): $error');

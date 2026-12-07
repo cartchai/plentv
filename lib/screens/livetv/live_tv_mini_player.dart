@@ -444,6 +444,14 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   /// 1.6.52 (a1): active video-output target at open, e.g. "gpu-next".
   String? _voTarget;
 
+  /// 1.6.58 F13: the `vo` option this tune actually passed to loadfile
+  /// (`gpu` / `gpu-next`), or null when it passed NO override and runs
+  /// on the sticky property — so the open-decode line can say "no
+  /// override (sticky …)" instead of reporting the sticky value as if
+  /// it were requested. The VO decision stays open pending the Streamer
+  /// probe runs; this is instrumentation only, no video-output change.
+  String? _voOptionForTune;
+
   /// 1.6.52 (a5): whether the memo forced this tune to software decode.
   bool _memoForcedForTune = false;
 
@@ -721,6 +729,49 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     return null;
   }
 
+  /// 1.6.58 F6: the async version of [_restartDistrustReason] — the
+  /// restart handler reads the native settle state instead of trusting
+  /// Dart's clock alone. #50's native `surfaceChanged` never reached
+  /// Dart, so `_lastSurfaceChangeAt` was null while the native surface
+  /// had changed 47/62 ms earlier, and both tunes trusted a restart
+  /// that was really a reconfiguration. Each read is bounded at ~300 ms;
+  /// on timeout the decision falls back to the sync Dart-clock rule —
+  /// never trusts on silence. Frame proof still beats everything else.
+  Future<String?> _restartDistrustReasonAsync() async {
+    // Re-read the counter before deciding: a counter that advanced past
+    // the open baseline is frames presenting, whatever else happened.
+    int? count;
+    try {
+      count = await _readFrameCount().timeout(const Duration(milliseconds: 300));
+    } catch (_) {
+      count = null;
+    }
+    if (count != null) {
+      _lastFrameCount = count;
+      if (_frameCountAdvanced()) return null;
+    }
+    if (_voFormatRejectedForTune) return 'vo-format-rejected for this tune';
+    // Native clock first: the surface may have changed without Dart
+    // hearing about it (the #50 hole). -1 means "no signal for that
+    // clause" — not a recent change, so it does not distrust.
+    int? nativeSince;
+    try {
+      final player = _player;
+      if (player != null) {
+        final status = await player.videoOutputStatus().timeout(const Duration(milliseconds: 300));
+        nativeSince = status.msSinceSurfaceChange;
+      }
+    } catch (_) {
+      nativeSince = null;
+    }
+    if (nativeSince != null && nativeSince >= 0 && nativeSince < _surfaceStabilityWindow.inMilliseconds) {
+      return 'surface changed ${nativeSince}ms ago (native clock, generation $_surfaceGeneration)';
+    }
+    // Fall back to the Dart-clock rule (which re-checks the fresh frame
+    // count above): a timeout is not evidence the surface is stable.
+    return _restartDistrustReason();
+  }
+
   /// Parse a "left,top,right,bottom@dpr" rect string, or null when it
   /// does not parse — a malformed rect is a diagnostic gap, never a
   /// tune failure.
@@ -765,6 +816,20 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     });
   }
 
+  /// 1.6.58 F6/F7: one `frame-count` read, shared by the async verify and
+  /// the restart handler. Returns null when the backend cannot report
+  /// the counter. It does NOT call [_checkLatch] — the restart handler
+  /// re-reads before deciding, it does not re-decide from inside a read.
+  Future<int?> _readFrameCount() async {
+    final player = _player;
+    if (player == null) return null;
+    try {
+      return int.tryParse(await player.getProperty('frame-count') ?? '');
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// One async frame-count read: if the counter advanced past the open
   /// baseline, frames are presenting and the latched frame is trusted
   /// immediately — no waiting for the surface to settle.
@@ -772,9 +837,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     if (_frameCheckInFlight) return;
     _frameCheckInFlight = true;
     try {
-      final player = _player;
-      if (player == null) return;
-      final count = int.tryParse(await player.getProperty('frame-count') ?? '');
+      final count = await _readFrameCount();
       if (count == null) return;
       _lastFrameCount = count;
       if (_restartObserved && _revealMethod == LiveTvMiniPlayerReveal.none) {
@@ -817,12 +880,36 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     appLogger.i(
       'LiveTvMiniPlayer: first video packet after ${ms ?? '?'}ms (hwdec-current=$hwdecCurrent) — re-arming watchdog + deadline',
     );
+    // 1.6.58 F7: the open-time frame-count read happens ~50–90 ms after
+    // open, before the first packet (~3–6 s on this provider) — too
+    // early to see a counter, so both #50 tunes read `frame-count=?`.
+    // Re-baseline here, at the first video packet: the counter is
+    // readable now, and the log carries the second read.
+    unawaited(_rebaselineFrameCountAtFirstPacket());
     _recordDiagnostic();
     final generation = _activeGeneration;
     if (_status == LiveTvMiniPlayerStatus.active || _status == LiveTvMiniPlayerStatus.tuning) {
       _armWatchdog();
       _armOpenDeadline(generation);
     }
+  }
+
+  /// 1.6.58 F7: re-baseline the frame counter at the first video packet.
+  /// Sets the baseline only when it is still null, so a counter the open
+  /// already read is never moved — the latch trusts advancement past
+  /// this value, and a baseline read at the first packet is the first
+  /// one that can actually see frames.
+  Future<void> _rebaselineFrameCountAtFirstPacket() async {
+    if (_frameCountAtOpen != null) return;
+    final count = await _readFrameCount();
+    if (count == null) return;
+    _frameCountAtOpen = count;
+    _lastFrameCount = count;
+    appLogger.i(
+      'LiveTvMiniPlayer: frame-count at first video packet: $count '
+      'for ${_channel?.displayName ?? '?'} (second frame-count read)',
+    );
+    _recordDiagnostic();
   }
 
   bool _videoPacketSeenForTune() => _firstVideoPacketAt != null;
@@ -855,11 +942,18 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   /// even if the native reason was cleared by a new file starting; a
   /// channel that predates the status call falls back to the boolean
   /// signal, which is the same predicate natively.
+  /// 1.6.58 F1 (#50): the gate missed by one poll interval on both
+  /// Streamer tunes (59 ms on TRUTV, 93 ms on Comedy Central — the
+  /// surface changed 47/62 ms into the wait, and the 500 ms bound
+  /// expired mid-settle). The bound is now a 1500 ms TOTAL budget from
+  /// wait start, still polling every 50 ms: long enough for a surface
+  /// change to settle, short enough that a genuinely dead output still
+  /// fails the gate instead of hanging the tune.
   Future<bool> _waitForReadyVideoOutput(Player player) async {
     if (player is! PlayerNative) return true;
     final stopwatch = Stopwatch()..start();
     VideoOutputStatus? lastStatus;
-    while (stopwatch.elapsed < const Duration(milliseconds: 500)) {
+    while (stopwatch.elapsed < const Duration(milliseconds: 1500)) {
       if (_voFormatRejectedForTune) return false;
       try {
         final status = await player.videoOutputStatus();
@@ -878,7 +972,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
         ? 'format-rejected'
         : (lastStatus?.blockingReason ?? 'timeout');
     appLogger.w(
-      'LiveTvMiniPlayer: video output not ready within 500ms ($reason) for ${_channel?.displayName ?? '?'}',
+      'LiveTvMiniPlayer: video output not ready within 1500ms ($reason) for ${_channel?.displayName ?? '?'}',
     );
     return false;
   }
@@ -1003,6 +1097,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     _surfaceReadyAtOpen = null;
     _decoderName = null;
     _voTarget = null;
+    _voOptionForTune = null;
     _memoForcedForTune = false;
     hasFirstFrame.value = false;
   }
@@ -1385,10 +1480,11 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     }
     // 1.6.52 (a3): the open must not start until the surface is
     // attached, valid, and not restoring after the resize. Bound the
-    // wait at 500 ms; on timeout open anyway and log that the surface
-    // was not ready — instead of failing silently inside mpv. The
-    // same gate covers the M3 retry's fresh player (it retunes
-    // through here) and retunes. It sits outside the rect branch
+    // wait at 1500 ms total (1.6.58 F1: the 500 ms bound missed by one
+    // poll interval on both #50 tunes); on timeout open anyway and log
+    // that the surface was not ready — instead of failing silently
+    // inside mpv. The same gate covers the M3 retry's fresh player (it
+    // retunes through here) and retunes. It sits outside the rect branch
     // above: a player without rect support still needs a ready surface,
     // and the gate itself no-ops for non-mpv backends.
     _surfaceReadyAtOpen = await _waitForReadyVideoOutput(player);
@@ -1400,7 +1496,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     if (!_surfaceReadyAtOpen!) {
       appLogger.w(
         'LiveTvMiniPlayer: opening without a ready video output for ${channel.displayName} '
-        '(surface not ready within 500ms)',
+        '(surface not ready within 1500ms)',
       );
     }
     if (generation != _generation) return;
@@ -1487,6 +1583,13 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       final probeDue = memo?.probeDue(channel.key) ?? false;
       final startOnGlVo = forceGlVo || memoForced;
       _memoForcedForTune = memoForced && !probeDue;
+      // 1.6.58 F13: record the `vo` option this tune passes to loadfile —
+      // `gpu-next` for a software-decoded GL open, `gpu` for a memo probe
+      // tune, none at all for a first tune of a non-memo'd channel (which
+      // runs plane-first on the sticky property). The open-decode line
+      // below reports this beside the sticky read, so the probe can tell
+      // a requested vo from an inherited one.
+      _voOptionForTune = startOnGlVo ? (probeDue ? 'gpu' : 'gpu-next') : null;
       if (probeDue) {
         appLogger.i('LiveTvMiniPlayer: memo probe tune for ${channel.displayName} — hardware decode on');
       }
@@ -1579,9 +1682,18 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
         _frameCountAtOpen = frameCount;
         _lastFrameCount = frameCount;
       }
+      // 1.6.58 F13: the `vo` in this line is the sticky property, not
+      // the requested one — TRUTV read `gpu-next` and Comedy Central
+      // `mediacodec,gpu` with identical open flags. Name the requested
+      // option beside it, so a tune that passed no override says so
+      // instead of looking like it asked for the sticky value.
+      final requestedVo = _voOptionForTune == null
+          ? 'no override (sticky ${_voTarget ?? '?'})'
+          : _voOptionForTune!;
       appLogger.i(
         'LiveTvMiniPlayer: open decode for ${_channel?.displayName ?? '?'}: '
-        'decoder=${_decoderName ?? '?'} vo=${_voTarget ?? '?'} frame-count=${frameCount ?? '?'}',
+        'decoder=${_decoderName ?? '?'} vo=${_voTarget ?? '?'} frame-count=${frameCount ?? '?'} '
+        'requested-vo=$requestedVo',
       );
       _recordDiagnostic();
     } catch (_) {
@@ -1853,7 +1965,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     // Build #15: subscribe the moment the player is created — BEFORE any
     // open() — so a restart fired during the open is caught. The build #13
     // Video-widget subscription mounted after open() returned and missed it.
-    _playbackRestartSubscription = player.streams.playbackRestart.listen((_) {
+    _playbackRestartSubscription = player.streams.playbackRestart.listen((_) async {
       // 1.6.42: the restart after a vo-format-rejected is mpv's vo
       // switch, not a rendered frame — the rebuild cannot complete on
       // live (force-seekable=no), so no frame ever follows it. Do not
@@ -1868,8 +1980,13 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       // deadline; the settle re-check re-evaluates the latched frame
       // once the surface is stable, and the frame-count read can
       // trust it sooner when frames are actually presenting.
+      // 1.6.58 F6: the trust decision is async — it re-reads the frame
+      // count and the native msSinceSurfaceChange before deciding, so a
+      // surface change Dart never heard about (#50) still distrusts.
+      // Bounded at ~300 ms per read; on timeout it falls back to the
+      // Dart-clock rule, never trusts on silence.
       _restartObserved = true;
-      final distrust = _restartDistrustReason();
+      final distrust = await _restartDistrustReasonAsync();
       if (distrust != null) {
         appLogger.w(
           'LiveTvMiniPlayer: playback-restart distrusted ($distrust) '

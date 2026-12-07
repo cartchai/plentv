@@ -207,6 +207,11 @@ C? _candidateForUrl<C>(List<C> candidates, String Function(C candidate) urlOf, S
   return null;
 }
 
+/// 1.6.58 F8: candidates probed per wave. The #49 resume fired 54 probes
+/// in lockstep and starved the platform thread; 8 at a time bounds the
+/// burst while a healthy endpoint still answers inside the first wave.
+const int _raceWaveSize = 8;
+
 Future<({C candidate, R result})?> _raceFirstSuccess<C, R>({
   required String label,
   required List<C> candidates,
@@ -218,6 +223,90 @@ Future<({C candidate, R result})?> _raceFirstSuccess<C, R>({
   String Function(C candidate)? displayTypeOf,
   Map<String, Object?> Function(C candidate, R result)? failureLogFields,
   void Function(C candidate, R result)? onFirstSuccess,
+}) async {
+  final raceStopwatch = Stopwatch()..start();
+  // 1.6.58 F8: per-candidate failures log at debug; one summary warning
+  // per race carries the counts by failure type + elapsed.
+  final failureCounts = <String, int>{};
+  void noteFailure(String type) => failureCounts.update(type, (count) => count + 1, ifAbsent: () => 1);
+  void logSummary() {
+    if (failureCounts.isEmpty) return;
+    appLogger.w(
+      '$label endpoint race: ${failureCounts.values.fold<int>(0, (total, count) => total + count)} candidate failures',
+      error: {
+        'candidateCount': candidates.length,
+        'failuresByType': failureCounts,
+        'elapsedMs': raceStopwatch.elapsedMilliseconds,
+      },
+    );
+  }
+
+  // Stable-sort by tier (preferred first) so the candidates that matter
+  // race in the earliest waves; stop after the first winning wave. The
+  // whole race is bounded by perServerConnect: each wave's per-probe
+  // timeout is min(raceTimeout, remaining of the cap).
+  final indexed = candidates.indexed.toList();
+  indexed.sort((a, b) {
+    final byTier = (tierOf?.call(a.$2) ?? 0).compareTo(tierOf?.call(b.$2) ?? 0);
+    return byTier != 0 ? byTier : a.$1.compareTo(b.$1);
+  });
+  final sorted = indexed.map((entry) => entry.$2).toList();
+
+  appLogger.d(
+    'Running $label endpoint race to find first working endpoint',
+    error: {'candidateCount': candidates.length},
+  );
+
+  for (var start = 0; start < sorted.length; start += _raceWaveSize) {
+    final remainingCap = MediaServerTimeouts.perServerConnect - raceStopwatch.elapsed;
+    if (remainingCap <= Duration.zero) {
+      appLogger.d(
+        '$label endpoint race stopped at the overall cap with ${sorted.length - start} candidates unprobed',
+      );
+      break;
+    }
+    final waveTimeout = remainingCap < timeout ? remainingCap : timeout;
+    final wave = sorted.skip(start).take(_raceWaveSize).toList();
+    final winner = await _raceWave(
+      label: label,
+      candidates: wave,
+      urlOf: urlOf,
+      displayTypeOf: displayTypeOf,
+      failureLogFields: failureLogFields,
+      tierOf: tierOf,
+      probe: probe,
+      isSuccess: isSuccess,
+      onFirstSuccess: onFirstSuccess,
+      timeout: waveTimeout,
+      noteFailure: noteFailure,
+    );
+    if (winner != null) {
+      logSummary();
+      return winner;
+    }
+  }
+  logSummary();
+  return null;
+}
+
+/// One wave of [_raceFirstSuccess]: up to [_raceWaveSize] candidates racing
+/// with the tier-hold/settle logic scoped to the wave. Candidates arrive
+/// tier-sorted, so a held fallback-tier success can only be waiting on
+/// lower-tier probes from this same wave — it settles here, never across
+/// waves. Returns the wave's winner, or null when the wave drained with
+/// no success.
+Future<({C candidate, R result})?> _raceWave<C, R>({
+  required String label,
+  required List<C> candidates,
+  required String Function(C candidate) urlOf,
+  required Future<R> Function(C candidate, Duration timeout) probe,
+  required bool Function(R result) isSuccess,
+  required Duration timeout,
+  int Function(C candidate)? tierOf,
+  String Function(C candidate)? displayTypeOf,
+  Map<String, Object?> Function(C candidate, R result)? failureLogFields,
+  void Function(C candidate, R result)? onFirstSuccess,
+  required void Function(String type) noteFailure,
 }) async {
   final completer = Completer<({C candidate, R result})?>();
 
@@ -263,11 +352,6 @@ Future<({C candidate, R result})?> _raceFirstSuccess<C, R>({
     }
   }
 
-  appLogger.d(
-    'Running $label endpoint race to find first working endpoint',
-    error: {'candidateCount': candidates.length},
-  );
-
   for (final candidate in candidates) {
     final tier = tierFor(candidate);
     unawaited(
@@ -277,7 +361,8 @@ Future<({C candidate, R result})?> _raceFirstSuccess<C, R>({
 
             if (!isSuccess(result)) {
               final failureFields = failureLogFields?.call(candidate, result);
-              appLogger.w(
+              noteFailure('failed');
+              appLogger.d(
                 '$label endpoint candidate failed',
                 error: {
                   'type': displayTypeOf?.call(candidate),
@@ -310,10 +395,10 @@ Future<({C candidate, R result})?> _raceFirstSuccess<C, R>({
           })
           .catchError((Object error, StackTrace stackTrace) {
             pendingByTier[tier] = pendingByTier[tier]! - 1;
-            appLogger.w(
+            noteFailure('threw:${error.runtimeType}');
+            appLogger.d(
               '$label endpoint candidate threw during race',
               error: {'errorType': error.runtimeType.toString()},
-              stackTrace: stackTrace,
             );
             settle();
           }),

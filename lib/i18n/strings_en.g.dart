@@ -2789,6 +2789,9 @@ class Translations$videoControls$en {
 	/// en: 'Stream stalled'
 	String get streamStalled => 'Stream stalled';
 
+	/// en: 'Reconnecting…'
+	String get liveReconnecting => 'Reconnecting…';
+
 	/// en: 'Loading video'
 	String get loadingVideo => 'Loading video';
 
@@ -5059,6 +5062,14 @@ class Translations$about$en {
 	List<String> get changelog2372 => [
 		'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
 		'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
+	];
+	List<String> get changelog2377 => [
+		'Fixed: a live channel that stops mid-programme now tries to reconnect — up to two times — instead of sitting on a finished screen. While it reconnects you see \'Reconnecting…\', and if it still can\'t come back it tells you the stream was interrupted.',
+		'Fixed: the small preview player now waits for the picture to settle before showing it, and no longer mistakes a screen resize for a first frame — the black preview with sound should be gone.',
+		'Fixed: coming back to the app after a long time away no longer freezes it — the reconnection work after a resume is now spread out instead of all firing at once, and servers that just answered aren\'t probed again.',
+		'Fixed: guide rows now show the programmes for the hours on screen — a saved channel match that has no programmes in those hours is re-matched to one that does, and matches for channels that vanished from the guide are cleared.',
+		'Fixed: pictures from a dead image host are no longer requested over and over — a failed picture is remembered for a while and the tile shows its placeholder straight away instead of waiting on another timeout.',
+		'Improved: the freeze and crash reports now say more about what the app was doing — which screen thread was stuck, and how long the app had been away before it came back.',
 	];
 	List<String> get changelog2376 => [
 		'Fixed: the guide now fills almost instantly when you open it — a warm start serves the saved guide right away instead of waiting for a fresh download.',
@@ -12017,6 +12028,7 @@ extension on Translations {
 			'videoControls.playbackPaused' => 'Paused',
 			'videoControls.playbackResumed' => 'Playing',
 			'videoControls.streamStalled' => 'Stream stalled',
+			'videoControls.liveReconnecting' => 'Reconnecting…',
 			'videoControls.loadingVideo' => 'Loading video',
 			'videoControls.showPlaybackControls' => 'Show playback controls',
 			'videoControls.hidePlaybackControls' => 'Hide playback controls',
@@ -12121,9 +12133,9 @@ extension on Translations {
 			'stereo3d.subtitleDepthFollow' => 'Follow view',
 			'stereo3d.screenLock' => 'Screen lock',
 			'stereo3d.screenLockWorld' => 'Fixed in the room',
-			'stereo3d.screenLockHead' => 'Follows your head',
 			_ => null,
 		} ?? switch (path) {
+			'stereo3d.screenLockHead' => 'Follows your head',
 			'stereo3d.screenPreset' => 'Screen preset',
 			'stereo3d.screenPresetTv' => 'TV',
 			'stereo3d.screenPresetCinema' => 'Cinema',
@@ -12635,9 +12647,9 @@ extension on Translations {
 			'about.changelog2304.12' => 'Downloads now load their details a few at a time instead of all at once, so the app uses less memory at startup',
 			'about.changelog2304.13' => 'The optional ExoPlayer player now gives memory back when the phone is under pressure, like the main player already does',
 			'about.changelog2305.0' => 'The app is now built as a release build instead of a debug build, so it is smaller and starts faster',
-			'about.changelog2305.1' => 'When storage is nearly full the app now limits the guide and artwork instead of filling the disk, and refuses a catalog refresh that cannot fit',
 			_ => null,
 		} ?? switch (path) {
+			'about.changelog2305.1' => 'When storage is nearly full the app now limits the guide and artwork instead of filling the disk, and refuses a catalog refresh that cannot fit',
 			'about.changelog2305.2' => 'After three crashes the rescue screen now offers opening the app without IPTV, so a bad guide cannot trap you at startup',
 			'about.changelog2305.3' => 'Refreshing the catalog and guide no longer holds whole downloads in memory, fixing the crash that could close the app during a refresh',
 			'about.changelog2305.4' => 'On a slow or flaky connection the TV guide download now picks up where it stopped instead of starting over, and shows its progress while it downloads',
@@ -13078,6 +13090,12 @@ extension on Translations {
 			'about.changelog2371.5' => 'New: opening Live TV the first time is quicker — the guide paints first and the programme listings warm up after it, instead of holding the first screen while they load.',
 			'about.changelog2372.0' => 'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
 			'about.changelog2372.1' => 'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
+			'about.changelog2377.0' => 'Fixed: a live channel that stops mid-programme now tries to reconnect — up to two times — instead of sitting on a finished screen. While it reconnects you see \'Reconnecting…\', and if it still can\'t come back it tells you the stream was interrupted.',
+			'about.changelog2377.1' => 'Fixed: the small preview player now waits for the picture to settle before showing it, and no longer mistakes a screen resize for a first frame — the black preview with sound should be gone.',
+			'about.changelog2377.2' => 'Fixed: coming back to the app after a long time away no longer freezes it — the reconnection work after a resume is now spread out instead of all firing at once, and servers that just answered aren\'t probed again.',
+			'about.changelog2377.3' => 'Fixed: guide rows now show the programmes for the hours on screen — a saved channel match that has no programmes in those hours is re-matched to one that does, and matches for channels that vanished from the guide are cleared.',
+			'about.changelog2377.4' => 'Fixed: pictures from a dead image host are no longer requested over and over — a failed picture is remembered for a while and the tile shows its placeholder straight away instead of waiting on another timeout.',
+			'about.changelog2377.5' => 'Improved: the freeze and crash reports now say more about what the app was doing — which screen thread was stuck, and how long the app had been away before it came back.',
 			'about.changelog2376.0' => 'Fixed: the guide now fills almost instantly when you open it — a warm start serves the saved guide right away instead of waiting for a fresh download.',
 			'about.changelog2376.1' => 'Fixed: Update now no longer re-downloads the guide minutes after it was just loaded.',
 			'about.changelog2376.2' => 'Fixed: guide rows no longer show \'Guide couldn\'t load\' while the programme feed is still loading — they wait and fill in when it lands.',
@@ -13143,6 +13161,8 @@ extension on Translations {
 			'startup.repairBodySignInsKept' => 'Your servers and profiles should stay signed in.',
 			'startup.repairBodySignInsLost' => 'The key protecting your saved sign-ins cannot be recovered from this file, so you will have to sign in to every server and profile again. Nothing on your media server is affected.',
 			'startup.repairBodySessionsUncertain' => 'MDBList and Seerr are stored separately and may or may not survive. PlenTV will tell you exactly what it kept.',
+			_ => null,
+		} ?? switch (path) {
 			'startup.repairConfirm' => 'Repair',
 			'startup.repairSucceeded' => 'Storage repaired',
 			'startup.repairNeedsRestart' => 'Storage repaired — restart required',
@@ -13150,8 +13170,6 @@ extension on Translations {
 			'startup.quitPlezTV' => 'Quit PlenTV',
 			'startup.repairFailed' => 'Repair failed',
 			'startup.repairKeptSignIns' => 'Your servers and profiles are still signed in.',
-			_ => null,
-		} ?? switch (path) {
 			'startup.repairLostSignIns' => 'The key protecting your saved sign-ins could not be recovered. You will have to sign in to every server and profile again.',
 			'startup.repairLostSessions' => 'At least one tracker or Seerr connection was lost and has to be reconnected.',
 			'startup.backupTitle' => 'A copy of the damaged file was kept',
@@ -13657,6 +13675,8 @@ extension on Translations {
 			'watchTogether.end' => 'End',
 			'watchTogether.playBlockedTitle' => 'Playback didn\'t start',
 			'watchTogether.playBlockedDescription' => 'Press play to start watching with the room.',
+			_ => null,
+		} ?? switch (path) {
 			'watchTogether.notices.pressedPlay' => ({required Object name}) => '${name} pressed play',
 			'watchTogether.notices.playbackStarted' => 'Playback started',
 			'watchTogether.notices.paused' => ({required Object name}) => '${name} paused',
@@ -13664,8 +13684,6 @@ extension on Translations {
 			'watchTogether.notices.jumpedTo' => ({required Object name, required Object position}) => '${name} jumped to ${position}',
 			'watchTogether.notices.roomJumpedTo' => ({required Object position}) => 'Jumped to ${position}',
 			'watchTogether.notices.changedSpeed' => ({required Object name, required Object speed}) => '${name} set the speed to ${speed}',
-			_ => null,
-		} ?? switch (path) {
 			'watchTogether.notices.speedChanged' => ({required Object speed}) => 'Speed set to ${speed}',
 			'watchTogether.notices.startedMedia' => ({required Object name, required Object title}) => '${name} started ${title}',
 			'watchTogether.notices.mediaStarted' => ({required Object title}) => 'Now playing ${title}',
@@ -14171,6 +14189,8 @@ extension on Translations {
 			'services.deviceCode.copyCode' => 'Copy activation code',
 			'services.deviceCode.waitingForAuthorization' => 'Waiting for authorization…',
 			'services.deviceCode.codeCopied' => 'Code copied',
+			_ => null,
+		} ?? switch (path) {
 			'services.pendingAuth.copyUrl' => 'Copy sign-in URL',
 			'services.pendingAuth.urlCopied' => 'URL copied',
 			'services.libraryFilter.title' => 'Library filter',
@@ -14178,8 +14198,6 @@ extension on Translations {
 			'services.libraryFilter.subtitleNoneSyncing' => 'Nothing syncing',
 			'services.libraryFilter.subtitleBlocked' => ({required Object count}) => '${count} blocked',
 			'services.libraryFilter.subtitleAllowed' => ({required Object count}) => '${count} allowed',
-			_ => null,
-		} ?? switch (path) {
 			'services.libraryFilter.mode' => 'Filter mode',
 			'services.libraryFilter.modeBlacklist' => 'Blacklist',
 			'services.libraryFilter.modeWhitelist' => 'Whitelist',

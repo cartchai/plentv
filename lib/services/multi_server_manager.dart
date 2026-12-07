@@ -137,6 +137,28 @@ class MultiServerManager {
   /// Map of serverId to active optimization futures
   final Map<String, Future<void>> _activeOptimizations = {};
 
+  /// 1.6.58 F2 (#49): the last time a full server pass ran — one pass
+  /// per resume window. A resume fires ~8 triggers at once (connectivity
+  /// event, resume probe, reconnect, re-optimization); without this, each
+  /// one re-races all 54 endpoints and the platform thread starves
+  /// behind the lockstep probes. A pass is claimed once per window; the
+  /// health check still runs on every trigger.
+  DateTime? _lastServerPassAt;
+
+  /// 1.6.58 F2: the window a claimed server pass covers.
+  static const Duration _resumeServerPassWindow = Duration(seconds: 30);
+
+  /// 1.6.58 F3 (#49): when each server's active endpoint last answered a
+  /// health probe ([PlexClient.checkHealth] online), keyed by serverId.
+  /// A race that just proved its endpoint alive is pure waste — the
+  /// #49 resume ran the 54-probe race minutes after the same endpoints
+  /// answered.
+  final Map<String, DateTime> _lastEndpointAnsweredAt = {};
+
+  /// 1.6.58 F3: how recently an endpoint must have answered for the race
+  /// to be skipped.
+  static const Duration _endpointAnsweredWindow = Duration(minutes: 10);
+
   /// Per-server clientIdentifier. Plex servers added via
   /// [refreshTokensForProfile] register their owning account's
   /// clientIdentifier here so reconnects + endpoint optimization use the
@@ -1369,6 +1391,14 @@ class MultiServerManager {
       if (client is IptvClient) {
         _iptvHealthByConnectionId[serverId] = status;
       }
+      // 1.6.58 F3: the endpoint just answered — record it, so a race
+      // minutes later can skip re-probing a proven-alive endpoint
+      // instead of re-running the 54-probe lockstep of #49. Only Plex
+      // clients race endpoints; only a current (non-stale) verdict
+      // counts, so this sits behind the stale guard above.
+      if (client is PlexClient && status == HealthStatus.online) {
+        _lastEndpointAnsweredAt[serverId] = clock.now();
+      }
       _applyHealth(ServerId(serverId), status);
       if (status != HealthStatus.online) {
         appLogger.w('Server $serverId health check failed: ${status.name}');
@@ -1398,7 +1428,7 @@ class MultiServerManager {
           // LAN-without-WAN servers online (#2505).
           // Debounce rapid connectivity events (e.g. WiFi flapping) into a single trigger
           _connectivityDebounce?.cancel();
-          _connectivityDebounce = Timer(_connectivityDebounceDuration, () {
+          _connectivityDebounce = Timer(_connectivityDebounceDuration, () async {
             _connectivityDebounce = null;
 
             appLogger.d(
@@ -1410,9 +1440,13 @@ class MultiServerManager {
               },
             );
 
-            // Re-optimize all servers and re-probe offline ones
+            // 1.6.58 F3: health first — the probe records which endpoints
+            // just answered, so the re-optimization below can skip racing
+            // a proven-alive endpoint instead of re-running the race on
+            // a stale picture. The F6 callback in main.dart already
+            // orders health first; this is the same order here.
+            await checkServerHealth();
             _reoptimizeAllServers(reason: 'connectivity:${status.name}');
-            checkServerHealth();
           });
         },
         onError: (error, stackTrace) {
@@ -1462,6 +1496,11 @@ class MultiServerManager {
 
   /// Re-optimize all connected servers and attempt reconnection for offline ones
   void _reoptimizeAllServers({required String reason}) {
+    // 1.6.58 F2: one server pass per resume window — a resume fires ~8
+    // triggers at once, and each one re-racing all endpoints is what
+    // starved the platform thread in #49. The health check still runs
+    // on every trigger (see the connectivity handler).
+    if (!claimServerPass(reason)) return;
     for (final entry in _plexServers.entries) {
       final serverId = entry.key;
       final server = entry.value;
@@ -1496,6 +1535,36 @@ class MultiServerManager {
     }
   }
 
+  /// 1.6.58 F2: claim the one server pass for this resume window. Returns
+  /// true when no pass ran inside [_resumeServerPassWindow] (and records
+  /// this one); false when a pass already ran — the caller skips its race
+  /// and lets the health check carry the trigger.
+  bool claimServerPass(String reason) {
+    final last = _lastServerPassAt;
+    if (last != null) {
+      final since = clock.now().difference(last);
+      if (since < _resumeServerPassWindow) {
+        appLogger.d(
+          'Skipping server pass: one already ran ${since.inSeconds}s ago',
+          error: {'reason': reason},
+        );
+        return false;
+      }
+    }
+    _lastServerPassAt = clock.now();
+    return true;
+  }
+
+  @visibleForTesting
+  void debugResetServerPassForTesting() {
+    _lastServerPassAt = null;
+    _lastEndpointAnsweredAt.clear();
+  }
+
+  /// 1.6.58 F3: when [serverId]'s endpoint last answered a health probe.
+  @visibleForTesting
+  DateTime? debugLastEndpointAnsweredForTesting(ServerId serverId) => _lastEndpointAnsweredAt[serverId.value];
+
   /// Re-optimize connection for a specific server.
   ///
   /// Today this only runs against Plex servers — the connection-racing logic
@@ -1514,6 +1583,21 @@ class MultiServerManager {
       return;
     }
     final cachedEndpoint = storage.getServerEndpoint(serverId);
+
+    // 1.6.58 F3: the active endpoint answered a health probe within the
+    // last 10 minutes — re-racing it now is pure waste (the #49 resume
+    // ran the full 54-endpoint race minutes after the same endpoints
+    // answered). Skip the race; the endpoint is proven alive, and a
+    // genuinely dead one (no recent answer) still races.
+    final answeredAt = _lastEndpointAnsweredAt[serverId.value];
+    if (answeredAt != null && clock.now().difference(answeredAt) < _endpointAnsweredWindow) {
+      appLogger.d(
+        'Skipping endpoint race for ${server.name}: active endpoint answered '
+        '${clock.now().difference(answeredAt).inSeconds}s ago',
+        error: {'reason': reason},
+      );
+      return;
+    }
 
     try {
       appLogger.d('Starting connection optimization for ${server.name}', error: {'reason': reason});
@@ -1566,6 +1650,11 @@ class MultiServerManager {
   /// probe (#2056). Servers already where the selector would put them are
   /// skipped, so a genuinely off-LAN session costs nothing here.
   Future<void> reoptimizeDemotedServers({required String reason}) {
+    // 1.6.58 F2: one server pass per resume window — the resume probe and
+    // the connectivity handler both land here, and each one re-racing is
+    // the #49 pile-up. The health check already ran (see main.dart's
+    // resume probe, which orders health first).
+    if (!claimServerPass(reason)) return Future.value();
     final futures = <Future<void>>[];
     for (final entry in _plexServers.entries) {
       final serverId = ServerId(entry.key);

@@ -2893,11 +2893,32 @@ class MpvPlayerCore private constructor(
   internal var propertyReaderOverride: (suspend (String) -> String?)? = null
 
   private suspend fun readProperty(name: String): String? {
-    if (!isInitialized || disposing || nativeFailure.get() != null) return null
+    // 1.6.58 F7: a failed read must say WHY in the log — the #50
+    // `frame-count=?` reads were indistinguishable from "property does
+    // not exist" and "core not up yet". The pre-condition branches are
+    // expected states, so they go through the verbose gate (open during
+    // the tune window); an exception from the native read is a real
+    // failure and logs at warning with its class and message. A plain
+    // null return from the native getter stays silent — the property
+    // simply is not readable yet (e.g. frame-count before the first
+    // packet), which is itself the signal.
+    if (!isInitialized) {
+      PlayerDebugLog.d(TAG) { "readProperty($name) refused: core not initialised" }
+      return null
+    }
+    if (disposing) {
+      PlayerDebugLog.d(TAG) { "readProperty($name) refused: disposing" }
+      return null
+    }
+    if (nativeFailure.get() != null) {
+      PlayerDebugLog.d(TAG) { "readProperty($name) refused: native failure" }
+      return null
+    }
     val reader = propertyReaderOverride
     return try {
       if (reader != null) reader(name) else player?.getString(name)
     } catch (e: Exception) {
+      Log.w(TAG, "readProperty($name) failed: ${e::class.simpleName}: ${e.message}")
       null
     }
   }

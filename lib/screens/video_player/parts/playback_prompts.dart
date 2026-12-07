@@ -6,6 +6,30 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
     // Live TV streams are continuous — ignore transient EOF events while an
     // HLS playlist refreshes or crosses a discontinuity.
     if (widget.isLive) {
+      // 1.6.58 F0 (#50): a live channel that ends because its HLS playlist
+      // stopped refreshing is not a genuine end-of-list — the demuxer said
+      // so before the EOF ([_demuxerReloadFailureSeen]). Retry through the
+      // live ladder, bounded at [SpuriousEofRecovery.maxAttempts], with a
+      // visible "Reconnecting…" state. A genuine endlist (no latch) keeps
+      // today's log-and-return, and a spent budget parks with the
+      // interruption message instead of looping.
+      if (_demuxerReloadFailureSeen && _liveEofRetryAttempts < SpuriousEofRecovery.maxAttempts) {
+        _liveEofRetryAttempts++;
+        _liveEofReconnecting.value = true;
+        _logLiveEofDiagnostics();
+        appLogger.w(
+          'Live EOF after a demuxer reload failure — retrying through the live ladder '
+          '(attempt $_liveEofRetryAttempts/${SpuriousEofRecovery.maxAttempts})',
+        );
+        unawaited(_retryLiveStreamAfterBackoff());
+        return;
+      }
+      if (_demuxerReloadFailureSeen) {
+        _logVideoCompleted('live-demuxer-eof-budget-spent');
+        _logLiveEofDiagnostics();
+        showGlobalErrorSnackBar(t.messages.liveStreamInterrupted);
+        return;
+      }
       _logVideoCompleted('live');
       return;
     }
@@ -161,6 +185,21 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
     appLogger.i(
       'Video completed: $branch '
       '(position=${state?.position.inMilliseconds}ms duration=${state?.duration.inMilliseconds}ms)',
+    );
+  }
+
+  /// 1.6.58 F12d: what the demuxer was doing when a live channel ended —
+  /// the last player log lines plus the tunnel state, so a field report of
+  /// a channel ending can be told apart from a genuine endlist without a
+  /// second repro. The log lines carry no URLs or credentials (the log tap
+  /// only records the demuxer's own lines).
+  void _logLiveEofDiagnostics() {
+    final tunnel = WarpTunnelService.instance;
+    appLogger.w(
+      'Live EOF diagnostics (demuxerReloadFailureSeen=$_demuxerReloadFailureSeen, '
+      'attempts=$_liveEofRetryAttempts/${SpuriousEofRecovery.maxAttempts}, '
+      'tunnel=${tunnel.isOn ? 'on' : 'off'} proxyPort=${tunnel.proxyPort} '
+      'lastError=${tunnel.lastError ?? 'none'}):\n${_recentPlayerLogLines.join('\n')}',
     );
   }
 

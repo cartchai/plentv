@@ -85,6 +85,7 @@ import 'services/iptv/iptv_background_sync.dart';
 import 'services/iptv/warp_tunnel_service.dart';
 import 'media/iptv_client.dart';
 import 'services/multi_server_manager.dart';
+import 'services/post_resume_sequencer.dart';
 import 'services/library_events/library_event_service.dart';
 import 'services/offline_watch_sync_service.dart';
 import 'services/data_aggregation_service.dart';
@@ -2112,9 +2113,15 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
           final awaySeconds = _backgroundedAt == null
               ? null
               : DateTime.now().difference(_backgroundedAt!).inSeconds;
-          MainThreadWatchdog.instance.note(
-            awaySeconds == null ? 'resume' : 'resume-after-${awaySeconds}s',
-          );
+          // 1.6.58 F12c: the resume is kept as its own watchdog field
+          // (trip length survives the ring's churn), as well as the
+          // ring breadcrumb — the next freeze's log must still say
+          // the app had just resumed and how long it was away.
+          if (awaySeconds == null) {
+            MainThreadWatchdog.instance.note('resume');
+          } else {
+            MainThreadWatchdog.instance.noteResume(awaySeconds: awaySeconds);
+          }
         }
         // App came back to foreground - trigger sync check
         _offlineWatchSyncService.onAppResumed();
@@ -2136,19 +2143,6 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
           final cooldown = (Platform.isIOS || Platform.isAndroid)
               ? const Duration(seconds: 10)
               : const Duration(minutes: 2);
-          if (now.difference(_lastResumeProbe) >= cooldown) {
-            _lastResumeProbe = now;
-            // Await health check before reconnecting so stale "online" servers
-            // get marked offline and included in the reconnection sweep. Servers
-            // that stayed online but were failed over onto a remote endpoint
-            // while local ones exist get re-raced: a same-interface sleep/wake
-            // never fires the connectivity event that would otherwise do it.
-            unawaited(() async {
-              await _serverManager.checkServerHealth();
-              await _serverManager.reconnectOfflineServers();
-              await _serverManager.reoptimizeDemotedServers(reason: 'resume');
-            }());
-          }
           // Build v1.0.13 (R4.2): the app was backgrounded — the catalog
           // may be due for its interval sync. The check is the existing
           // coalesced sync: 0 requests when up-to-date, and it yields when
@@ -2156,8 +2150,31 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
           // cooldown above (a sync is cheaper than a probe and the engine
           // due-checks). Not run at startup — only on a resume after a
           // background trip.
-          if (_wasBackgrounded) {
-            _wasBackgrounded = false;
+          final wasBackgrounded = _wasBackgrounded;
+          _wasBackgrounded = false;
+          if (now.difference(_lastResumeProbe) >= cooldown) {
+            _lastResumeProbe = now;
+            // 1.6.58 F10 (#49): the resume fan-in runs phased through
+            // PostResumeSequencer — health, reconnect, re-optimize, then
+            // the index sync — each step yielding so the resumed frame
+            // is never starved behind the next probe, with a watchdog
+            // note per phase. Await health before reconnecting so stale
+            // "online" servers get marked offline and included in the
+            // reconnection sweep. Servers that stayed online but were
+            // failed over onto a remote endpoint while local ones exist
+            // get re-raced: a same-interface sleep/wake never fires the
+            // connectivity event that would otherwise do it.
+            final sequencer = PostResumeSequencer(
+              note: MainThreadWatchdog.instance.note,
+              checkServerHealth: _serverManager.checkServerHealth,
+              reconnectOfflineServers: _serverManager.reconnectOfflineServers,
+              reoptimizeDemotedServers: () => _serverManager.reoptimizeDemotedServers(reason: 'resume'),
+              ensureIptvSearchIndexesSynced: _serverManager.ensureIptvSearchIndexesSynced,
+            );
+            unawaited(sequencer.run(includeIndexes: wasBackgrounded));
+          } else if (wasBackgrounded) {
+            // The probe cooldown skipped the sequence, but a background
+            // trip still owes the index sync on its own.
             unawaited(_serverManager.ensureIptvSearchIndexesSynced());
           }
         });

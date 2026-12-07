@@ -416,6 +416,8 @@ extension _VideoPlayerBuildMethods on VideoPlayerScreenState {
                 hasFirstFrame: _firstFrame.uiReady,
                 isExiting: _isExiting,
                 isStalled: _isStalled,
+                // 1.6.58 F0: a live-EOF retry shows "Reconnecting…" here.
+                isReconnecting: _liveEofReconnecting,
               ),
               // Watch Together overlays (isolated from video surface repaints)
               const VideoPlayerWatchTogetherOverlays(),

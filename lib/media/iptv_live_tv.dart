@@ -2168,8 +2168,8 @@ class IptvLiveTvSupport implements LiveTvSupport {
     Future<List<LiveTvProgram>>? lateShortEpg;
     try {
       final fetched = _isXtream
-          ? await _fetchXtreamEpg(channelKey, settings, fetchFrom, fetchTo, ttl, force: force, bypassFeedGate: bypassFeedGate)
-          : await _fetchM3uEpg(channelKey, settings, fetchFrom, fetchTo, ttl, force: force, bypassFeedGate: bypassFeedGate);
+          ? await _fetchXtreamEpg(channelKey, settings, fetchFrom, fetchTo, ttl, force: force, bypassFeedGate: bypassFeedGate, rowWindow: (from: from, to: to))
+          : await _fetchM3uEpg(channelKey, settings, fetchFrom, fetchTo, ttl, force: force, bypassFeedGate: bypassFeedGate, rowWindow: (from: from, to: to));
       programs = fetched.programs;
       source = fetched.source;
       fetchedSourceId = fetched.sourceId;
@@ -2550,6 +2550,8 @@ class IptvLiveTvSupport implements LiveTvSupport {
     Duration? ttl, {
     bool force = false,
     bool bypassFeedGate = false,
+    // 1.6.58 F4: the row window — threaded through to the matcher.
+    ({DateTime from, DateTime to})? rowWindow,
   }) async {
     // Build #28: this channel's fetch owns an AbortController, so a row
     // that scrolls away (or the app backgrounding) stops it instead of
@@ -2566,7 +2568,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
     // request the controller is removed here as before.
     Future<List<LiveTvProgram>>? lateShortEpg;
     try {
-      final result = await _fetchXtreamEpgWithAbort(channelKey, settings, from, to, ttl, abort, force: force, bypassFeedGate: bypassFeedGate);
+      final result = await _fetchXtreamEpgWithAbort(channelKey, settings, from, to, ttl, abort, force: force, bypassFeedGate: bypassFeedGate, rowWindow: rowWindow);
       lateShortEpg = result.lateShortEpg;
       return result;
     } finally {
@@ -2597,6 +2599,8 @@ class IptvLiveTvSupport implements LiveTvSupport {
     AbortController abort, {
     bool force = false,
     bool bypassFeedGate = false,
+    // 1.6.58 F4: the row window — threaded through to the matcher.
+    ({DateTime from, DateTime to})? rowWindow,
   }) async {
     // Build #26 (R3): the feed is fetched LAZILY — only when
     // get_short_epg misses or fails for this channel. The old code
@@ -2644,6 +2648,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
         shortEpgAtLimit: shortEpgAtLimit,
         force: force,
         bypassFeedGate: bypassFeedGate,
+        rowWindow: rowWindow,
       );
       return (programs: merged.programs, source: merged.source, feedDeferred: false, sourceId: merged.sourceId, matchedXmltvId: merged.matchedXmltvId, matchMethod: merged.matchMethod, feedGenerations: merged.feedGenerations, shortEpgTimedOut: false, lateShortEpg: null);
     }
@@ -2658,7 +2663,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
     // or the app backgrounded, and the feed is a download nobody watches.
     abort.throwIfAborted();
     try {
-      final feed = await _fetchFeedPrograms(channelKey, settings, from, to, ttl, force: force, bypassFeedGate: bypassFeedGate);
+      final feed = await _fetchFeedPrograms(channelKey, settings, from, to, ttl, force: force, bypassFeedGate: bypassFeedGate, rowWindow: rowWindow);
       if (feed.feedDeferred) {
         // D1b (now inside the multi-source fetch): every source deferred
         // by the playback gate — not a failure and not a genuine empty.
@@ -2834,6 +2839,8 @@ class IptvLiveTvSupport implements LiveTvSupport {
     required bool shortEpgAtLimit,
     bool force = false,
     bool bypassFeedGate = false,
+    // 1.6.58 F4: the row window — threaded through to the matcher.
+    ({DateTime from, DateTime to})? rowWindow,
   }) async {
     // Guard: for a NON-limit answer the feed is consulted only when
     // its rows are already available — short EPG is returned unchanged,
@@ -2866,7 +2873,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
         p.title.trim().isEmpty || p.title == t.liveTv.unknownProgram;
     final titled = clipped.where((p) => !isUntitled(p)).toList(growable: false);
     try {
-      final feed = await _fetchFeedPrograms(channelKey, settings, from, to, ttl, force: force, bypassFeedGate: bypassFeedGate);
+      final feed = await _fetchFeedPrograms(channelKey, settings, from, to, ttl, force: force, bypassFeedGate: bypassFeedGate, rowWindow: rowWindow);
       if (feed.feedDeferred || feed.programs.isEmpty) {
         return (
           programs: shortEpg,
@@ -3043,6 +3050,13 @@ class IptvLiveTvSupport implements LiveTvSupport {
     Map<String, IptvEpgMapping> mappings, {
     bool includeAffiliateGuess = true,
     ({DateTime from, DateTime to})? coverageWindow,
+    // 1.6.58 F4: the row window — when given, the row-window guesses
+    // ride the same one-id rule as the fetch-window guesses, so the
+    // window holds the rows the match's re-guess will actually serve.
+    // Without them the match could pick an id whose rows were never
+    // windowed (the wide guess ranks a different affiliate) and then
+    // report it out-of-window.
+    ({DateTime from, DateTime to})? rowWindow,
   }) {
     final ids = <String>{};
     final mapping = mappings[channelKey];
@@ -3108,6 +3122,37 @@ class IptvLiveTvSupport implements LiveTvSupport {
             coverageWindow: coverageWindow,
           );
           if (word != null) ids.add(word);
+          // 1.6.58 F4: the ROW-window guesses ride the same rule — a
+          // stored pick displaced for serving nothing in the row is
+          // re-guessed by row-window coverage, and that pick's rows
+          // must be windowed before the match runs, exactly like the
+          // fetch-window pick above.
+          if (rowWindow != null) {
+            final rowGuess = _affiliateGuessFor(
+              guide,
+              channelName,
+              epgChannelId,
+              tvgId,
+              coverageWindow: rowWindow,
+            );
+            if (rowGuess != null) ids.add(rowGuess);
+            final rowNational = _nationalGuessFor(
+              guide,
+              channelName,
+              epgChannelId,
+              tvgId,
+              coverageWindow: rowWindow,
+            );
+            if (rowNational != null) ids.add(rowNational);
+            final rowWord = _wordOverlapGuessFor(
+              guide,
+              channelName,
+              epgChannelId,
+              tvgId,
+              coverageWindow: rowWindow,
+            );
+            if (rowWord != null) ids.add(rowWord);
+          }
         }
       }
     }
@@ -3125,8 +3170,11 @@ class IptvLiveTvSupport implements LiveTvSupport {
     _CachedXmltvGuide? guide,
     Map<String, IptvEpgMapping> mappings, {
     ({DateTime from, DateTime to})? coverageWindow,
+    // 1.6.58 F4: the row window — threaded to the triggering
+    // channel's candidate ids (neighbours skip the guesses).
+    ({DateTime from, DateTime to})? rowWindow,
   }) async {
-    final ids = _windowCandidateIds(guide, channelKey, mappings, coverageWindow: coverageWindow);
+    final ids = _windowCandidateIds(guide, channelKey, mappings, coverageWindow: coverageWindow, rowWindow: rowWindow);
     try {
       // 1.2.18 C-1: the cached guide list + key→index map answer O(1)
       // instead of rebuilding the 26k-row list and scanning it per fetch.
@@ -3179,14 +3227,18 @@ class IptvLiveTvSupport implements LiveTvSupport {
     Map<String, IptvEpgMapping> mappings, {
     bool includeNeighbors = false,
     ({DateTime from, DateTime to})? coverageWindow,
+    // 1.6.58 F4: the row window — the window must hold the rows the
+    // match's row-window re-guess will serve, not just the
+    // fetch-window pick's.
+    ({DateTime from, DateTime to})? rowWindow,
   }) async {
-    final ownIds = _windowCandidateIds(guide, channelKey, mappings, coverageWindow: coverageWindow);
+    final ownIds = _windowCandidateIds(guide, channelKey, mappings, coverageWindow: coverageWindow, rowWindow: rowWindow);
     final missing = ownIds.where(
       (id) => guide.hasRetainedPrograms(id) && guide.rowsFor(id).isEmpty,
     ).toSet();
     if (missing.isEmpty) return guide;
     final ids = includeNeighbors
-        ? await _windowFeedIdsFor(channelKey, guide, mappings, coverageWindow: coverageWindow)
+        ? await _windowFeedIdsFor(channelKey, guide, mappings, coverageWindow: coverageWindow, rowWindow: rowWindow)
         : ownIds;
     return _slideGuideWindow(cacheKey, fetchFeed, ids, guide.fetchedAt);
   }
@@ -3536,6 +3588,11 @@ class IptvLiveTvSupport implements LiveTvSupport {
     Duration? ttl, {
     bool force = false,
     bool bypassFeedGate = false,
+    // 1.6.58 F4: the row window (the hours the guide shows for this
+    // row). The [from]/[to] above are the wide fetch window; the row
+    // window is what stored picks and persist decisions are validated
+    // against. Null keeps today's wide-window behaviour.
+    ({DateTime from, DateTime to})? rowWindow,
   }) async {
     // L-20: below 500 MB free, skip the feed download entirely —
     // short-EPG only, same as the T0 tier. The big xmltv.php download
@@ -3673,6 +3730,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
           mappings,
           includeNeighbors: true,
           coverageWindow: (from: from, to: to),
+          rowWindow: rowWindow,
         );
         guide = loadedGuide;
         anyLoaded = true;
@@ -3722,6 +3780,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
         keyPrefix: attempt.keyPrefix,
         offsetMinutes: attempt.config.timeShiftMinutes,
         loadRows: true,
+        rowWindow: rowWindow,
       );
       firstBlocked ??= match;
       if (match.matchedXmltvId == null) continue;
@@ -3730,7 +3789,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
       appLogger.i('IPTV EPG $channelKey: feed matched ${match.matchedXmltvId} via ${match.matchMethod}');
       // 1.4.2: persist a guessed pick — pick one and stick with it.
       // Per-channel path only; the bulk paths never write.
-      await _persistGuessedEpgPick(channelKey, match, guide);
+      await _persistGuessedEpgPick(channelKey, match, guide, rowWindow: rowWindow);
       return (
         programs: match.programs,
         source: match.matchMethod == 'name' || match.matchMethod == 'name-loose' || match.matchMethod == 'name-guess' || match.matchMethod == 'name-guess-affiliate' || match.matchMethod == 'name-guess-national' || match.matchMethod == 'name-guess-word'
@@ -3807,14 +3866,26 @@ class IptvLiveTvSupport implements LiveTvSupport {
   Future<void> _persistGuessedEpgPick(
     String channelKey,
     _GuideResolution match,
-    _CachedXmltvGuide guide,
-  ) async {
+    _CachedXmltvGuide guide, {
+    // 1.6.58 F4: the row window — a pick is persisted only when it serves
+    // this row. Null (bulk paths never call this) keeps the wide guard.
+    ({DateTime from, DateTime to})? rowWindow,
+  }) async {
     final method = match.matchMethod;
     final matchedId = match.matchedXmltvId;
     final sourceId = match.sourceId;
     if (matchedId == null || sourceId == null) return;
     if (method != 'name-guess-affiliate' && method != 'name-guess' && method != 'name-guess-national' && method != 'name-guess-word') return;
     if (match.programs.isEmpty) return;
+    // 1.6.58 F4: persist only a pick that serves the ROW window — a
+    // guess whose programmes all fall outside the row would store a
+    // pick the row never shows, and the next load would re-serve it
+    // as if it served (#50: KVUE stored, row empty). The row-window
+    // slice reuses the same [_slice] the fetch returns through.
+    final rowPrograms = rowWindow == null
+        ? match.programs
+        : _slice(match.programs, rowWindow.from, rowWindow.to);
+    if (rowPrograms.isEmpty) return;
     // 1.6.45: a national guess persists as 'guessed-national' — the
     // same 1.4.2 stickiness rules apply (manual never overwritten;
     // replaced only when gone from the feed entirely).
@@ -3833,13 +3904,26 @@ class IptvLiveTvSupport implements LiveTvSupport {
         if (existing.sourceId != sourceId) return;
         if (existing.origin == 'manual') return;
         if (existing.xmltvId == matchedId) return;
-        if (guide.channelIdsSeen.contains(existing.xmltvId) ||
-            guide.hasRetainedPrograms(existing.xmltvId)) {
-          return;
+        final existingInFeed = guide.channelIdsSeen.contains(existing.xmltvId) ||
+            guide.hasRetainedPrograms(existing.xmltvId);
+        if (existingInFeed) {
+          // 1.6.58 F4: still present — keep it, UNLESS it serves
+          // nothing in the row window while this guess does (the
+          // row-window slice above is non-empty). "Stick with it"
+          // bends to "stick with a pick that serves programmes": a
+          // pick the row never shows is stale, not sticky. A manual
+          // pick never reaches here (returned above).
+          final existingRowEmpty = rowWindow != null &&
+              !guide.hasProgramsInWindow(existing.xmltvId, rowWindow.from, rowWindow.to);
+          if (!existingRowEmpty) return;
+          appLogger.d(
+            'IPTV EPG $channelKey: guessed pick replaced ${existing.xmltvId} -> $matchedId (stored pick serves nothing in the row window)',
+          );
+        } else {
+          appLogger.d(
+            'IPTV EPG $channelKey: guessed pick replaced ${existing.xmltvId} -> $matchedId (stored affiliate gone from feed)',
+          );
         }
-        appLogger.d(
-          'IPTV EPG $channelKey: guessed pick replaced ${existing.xmltvId} -> $matchedId (stored affiliate gone from feed)',
-        );
       } else {
         appLogger.d('IPTV EPG $channelKey: guessed pick persisted $matchedId via $method');
       }
@@ -4244,6 +4328,10 @@ class IptvLiveTvSupport implements LiveTvSupport {
     required String keyPrefix,
     int? offsetMinutes,
     bool loadRows = true,
+    // 1.6.58 F4: the ROW window (the hours the guide actually shows for
+    // this row), or null for the bulk paths — null keeps today's
+    // wide-window behaviour exactly.
+    ({DateTime from, DateTime to})? rowWindow,
   }) {
     List<LiveTvProgram> mapPrograms(List<XmltvProgram> rows) => _mapXmltvPrograms(
           rows,
@@ -4268,21 +4356,35 @@ class IptvLiveTvSupport implements LiveTvSupport {
     // never read them). The match decision is identical either way:
     // the bitmap answers exactly what mapping the rows would have
     // answered.
-    bool hasInWindow(String feedId) {
-      if (!loadRows) return guide.hasProgramsInWindow(feedId, from, to);
+    bool hasInWindowFor(String feedId, DateTime windowFrom, DateTime windowTo) {
+      if (!loadRows) return guide.hasProgramsInWindow(feedId, windowFrom, windowTo);
       // 1.2.18 C-3: the rows were mapped once just to test
       // non-emptiness, then mapped again on a match — the overlap test
       // alone answers the existence question exactly (the same
       // predicate the mapper filters with, timeshift included),
       // without constructing programmes or sorting them.
       final offsetSeconds = (offsetMinutes ?? settings.timeOffsetMinutes) * 60;
-      final fromEpoch = from.millisecondsSinceEpoch ~/ 1000;
-      final toEpoch = to.millisecondsSinceEpoch ~/ 1000;
+      final fromEpoch = windowFrom.millisecondsSinceEpoch ~/ 1000;
+      final toEpoch = windowTo.millisecondsSinceEpoch ~/ 1000;
       return guide.rowsFor(feedId).any((entry) {
         final beginsAt = entry.startEpoch + offsetSeconds;
         final endsAt = entry.stopEpoch + offsetSeconds;
         return endsAt > beginsAt && endsAt > fromEpoch && beginsAt < toEpoch;
       });
+    }
+
+    bool hasInWindow(String feedId) => hasInWindowFor(feedId, from, to);
+
+    /// 1.6.58 F4: programmes in the ROW window (the hours the guide
+    /// actually shows), not the ~4-day fetch window — the matcher ranks
+    /// coverage over the fetch window while the row shows 6 hours, so
+    /// a pick whose programmes all fall outside the row reads as
+    /// serving while the row stays empty (#50: 8 KVUE rows). Null row
+    /// window (bulk paths) reads as the fetch window — today's
+    /// behaviour.
+    bool hasInRowWindow(String feedId) {
+      final window = rowWindow;
+      return window == null ? hasInWindow(feedId) : hasInWindowFor(feedId, window.from, window.to);
     }
 
     List<LiveTvProgram> programsFor(String feedId) =>
@@ -4311,6 +4413,12 @@ class IptvLiveTvSupport implements LiveTvSupport {
     // and the diagnostics name them.
     final identifiedButEmpty = <String>{};
 
+    // 1.6.58 F4/F5: the stored pick tier 1 displaced because it serves
+    // nothing in the row window — the guess tiers must not re-pick it,
+    // and they rank by row-window coverage while it is displaced.
+    String? excludedStoredPick;
+    var storedPickRowEmpty = false;
+
     // 1.2.22 §64.2 (F1): feed ids whose only same-key twin is foreign
     // (tier 5) — never matched, and reported as 'foreign' at the end
     // when nothing else matched.
@@ -4322,10 +4430,24 @@ class IptvLiveTvSupport implements LiveTvSupport {
     // guess in the detail sheet and the Reload counts.
     if (mapping != null && mapping.sourceId == sourceId) {
       if (hasInWindow(mapping.xmltvId)) {
-        return matched(programsFor(mapping.xmltvId), mapping.xmltvId, mapping.matchMethod);
+        // 1.6.58 F4: a stored pick that serves the FETCH window but
+        // nothing in the ROW window is not serving this row — unless
+        // it was assigned by hand. A manual mapping stays put (Assign
+        // wins, always); a guessed pick falls through to the guess
+        // tiers with its own id excluded, so the row can re-guess an
+        // affiliate that actually has programmes in the row window.
+        // The pick is NOT added to identifiedButEmpty — that veto
+        // would block the re-guess — and it is only displaced when the
+        // re-guess serves the row (see [_persistGuessedEpgPick]).
+        if (rowWindow != null && mapping.origin != 'manual' && !hasInRowWindow(mapping.xmltvId)) {
+          storedPickRowEmpty = true;
+          excludedStoredPick = mapping.xmltvId;
+        } else {
+          return matched(programsFor(mapping.xmltvId), mapping.xmltvId, mapping.matchMethod);
+        }
       }
-      if (guide.hasRetainedPrograms(mapping.xmltvId) ||
-          guide.channelIdsSeen.contains(mapping.xmltvId)) {
+      if (excludedStoredPick == null &&
+          (guide.hasRetainedPrograms(mapping.xmltvId) || guide.channelIdsSeen.contains(mapping.xmltvId))) {
         identifiedButEmpty.add(mapping.xmltvId);
       }
     }
@@ -4540,13 +4662,25 @@ class IptvLiveTvSupport implements LiveTvSupport {
       // affiliate guess — a guess must never pre-empt a deterministic
       // match — and BEFORE the affiliate guess, so the national feed
       // wins over any local when it can serve tonight.
+      //
+      // 1.6.58 F4/F5: while the stored pick is displaced for serving
+      // nothing in the row window, the re-guesses exclude it and rank
+      // by ROW-window coverage — a pick whose programmes all fall
+      // outside the row must not outrank one that serves it. Otherwise
+      // the wide fetch window ranks, as today.
+      final guessCoverageWindow = storedPickRowEmpty && rowWindow != null ? rowWindow : (from: from, to: to);
+      final guessExclude = {
+        ...identifiedButEmpty,
+        ...foreignNameCandidates,
+        if (excludedStoredPick != null) excludedStoredPick,
+      };
       final nationalId = _nationalGuessFor(
         guide,
         channelName,
         epgChannelId,
         tvgId,
-        exclude: {...identifiedButEmpty, ...foreignNameCandidates},
-        coverageWindow: (from: from, to: to),
+        exclude: guessExclude,
+        coverageWindow: guessCoverageWindow,
       );
       if (nationalId != null) {
         if (hasInWindow(nationalId)) {
@@ -4577,8 +4711,8 @@ class IptvLiveTvSupport implements LiveTvSupport {
         channelName,
         epgChannelId,
         tvgId,
-        exclude: {...identifiedButEmpty, ...foreignNameCandidates},
-        coverageWindow: (from: from, to: to),
+        exclude: guessExclude,
+        coverageWindow: guessCoverageWindow,
       );
       if (guessId != null) {
         if (hasInWindow(guessId)) {
@@ -4599,8 +4733,8 @@ class IptvLiveTvSupport implements LiveTvSupport {
         channelName,
         epgChannelId,
         tvgId,
-        exclude: {...identifiedButEmpty, ...foreignNameCandidates},
-        coverageWindow: (from: from, to: to),
+        exclude: guessExclude,
+        coverageWindow: guessCoverageWindow,
       );
       if (wordId != null) {
         if (hasInWindow(wordId)) {
@@ -4726,6 +4860,39 @@ class IptvLiveTvSupport implements LiveTvSupport {
   /// from the fresh in-memory cache. The stale-while-revalidate path
   /// returns the stale guide while the refresh runs in the background,
   /// so a serve is not a fresh load.
+  /// 1.6.58 F11: evict guessed mappings whose feed id vanished from a
+  /// freshly parsed guide — the same condition as the replacement rule
+  /// in [_persistGuessedEpgPick] (not seen in the feed AND no retained
+  /// programmes). Manual mappings are never evicted (Assign wins,
+  /// always), and only mappings for this source are touched. Called
+  /// only on a fully parsed guide — never on a cached serve or when
+  /// no feed was loaded — so a dead pick stops being re-served
+  /// instead of lingering until a re-guess happens to replace it.
+  /// Best-effort: a stale mapping is harmless (the next load
+  /// re-checks it), so eviction never fails a guide load.
+  Future<void> _evictVanishedEpgMappings(_CachedXmltvGuide guide, String sourceId) async {
+    try {
+      final mappings = await _epgStore.loadMappings();
+      final vanished = <String>[];
+      for (final entry in mappings.entries) {
+        final mapping = entry.value;
+        if (mapping.sourceId != sourceId) continue;
+        if (mapping.origin == 'manual') continue;
+        if (!guide.channelIdsSeen.contains(mapping.xmltvId) && !guide.hasRetainedPrograms(mapping.xmltvId)) {
+          vanished.add(entry.key);
+        }
+      }
+      if (vanished.isEmpty) return;
+      for (final key in vanished) {
+        mappings.remove(key);
+      }
+      await _epgStore.saveMappings(mappings);
+      appLogger.d('IPTV EPG: evicted ${vanished.length} vanished guessed mapping(s) for $sourceId: ${vanished.join(', ')}');
+    } catch (_) {
+      // Best-effort — see above.
+    }
+  }
+
   Future<(_CachedXmltvGuide guide, bool loadedFresh)> _loadSourceGuide(
     String cacheKey,
     XmltvFeedFetcher fetchFeed,
@@ -4742,7 +4909,16 @@ class IptvLiveTvSupport implements LiveTvSupport {
     // _recordBackgroundFeedLoad). Without this, a Reload's warm-start
     // serve would certify stale data as fresh, because the bust left
     // `before` null.
-    return (guide, (before == null || guide.fetchedAt != before) && !_xmltvGuideFutures.containsKey(cacheKey));
+    final loadedFresh = (before == null || guide.fetchedAt != before) && !_xmltvGuideFutures.containsKey(cacheKey);
+    // 1.6.58 F11: a freshly parsed guide is the one moment the feed's
+    // contents are known whole — drop guessed mappings whose feed id
+    // vanished from it. Gated on a real load (attempt != null): a
+    // cached serve must not evict, because the guide may predate the
+    // mapping.
+    if (loadedFresh && attempt != null) {
+      await _evictVanishedEpgMappings(guide, attempt.config.id);
+    }
+    return (guide, loadedFresh);
   }
 
   /// One source's last download record (1.2.15 R4): the stashed facts
@@ -5097,6 +5273,8 @@ class IptvLiveTvSupport implements LiveTvSupport {
     Duration? ttl, {
     bool force = false,
     bool bypassFeedGate = false,
+    // 1.6.58 F4: the row window — threaded through to the matcher.
+    ({DateTime from, DateTime to})? rowWindow,
   }) async {
     final connection = _client.connection;
     if (connection is! M3uConnection) {
@@ -5126,7 +5304,7 @@ class IptvLiveTvSupport implements LiveTvSupport {
         lateShortEpg: null,
       );
     }
-    return _fetchFeedPrograms(channelKey, settings, from, to, ttl, force: force, bypassFeedGate: bypassFeedGate);
+    return _fetchFeedPrograms(channelKey, settings, from, to, ttl, force: force, bypassFeedGate: bypassFeedGate, rowWindow: rowWindow);
   }
   /// Map parsed XMLTV programmes for one channel to guide programs,
   /// window-filtered and sorted. Shared by the M3U (user EPG URL) and

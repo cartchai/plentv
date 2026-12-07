@@ -27,6 +27,7 @@ import '../media/live_tv_support.dart';
 import '../media/iptv_client.dart';
 import '../media/iptv_live_tv.dart';
 import '../services/iptv/iptv_playback_activity.dart';
+import '../services/iptv/warp_tunnel_service.dart';
 import '../services/decoder_failure_memo.dart';
 import '../services/software_decode_triage.dart';
 import '../services/video_decode_capabilities.dart';
@@ -1447,6 +1448,25 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
   @visibleForTesting
   void debugCompleteVideoForTesting() => _onVideoCompleted(true);
 
+  /// 1.6.58 F0: whether the demuxer reload-failure latch is set for the
+  /// current live tune.
+  @visibleForTesting
+  bool get debugDemuxerReloadFailureSeenForTesting => _demuxerReloadFailureSeen;
+
+  /// 1.6.58 F0: live-EOF automatic retries spent on this tune.
+  @visibleForTesting
+  int get debugLiveEofRetryAttemptsForTesting => _liveEofRetryAttempts;
+
+  /// 1.6.58 F0: whether a live-EOF retry is in flight (the overlay shows
+  /// "Reconnecting…" while this is true).
+  @visibleForTesting
+  bool get debugLiveEofReconnectingForTesting => _liveEofReconnecting.value;
+
+  /// 1.6.58 F0/F12d: the player log lines kept for the live-EOF
+  /// diagnostics, oldest first.
+  @visibleForTesting
+  List<String> get debugRecentPlayerLogLinesForTesting => List.unmodifiable(_recentPlayerLogLines);
+
   @visibleForTesting
   bool get debugPlayNextPromptVisibleForTesting => _episode.showPlayNextDialog;
 
@@ -2729,6 +2749,7 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     _isBuffering.dispose();
     _stallWatchdog.disarm();
     _isStalled.dispose();
+    _liveEofReconnecting.dispose();
     _firstFrame.dispose();
     _isExiting.dispose();
     _chromeController.dispose();
@@ -3017,6 +3038,33 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// Whether the transport layer has logged a fault for the current file;
   /// latched per open, read by [SpuriousEofRecovery] to classify an EOF.
   bool _transportFaultSeen = false;
+
+  /// Whether the lavf demuxer logged a playlist-reload / segment-open
+  /// failure for the current live tune (#50: the playlist stopped
+  /// refreshing, the buffer drained, mpv hit EOF). Latched per live open
+  /// by [_onPlayerLog]; [_onVideoCompleted] reads it to tell a channel
+  /// that ended on a dead playlist from a genuine end-of-list, which
+  /// never retries.
+  bool _demuxerReloadFailureSeen = false;
+
+  /// Live-EOF automatic retries spent on this tune (max
+  /// [SpuriousEofRecovery.maxAttempts]). Reset on a tune (launch/zap)
+  /// and refilled on a playback restart — never inside [_openLiveStream],
+  /// which the recovery itself calls and would otherwise refill the
+  /// budget on every retry.
+  int _liveEofRetryAttempts = 0;
+
+  /// A live-EOF retry is in flight: the buffering overlay shows
+  /// "Reconnecting…" instead of the stall label until the recovered
+  /// stream restarts. Cleared when the retry finishes or the next open
+  /// starts.
+  final ValueNotifier<bool> _liveEofReconnecting = ValueNotifier<bool>(false);
+
+  /// The last few player log lines (F12d), kept so a live EOF's
+  /// diagnostics can show what the demuxer was doing when the channel
+  /// ended instead of only the EOF line itself. Appended by
+  /// [_onPlayerLog]; capped at 20, oldest first.
+  final List<String> _recentPlayerLogLines = <String>[];
 
   /// Statuses in [fatalPlaybackHttpStatuses] the player's own log stream
   /// reported for this open. Each latches independently: the reconnect path

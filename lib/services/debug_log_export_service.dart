@@ -413,11 +413,13 @@ class DebugLogExportService {
   /// breaks the dump. 1.6.45: the unavailable line now says WHY there
   /// is no trace (the native `traceStatus`), instead of silently
   /// omitting the section — the #21/#23 gap. [maxTraceChars] caps the
-  /// render (32 KiB for the file and for a submitted issue, 1.6.52 F3).
+  /// render (64 KiB for the file, 1.6.58 F12a; 32 KiB for a submitted
+  /// issue, set by the submit path, 1.6.52 F3 — the 60 KiB submit
+  /// budget cannot hold a 64 KiB section).
   static Future<String> buildAnrTraceSection({
     Map<String, Object?>? previousExitReport,
     required String baseLogsText,
-    int maxTraceChars = 32 * 1024,
+    int maxTraceChars = 64 * 1024,
   }) async {
     final reportReason = previousExitReport?['reason'];
     final isAnr =
@@ -532,18 +534,23 @@ class DebugLogExportService {
   }
 
   /// Render a system ANR trace (traces.txt shape) for the dump. The
-  /// trace itself is capped at 32 KiB — the evidence, not the whole
-  /// file when the system wrote more. Above it, three honest lines:
-  /// the blocked main thread and the lock it waits on, the thread
+  /// trace itself is capped at 64 KiB (1.6.58 F12a) — the evidence, not
+  /// the whole file when the system wrote more. Above it, three honest
+  /// lines: the blocked main thread and the lock it waits on, the thread
   /// holding that lock (when one is named), and — when the main thread
-  /// is parked in `nativePollOnce` — that it looked idle at capture,
-  /// which names no root cause. Pure and testable.
-  static String _renderAnrTrace(String trace, {int maxTraceChars = 32 * 1024}) {
+  /// is parked in a poll AND not in uninterruptible sleep — that it
+  /// looked idle at capture, which names no root cause. A D-state main
+  /// thread is reported as blocked, never idle (#49: state D inside
+  /// `pread64`, misread as idle). Pure and testable.
+  static String _renderAnrTrace(String trace, {int maxTraceChars = 64 * 1024}) {
     // 1.6.52 (F3): parse the FULL trace first, order the thread blocks
-    // (main, then R-state/runnable, then lock holders, then the rest),
-    // and only then cap the render — the old code truncated the raw
-    // text before parsing, so a long trace could cap the Dart UI
-    // thread out of the submitted issue entirely.
+    // (main, then the Dart UI thread, then R-state/runnable, then lock
+    // holders, then the rest), and only then cap the render — the old
+    // code truncated the raw text before parsing, so a long trace could
+    // cap the Dart UI thread out of the submitted issue entirely.
+    // 1.6.58 F12a: the Dart thread is promoted ahead of the rest — the
+    // UI isolate's stack is the evidence that matters after the main
+    // thread, and a long trace used to bury it below the cap.
     final blocks = <({String name, List<String> lines})>[];
     for (final line in trace.split('\n')) {
       if (line.startsWith('"')) {
@@ -576,20 +583,53 @@ class DebugLogExportService {
             .firstOrNull;
         if (owner != null) out.add('Lock owner: "${owner.name}"');
       }
-      final idle = main.lines.any(
-        (line) => line.trim() == 'at android.os.MessageQueue.nativePollOnce(Native method)',
-      );
-      if (idle) out.add('main thread idle at capture');
+      // 1.6.58 F12b: "idle" is only honest when the thread is parked
+      // in a poll AND not in uninterruptible sleep — a D-state thread
+      // whose top frame happens to be a poll is blocked, not idle
+      // (#49: state D inside pread64, misread as idle). The state
+      // comes from the `| state=` line; the top frame is the first
+      // `at ...` line of the block.
+      String? mainState;
+      String? topFrame;
+      for (final line in main.lines) {
+        final trimmed = line.trim();
+        if (mainState == null && trimmed.startsWith('| state=')) {
+          mainState = RegExp(r'\| state=([A-Z])').firstMatch(trimmed)?.group(1);
+        }
+        if (topFrame == null && trimmed.startsWith('at ')) {
+          topFrame = trimmed;
+        }
+      }
+      bool isPollFrame(String frame) =>
+          frame.contains('nativePollOnce') ||
+          frame.contains('epoll_wait') ||
+          frame.contains('__epoll_pwait') ||
+          frame.contains('.poll(');
+      if (mainState == 'D') {
+        out.add('main thread blocked at capture (state D, top frame ${topFrame ?? 'unknown'})');
+      } else if (topFrame != null && isPollFrame(topFrame)) {
+        out.add('main thread idle at capture');
+      }
     }
     out.add('--- trace ---');
-    // Order the blocks: main first, then runnable (R-state) threads —
-    // the blocked thread is usually one of them — then the threads
-    // holding a lock the main thread waits on, then everything else.
-    // A lock holder is a block whose lines lock the address the main
-    // thread waits for.
+    // Order the blocks: main first, then the Dart UI thread (1.6.58
+    // F12a), then runnable (R-state) threads — the blocked thread is
+    // usually one of them — then the threads holding a lock the main
+    // thread waits on, then everything else. A lock holder is a block
+    // whose lines lock the address the main thread waits for. A Dart
+    // thread is `1.ui`/`1.raster`/`1.io`, a name mentioning dart or
+    // flutter, or a stack referencing libflutter/Dart.
     bool isRunnable(({String name, List<String> lines}) block) {
       final header = block.lines.firstOrNull ?? '';
       return header.contains(' Runnable') || header.contains('state=R');
+    }
+
+    bool isDartThread(({String name, List<String> lines}) block) {
+      final name = block.name;
+      if (name == '1.ui' || name == '1.raster' || name == '1.io') return true;
+      final lower = name.toLowerCase();
+      if (lower.contains('dart') || lower.contains('flutter')) return true;
+      return block.lines.any((line) => line.contains('libflutter') || line.contains('Dart'));
     }
 
     bool isLockHolder(({String name, List<String> lines}) block) {
@@ -599,9 +639,10 @@ class DebugLogExportService {
 
     final ordered = <({String name, List<String> lines})>[];
     if (main != null) ordered.add(main);
-    ordered.addAll(blocks.where((b) => b.name != 'main' && isRunnable(b)));
-    ordered.addAll(blocks.where((b) => b.name != 'main' && !isRunnable(b) && isLockHolder(b)));
-    ordered.addAll(blocks.where((b) => b.name != 'main' && !isRunnable(b) && !isLockHolder(b)));
+    ordered.addAll(blocks.where((b) => b.name != 'main' && isDartThread(b)));
+    ordered.addAll(blocks.where((b) => b.name != 'main' && !isDartThread(b) && isRunnable(b)));
+    ordered.addAll(blocks.where((b) => b.name != 'main' && !isDartThread(b) && !isRunnable(b) && isLockHolder(b)));
+    ordered.addAll(blocks.where((b) => b.name != 'main' && !isDartThread(b) && !isRunnable(b) && !isLockHolder(b)));
     final rendered = ordered.expand((block) => block.lines).join('\n');
     if (rendered.length > maxTraceChars) {
       out.add('${rendered.substring(0, maxTraceChars)}\n... trace truncated at $maxTraceChars chars (${ordered.length} threads, main first)');

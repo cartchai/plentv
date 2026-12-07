@@ -79,6 +79,11 @@ extension _VideoPlayerLiveTvMethods on VideoPlayerScreenState {
   void _resetLiveLadderOnPlaybackRestart() {
     _live.fallbackLevel = 0;
     _live.retryFailed = false;
+    // 1.6.58 F0: frames are flowing again — the live-EOF retry budget
+    // refills for the next channel end, and the "Reconnecting…" state
+    // clears with it.
+    _liveEofRetryAttempts = 0;
+    _liveEofReconnecting.value = false;
   }
 
   void _suspendLiveTimelineForBackground() {
@@ -252,6 +257,9 @@ extension _VideoPlayerLiveTvMethods on VideoPlayerScreenState {
     final session = _live.session;
     if (session == null) {
       _live.retrying = false;
+      // 1.6.58 F0: no session to recover — the retry is not happening,
+      // so the "Reconnecting…" state clears with it.
+      _liveEofReconnecting.value = false;
       appLogger.w('Cannot retry live stream — no session');
       showGlobalErrorSnackBar(_redactPlayerError(_lastLogError ?? t.liveTv.liveStreamFailed));
       unawaited(_handleBackButton());
@@ -266,6 +274,10 @@ extension _VideoPlayerLiveTvMethods on VideoPlayerScreenState {
     final lease = _transitionGate.tryAcquire(PlaybackTransition.recoveringLive);
     if (lease == null) {
       _live.retrying = false;
+      // 1.6.58 F0: a transition in flight owns the stream now — its own
+      // open clears the "Reconnecting…" state; clear it here too so a
+      // superseded retry never leaves it stale.
+      _liveEofReconnecting.value = false;
       appLogger.d('Live stream retry skipped: ${_transitionGate.transition.name} in flight');
       return;
     }
@@ -344,6 +356,10 @@ extension _VideoPlayerLiveTvMethods on VideoPlayerScreenState {
         showGlobalErrorSnackBar(t.messages.liveStreamInterrupted);
       },
       onFinished: () {
+        // 1.6.58 F0: the retry settled (recovered or failed) — the
+        // "Reconnecting…" state ends with it; a failed retry's snackbar
+        // is the visible state from here.
+        _liveEofReconnecting.value = false;
         if (isCurrent()) _live.retrying = false;
       },
     );
@@ -405,6 +421,15 @@ extension _VideoPlayerLiveTvMethods on VideoPlayerScreenState {
     String? channelKey,
   }) async {
     if (_shuttingDown || !_launchCurrent) return false;
+    // 1.6.58 F0: a fresh open gets fresh demuxer evidence — the latch
+    // re-arms only from this open's own log lines, so a stale reload
+    // failure from an earlier tune can never retry the next one. The
+    // retry budget resets only on a tune (launch/zap pass [channelKey]);
+    // the recovery re-open below leaves it out, so a recovery cannot
+    // refill its own budget.
+    _demuxerReloadFailureSeen = false;
+    _liveEofReconnecting.value = false;
+    if (channelKey != null) _liveEofRetryAttempts = 0;
     // Build #28: no open starts while a previous stream's release is
     // still in flight — the choke point, so a release the zap started
     // (or a mini-player tune started) is honoured by every open, not

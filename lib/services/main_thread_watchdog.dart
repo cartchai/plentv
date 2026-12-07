@@ -22,6 +22,12 @@ typedef WatchdogSnapshot = ({
   // op current when it ended — null when no beat ever saw a gap.
   int? worstGapMs,
   String? worstGapOp,
+  // 1.6.58 F12c: the last resume after a background trip, as its own
+  // field — the ring only keeps 16 entries, so the resume breadcrumb
+  // scrolls off within half a minute, and the next freeze's log could
+  // no longer say it followed a resume or how long the trip was (#49:
+  // a 2.5-hour trip, ANR 14.5 s after resume).
+  ({DateTime at, int awaySeconds})? resume,
 });
 
 /// Main-thread watchdog (1.2.22 §63.6): the ANR in the phone log appears
@@ -124,6 +130,10 @@ class MainThreadWatchdog {
   /// when it ended. Kept in the ring file so the summary can report it.
   int? _worstGapMs;
   String? _worstGapOp;
+
+  /// 1.6.58 F12c: the last resume after a background trip, kept as its
+  /// own field so it survives the ring's 16-entry churn.
+  ({DateTime at, int awaySeconds})? _resume;
 
   /// 1.6.45 I6: frame-timings probe state.
   bool _jankProbeStarted = false;
@@ -231,6 +241,17 @@ class MainThreadWatchdog {
     _note(DateTime.now(), label);
   }
 
+  /// 1.6.58 F12c: a resume after a background trip — the breadcrumb
+  /// lands in the ring as before (`resume-after-<s>s`), AND the trip
+  /// is kept in its own field, so the dump can still name it after
+  /// the ring has churned past it. No-op until [start], like [note].
+  void noteResume({required int awaySeconds}) {
+    if (!_started) return;
+    final now = DateTime.now();
+    _resume = (at: now, awaySeconds: awaySeconds);
+    _note(now, 'resume-after-${awaySeconds}s');
+  }
+
   void _note(DateTime at, String label) {
     if (label != 'heartbeat') {
       _lastOp = (at: at, label: label);
@@ -254,7 +275,7 @@ class MainThreadWatchdog {
   /// overwrites it first. Tolerates a missing or corrupt file, and a
   /// pre-1.6.39 bare-list file (last operation unknown then).
   static Future<WatchdogSnapshot> readSnapshot() async {
-    const empty = (ring: <({DateTime at, String label})>[], lastOp: null, worstGapMs: null, worstGapOp: null);
+    const empty = (ring: <({DateTime at, String label})>[], lastOp: null, worstGapMs: null, worstGapOp: null, resume: null);
     final dir = await _resolveDirectory();
     if (dir == null) return empty;
     try {
@@ -271,7 +292,7 @@ class MainThreadWatchdog {
   /// live ring file has been overwritten by the new run's beats.
   /// Tolerates a missing or corrupt file.
   static Future<WatchdogSnapshot> readPreviousSnapshot() async {
-    const empty = (ring: <({DateTime at, String label})>[], lastOp: null, worstGapMs: null, worstGapOp: null);
+    const empty = (ring: <({DateTime at, String label})>[], lastOp: null, worstGapMs: null, worstGapOp: null, resume: null);
     final dir = await _resolveDirectory();
     if (dir == null) return empty;
     try {
@@ -291,7 +312,7 @@ class MainThreadWatchdog {
     if (dir == null) return;
     try {
       File(p.join(dir.path, _prevRingFileName)).writeAsStringSync(
-        jsonEncode(_snapshotJson(snapshot.ring, snapshot.lastOp, snapshot.worstGapMs, snapshot.worstGapOp)),
+        jsonEncode(_snapshotJson(snapshot.ring, snapshot.lastOp, snapshot.worstGapMs, snapshot.worstGapOp, snapshot.resume)),
       );
     } catch (_) {
       // Best effort: a watchdog that throws is worse than no watchdog.
@@ -303,6 +324,7 @@ class MainThreadWatchdog {
     ({DateTime at, String label})? lastOp,
     int? worstGapMs,
     String? worstGapOp,
+    ({DateTime at, int awaySeconds})? resume,
   ) => {
     'ring': [
       for (final e in ring) {'t': e.at.millisecondsSinceEpoch, 'label': e.label},
@@ -310,6 +332,7 @@ class MainThreadWatchdog {
     if (lastOp != null) 'lastOp': {'t': lastOp.at.millisecondsSinceEpoch, 'label': lastOp.label},
     'worstGapMs': ?worstGapMs,
     'worstGapOp': ?worstGapOp,
+    if (resume != null) 'resume': {'t': resume.at.millisecondsSinceEpoch, 'awaySeconds': resume.awaySeconds},
   };
 
   static WatchdogSnapshot _parseSnapshot(dynamic decoded) {
@@ -329,6 +352,7 @@ class MainThreadWatchdog {
     ({DateTime at, String label})? lastOp;
     int? worstGapMs;
     String? worstGapOp;
+    ({DateTime at, int awaySeconds})? resume;
     if (decoded is Map) {
       final op = decoded['lastOp'];
       if (op is Map) {
@@ -342,8 +366,16 @@ class MainThreadWatchdog {
       if (gap is int && gap > 0) worstGapMs = gap;
       final gapOp = decoded['worstGapOp'];
       if (gapOp is String && gapOp.isNotEmpty) worstGapOp = gapOp;
+      final res = decoded['resume'];
+      if (res is Map) {
+        final ms = (res['t'] as num?)?.toInt();
+        final away = (res['awaySeconds'] as num?)?.toInt();
+        if (ms != null && away != null && away >= 0) {
+          resume = (at: DateTime.fromMillisecondsSinceEpoch(ms), awaySeconds: away);
+        }
+      }
     }
-    return (ring: ring, lastOp: lastOp, worstGapMs: worstGapMs, worstGapOp: worstGapOp);
+    return (ring: ring, lastOp: lastOp, worstGapMs: worstGapMs, worstGapOp: worstGapOp, resume: resume);
   }
 
   /// The last operation the previous run left behind, if any.
@@ -367,6 +399,9 @@ class MainThreadWatchdog {
   /// ('Main thread' for the live run, 'Previous run main thread' for
   /// the held snapshot); [worstGapMs]/[worstGapOp] report the longest
   /// block the beats measured (I5).
+  ///
+  /// [resume] names the last resume after a background trip (1.6.58
+  /// F12c) — the trip length is what the next freeze's log must say.
   static String summaryLine(
     List<({DateTime at, String label})> ring, {
     DateTime? now,
@@ -374,6 +409,7 @@ class MainThreadWatchdog {
     String label = 'Main thread',
     int? worstGapMs,
     String? worstGapOp,
+    ({DateTime at, int awaySeconds})? resume,
   }) {
     if (ring.isEmpty) return '$label: no heartbeat record';
     final last = ring.last;
@@ -384,10 +420,11 @@ class MainThreadWatchdog {
     final gapSuffix = worstGapMs != null
         ? ', longest block ${worstGapMs}ms${worstGapOp == null ? '' : ' ($worstGapOp)'}'
         : '';
+    final resumeSuffix = resume != null ? ', resumed after ${resume.awaySeconds}s' : '';
     if (gap > unresponsiveAfter) {
-      return '$label: unresponsive since $stamp, last activity ${last.label} (${gap.inSeconds}s ago)$opSuffix$gapSuffix';
+      return '$label: unresponsive since $stamp, last activity ${last.label} (${gap.inSeconds}s ago)$opSuffix$gapSuffix$resumeSuffix';
     }
-    return '$label: last heartbeat $stamp (${last.label})$opSuffix$gapSuffix';
+    return '$label: last heartbeat $stamp (${last.label})$opSuffix$gapSuffix$resumeSuffix';
   }
 
   /// The dump's watchdog line for a whole [snapshot] (ring + last op +
@@ -405,6 +442,7 @@ class MainThreadWatchdog {
     label: label,
     worstGapMs: snapshot.worstGapMs,
     worstGapOp: snapshot.worstGapOp,
+    resume: snapshot.resume,
   );
 
   /// 1.6.52 (F1): the lateness of a beat-to-beat gap — a 2 s gap is a
@@ -470,6 +508,7 @@ class MainThreadWatchdog {
     _lastBeatAt = null;
     _worstGapMs = null;
     _worstGapOp = null;
+    _resume = null;
     _lastJankLogAt = null;
   }
 
@@ -535,7 +574,7 @@ class MainThreadWatchdog {
       // pre-1.6.39 bare-list shape too. 1.6.45 I5 adds the worst
       // beat-to-beat gap, with the op current when it ended.
       File(p.join(dir.path, _ringFileName)).writeAsStringSync(
-        jsonEncode(_snapshotJson(_ring, _lastOp, _worstGapMs, _worstGapOp)),
+        jsonEncode(_snapshotJson(_ring, _lastOp, _worstGapMs, _worstGapOp, _resume)),
       );
     } catch (_) {
       // Best effort: a watchdog that throws is worse than no watchdog.

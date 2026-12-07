@@ -135,8 +135,8 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
   // main() took at startup wins, else the prev file. The live run
   // gets its own snapshot below, so the header names the dead run
   // instead of describing the run doing the submitting (#21/#23).
-  WatchdogSnapshot _watchdogSnapshot = (ring: const [], lastOp: null, worstGapMs: null, worstGapOp: null);
-  WatchdogSnapshot _liveWatchdogSnapshot = (ring: const [], lastOp: null, worstGapMs: null, worstGapOp: null);
+  WatchdogSnapshot _watchdogSnapshot = (ring: const [], lastOp: null, worstGapMs: null, worstGapOp: null, resume: null);
+  WatchdogSnapshot _liveWatchdogSnapshot = (ring: const [], lastOp: null, worstGapMs: null, worstGapOp: null, resume: null);
   final ScrollController _scrollController = ScrollController();
   // skipTraversal: selection is pointer-driven; the region must not become a
   // D-pad/Tab stop between the action bar and the scrollable body.
@@ -344,6 +344,7 @@ class _LogsScreenState extends State<LogsScreen> with MountedSetStateMixin {
         lastOp: _liveWatchdogSnapshot.lastOp,
         worstGapMs: _liveWatchdogSnapshot.worstGapMs,
         worstGapOp: _liveWatchdogSnapshot.worstGapOp,
+        resume: _liveWatchdogSnapshot.resume,
       ),
       // 1.6.45 I5: the UI-thread blocks this run survived.
       MainThreadWatchdog.summarizeGapLines(logText),

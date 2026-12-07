@@ -350,6 +350,16 @@ extension _VideoPlayerErrorMethods on VideoPlayerScreenState {
       _lastLogError = _redactPlayerError(log.text.trim());
     }
     if (SpuriousEofRecovery.isTransportFaultLog(log)) _transportFaultSeen = true;
+    // 1.6.58 F0: the lavf demuxer could not reload the HLS playlist or
+    // open a segment — the signature of a live channel that ended on a
+    // dead playlist (#50), not a genuine end-of-list. Latched per live
+    // open; [_onVideoCompleted] reads it before deciding to retry.
+    if (SpuriousEofRecovery.isDemuxerReloadFailureLog(log)) _demuxerReloadFailureSeen = true;
+    // 1.6.58 F12d: keep the last ~20 player log lines for the live-EOF
+    // diagnostics — the demuxer lines that explain an EOF are the ones
+    // just before it, and this tap is the only place that sees them all.
+    _recentPlayerLogLines.add(log.toString());
+    if (_recentPlayerLogLines.length > 20) _recentPlayerLogLines.removeAt(0);
     // A stream mpv gives up on at open (`error_on_track`) ends the file only
     // when the other stream is gone too; otherwise the load lives on with no
     // end-file and the viewer waits out the open deadline for an error mpv

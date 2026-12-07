@@ -776,6 +776,12 @@ class PlayerNative extends PlayerBase {
     // Every shipped build bundles the pinned libmpv; a source or AUR build
     // against an older system libmpv is explicitly out of scope.
     loadfileArgs.addAll(['-1', loadfileOptions.join(',')]);
+    // 1.6.58 F13 (probe instrumentation only): the `vo` option this open
+    // actually passes to loadfile — the submitted log must show whether
+    // the tune requested a vo or ran on the sticky property, so the
+    // Streamer probe can be decided from it. No video-output change.
+    final voOptionForLoadfile = startOnGlVo ? (forceSoftwareDecode ? 'gpu-next' : 'gpu') : null;
+    appLogger.i('PlayerNative: loadfile vo option: ${voOptionForLoadfile ?? 'none (sticky)'}');
     if (audioOnly) _expectOpenFileLoad = true;
     // The core can be torn down while the awaits above were suspended; the
     // `command` path makes the same re-check before dispatching.

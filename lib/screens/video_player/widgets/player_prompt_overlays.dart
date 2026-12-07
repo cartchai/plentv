@@ -91,12 +91,19 @@ class VideoPlayerBufferingOverlay extends StatelessWidget {
   /// frozen picture is never just a spinner with no explanation.
   final ValueListenable<bool>? isStalled;
 
+  /// 1.6.58 F0: true while a live-EOF retry is in flight — the overlay
+  /// then names the reconnect under the spinner, and the reconnect state
+  /// joins the visibility gate like the stall state, so the label shows
+  /// even when mpv reports no buffering at all.
+  final ValueListenable<bool>? isReconnecting;
+
   const VideoPlayerBufferingOverlay({
     super.key,
     required this.isBuffering,
     required this.hasFirstFrame,
     required this.isExiting,
     this.isStalled,
+    this.isReconnecting,
   });
 
   @override
@@ -105,8 +112,10 @@ class VideoPlayerBufferingOverlay extends StatelessWidget {
     // a stall with no `paused-for-cache` is the case this overlay exists
     // to name — so the stall state joins the visibility gate, not just
     // the label. When no stall listenable is passed (older call sites,
-    // tests), the gate is exactly the old one.
+    // tests), the gate is exactly the old one. The reconnecting state
+    // (1.6.58 F0) joins the same way.
     final stalledListenable = isStalled;
+    final reconnectingListenable = isReconnecting;
     return ValueListenableBuilder<bool>(
       valueListenable: PipService().isPipActive,
       builder: (context, isInPip, child) {
@@ -117,18 +126,11 @@ class VideoPlayerBufferingOverlay extends StatelessWidget {
             return ValueListenableBuilder<bool>(
               valueListenable: hasFirstFrame,
               builder: (context, hasFrame, child) {
-                if (stalledListenable == null) {
-                  if ((!buffering && hasFrame) || isExiting.value) return const SizedBox.shrink();
-                  return _overlay(stalled: false);
-                }
-                return ValueListenableBuilder<bool>(
-                  valueListenable: stalledListenable,
-                  builder: (context, stalled, child) {
-                    if ((!buffering && hasFrame && !stalled) || isExiting.value) {
-                      return const SizedBox.shrink();
-                    }
-                    return _overlay(stalled: stalled);
-                  },
+                return _withStalled(
+                  buffering: buffering,
+                  hasFrame: hasFrame,
+                  stalledListenable: stalledListenable,
+                  reconnectingListenable: reconnectingListenable,
                 );
               },
             );
@@ -138,7 +140,56 @@ class VideoPlayerBufferingOverlay extends StatelessWidget {
     );
   }
 
-  Widget _overlay({required bool stalled}) {
+  /// Wraps the visibility gate in the stall listenable when one is passed,
+  /// then in the reconnecting listenable — each absent listenable is exactly
+  /// the old gate (false), so older call sites keep their behaviour.
+  Widget _withStalled({
+    required bool buffering,
+    required bool hasFrame,
+    required ValueListenable<bool>? stalledListenable,
+    required ValueListenable<bool>? reconnectingListenable,
+  }) {
+    if (stalledListenable == null) {
+      return _withReconnecting(
+        buffering: buffering,
+        hasFrame: hasFrame,
+        stalled: false,
+        reconnectingListenable: reconnectingListenable,
+      );
+    }
+    return ValueListenableBuilder<bool>(
+      valueListenable: stalledListenable,
+      builder: (context, stalled, child) => _withReconnecting(
+        buffering: buffering,
+        hasFrame: hasFrame,
+        stalled: stalled,
+        reconnectingListenable: reconnectingListenable,
+      ),
+    );
+  }
+
+  Widget _withReconnecting({
+    required bool buffering,
+    required bool hasFrame,
+    required bool stalled,
+    required ValueListenable<bool>? reconnectingListenable,
+  }) {
+    if (reconnectingListenable == null) {
+      if ((!buffering && hasFrame && !stalled) || isExiting.value) return const SizedBox.shrink();
+      return _overlay(stalled: stalled);
+    }
+    return ValueListenableBuilder<bool>(
+      valueListenable: reconnectingListenable,
+      builder: (context, reconnecting, child) {
+        if ((!buffering && hasFrame && !stalled && !reconnecting) || isExiting.value) {
+          return const SizedBox.shrink();
+        }
+        return _overlay(stalled: stalled, reconnecting: reconnecting);
+      },
+    );
+  }
+
+  Widget _overlay({required bool stalled, bool reconnecting = false}) {
     return Positioned.fill(
       child: IgnorePointer(
         child: Center(
@@ -150,24 +201,25 @@ class VideoPlayerBufferingOverlay extends StatelessWidget {
                 decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.5), shape: BoxShape.circle),
                 child: const PlayerLoadingIndicator(strokeWidth: 3),
               ),
-              if (stalled)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.5),
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Text(
-                      t.videoControls.streamStalled,
-                      style: const TextStyle(color: Colors.white, fontSize: 14),
-                    ),
-                  ),
-                ),
+              if (reconnecting)
+                _labelChip(t.videoControls.liveReconnecting)
+              else if (stalled)
+                _labelChip(t.videoControls.streamStalled),
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  /// The pill under the spinner naming why the picture is not moving.
+  Widget _labelChip(String text) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.5), borderRadius: BorderRadius.circular(16)),
+        child: Text(text, style: const TextStyle(color: Colors.white, fontSize: 14)),
       ),
     );
   }

@@ -82,8 +82,10 @@ class MediaServerTimeouts {
   /// discovery by this much instead of the full [preferredEndpointProbe].
   static const preferredEndpointHeadStart = Duration(milliseconds: 300);
 
-  /// Timeout for the connection race where all candidates are tested in
-  /// parallel (used in [PlexServer.findBestWorkingConnection]).
+  /// Timeout for the connection race, where candidates are tested in
+  /// waves of 8 (1.6.58 F8) instead of all at once (used in
+  /// [PlexServer.findBestWorkingConnection]). The per-wave probe
+  /// timeout; the race as a whole is bounded by [perServerConnect].
   static const connectionRace = Duration(seconds: 2);
 
   /// Per-server connection watchdog ceiling. The discovery path is no longer
