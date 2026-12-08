@@ -21,7 +21,11 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
           'Live EOF after a demuxer reload failure — retrying through the live ladder '
           '(attempt $_liveEofRetryAttempts/${SpuriousEofRecovery.maxAttempts})',
         );
-        unawaited(_retryLiveStreamAfterBackoff());
+        // 1.6.58 F0: arm through the ladder entry point, not the backoff
+        // directly — [_retryLiveStreamAfterBackoff] returns without
+        // retrying unless [_live.retrying] is set, and the ladder owns
+        // that flag plus the fallback-level bump.
+        _beginLiveLadderRetry();
         return;
       }
       if (_demuxerReloadFailureSeen) {

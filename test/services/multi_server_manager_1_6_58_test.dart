@@ -21,9 +21,11 @@ import 'package:plezy/models/plex/plex_config.dart';
 import 'package:plezy/services/iptv/xtream_api.dart';
 import 'package:plezy/services/multi_server_manager.dart';
 import 'package:plezy/services/plex_api_cache.dart';
+import 'package:plezy/services/plex_auth_service.dart';
 import 'package:plezy/services/plex_client.dart';
 import 'package:plezy/services/storage_service.dart';
 import 'package:plezy/utils/app_logger.dart';
+import 'package:plezy/utils/active_client_scope.dart';
 import 'package:plezy/utils/device_identity.dart';
 
 import '../test_helpers/prefs.dart';

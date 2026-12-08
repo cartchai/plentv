@@ -43,6 +43,8 @@ import 'package:plezy/database/app_database.dart';
 import 'package:plezy/i18n/strings.g.dart';
 import 'package:plezy/media/ids.dart';
 import 'package:plezy/media/live_tv_support.dart';
+import 'package:plezy/services/decoder_failure_memo.dart';
+import 'package:plezy/media/media_source_info.dart';
 import 'package:plezy/media/media_backend.dart';
 import 'package:plezy/media/media_kind.dart';
 import 'package:plezy/media/media_server_client.dart';
@@ -51,6 +53,7 @@ import 'package:plezy/models/livetv_capture_buffer.dart';
 import 'package:plezy/models/livetv_channel.dart';
 import 'package:plezy/models/transcode_quality_preset.dart';
 import 'package:plezy/mpv/mpv.dart';
+import 'package:plezy/mpv/player/video_output_status.dart';
 import 'package:plezy/providers/multi_server_provider.dart';
 import 'package:plezy/providers/offline_mode_provider.dart';
 import 'package:plezy/providers/playback_state_provider.dart';
@@ -70,7 +73,6 @@ import '../../test_helpers/mock_player_channels.dart';
 import '../../test_helpers/multi_server_fixtures.dart';
 import '../../test_helpers/player_streams.dart';
 import '../../test_helpers/prefs.dart';
-import '../../test_helpers/pump.dart';
 
 /// The real demuxer line from the #50 log (07:23:07.919): warn level,
 /// `ffmpeg/demuxer` prefix, no URL, no credential.
@@ -78,6 +80,77 @@ const _demuxerReloadLine = 'hls: Failed to reload playlist 0';
 
 PlayerLog _demuxerLog([String text = _demuxerReloadLine]) =>
     PlayerLog(level: PlayerLogLevel.warn, prefix: 'ffmpeg/demuxer', text: text);
+
+/// Drive the playback start through the real-async zone, then flush the
+/// fake-zone microtasks it queued. Awaiting
+/// [VideoPlayerScreenState.debugStartPlaybackForTesting] straight from the
+/// test body suspends on microtasks the fake clock never flushes (round 5:
+/// `microtaskCount=11` at the stall) while the start itself completes
+/// fully — a harness artifact, never a device behavior. The real-timer
+/// kick flushes them synchronously from real time.
+Future<void> _driveStartPlayback(WidgetTester tester, VideoPlayerScreenState state) async {
+  await tester.runAsync(() async {
+    Timer.run(() => TestWidgetsFlutterBinding.instance.asyncBarrier());
+    await state.debugStartPlaybackForTesting();
+  });
+  TestWidgetsFlutterBinding.instance.asyncBarrier();
+}
+
+/// Warms the decoder-failure memo in a real-time window, before the first
+/// EOF: the retry's `_openLiveStream` awaits `DecoderFailureMemo.getInstance()`,
+/// whose first load never completes in the fake zone (the memo probe hangs
+/// in fake time even with the prefs mocks). A standalone runAsync warm is
+/// used (warming inside [_driveStartPlayback] does not preserve the pumps
+/// below); everything after the warm drives pumps with [_pumpUnawaited].
+Future<void> _warmLiveRetryMemo(WidgetTester tester) async {
+  await tester.runAsync(() => DecoderFailureMemo.getInstance());
+}
+
+/// Drives one pump without awaiting its future: after a runAsync memo warm,
+/// an awaited `tester.pump()` never returns (its completion microtask parks
+/// in the fake zone), while the pump body itself runs fine. `unawaited` runs
+/// the body synchronously and [asyncBarrier] flushes its completion.
+void _pumpUnawaited(WidgetTester tester, [Duration? duration]) {
+  unawaited(tester.pump(duration));
+  TestWidgetsFlutterBinding.instance.asyncBarrier();
+}
+
+/// [pumpUntil] with unawaited pumps (see [_pumpUnawaited]): waits up to
+/// 400 frames of 10 ms for [condition] (4 s of test clock — the round-2
+/// retry waits out a 2 s ladder backoff), then fails. Deliberately
+/// synchronous: an async helper that never suspends completes synchronously,
+/// so awaiting it parks the test body on a fake-queue microtask nobody
+/// flushes. Call without `await`.
+void _pumpUntilUnawaited(WidgetTester tester, bool Function() condition) {
+  for (var i = 0; i < 400 && !condition(); i++) {
+    _pumpUnawaited(tester, const Duration(milliseconds: 10));
+  }
+  expect(condition(), isTrue);
+}
+
+/// Ends a retry widget test: unmounts (unawaited) and pumps 6 s of fake
+/// time so the bare 3 s heartbeat delay and the 5 s triage delay fire
+/// ([_verifyInvariants] rejects pending timers). Synchronous, for the same
+/// reason as [_pumpUntilUnawaited]: call without `await`, then
+/// [await] [_schedulePostBodyKick].
+void _endRetryTestPumps(WidgetTester tester) {
+  unawaited(tester.pumpWidget(const SizedBox.shrink()));
+  TestWidgetsFlutterBinding.instance.asyncBarrier();
+  unawaited(tester.pump(const Duration(seconds: 6)));
+  TestWidgetsFlutterBinding.instance.asyncBarrier();
+}
+
+/// Schedules a real timer that flushes the fake queue while the framework
+/// awaits its post-body pump (see [_pumpUnawaited] — that pump hangs
+/// without the kick). Awaits a real-zone future, so awaiting this helper
+/// resumes (unlike a helper that completes synchronously).
+Future<void> _schedulePostBodyKick(WidgetTester tester) async {
+  await tester.runAsync(() async {
+    Timer(const Duration(milliseconds: 100), () {
+      TestWidgetsFlutterBinding.instance.asyncBarrier();
+    });
+  });
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -153,7 +226,11 @@ void main() {
         testBody: () async {
           final session = _EofLiveSession();
           final player = _EofLivePlayer();
-          addTearDown(player.dispose);
+          addTearDown(() async {
+            // Dispose in a real-time window; the stream closes complete
+            // via microtasks that park in the fake zone.
+            await tester.runAsync(() => player.dispose());
+          });
           final shell = _EofShell();
           final key = GlobalKey<VideoPlayerScreenState>();
           await tester.pumpWidget(
@@ -163,10 +240,14 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
           final state = key.currentState!;
           state.player = player;
+          // The adopted-player seed skips the init path that creates
+          // the volume controller the Video build reads (`_volumeController!`).
+          await state.debugMarkPlaybackStartedForTesting();
           await state.debugWirePlayerStreamsForTesting();
-          await state.debugStartPlaybackForTesting();
+          await _driveStartPlayback(tester, state);
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 100));
+          await _warmLiveRetryMemo(tester);
 
           // The handoff adopted the session without opening: the retry's
           // open below is the first open this player sees.
@@ -174,7 +255,7 @@ void main() {
 
           // The #50 line arrives through the screen's own log tap.
           player.emitLog(_demuxerLog());
-          await tester.pump();
+          _pumpUnawaited(tester);
           expect(state.debugDemuxerReloadFailureSeenForTesting, isTrue);
           expect(state.debugRecentPlayerLogLinesForTesting, contains(contains(_demuxerReloadLine)));
 
@@ -184,12 +265,13 @@ void main() {
           expect(state.debugLiveEofReconnectingForTesting, isTrue);
 
           // Past the 1 s ladder backoff the recovery runs and re-opens.
-          await pumpUntil(tester, () => player.openCalls == 1);
+          _pumpUntilUnawaited(tester, () => player.openCalls == 1);
           expect(session.recoveries, 1);
           // The recovery's own open cleared the latch for its own evidence.
           expect(state.debugDemuxerReloadFailureSeenForTesting, isFalse);
 
-          await tester.pumpWidget(const SizedBox.shrink());
+          _endRetryTestPumps(tester);
+          await _schedulePostBodyKick(tester);
         },
       );
     });
@@ -202,7 +284,11 @@ void main() {
         testBody: () async {
           final session = _EofLiveSession();
           final player = _EofLivePlayer();
-          addTearDown(player.dispose);
+          addTearDown(() async {
+            // Dispose in a real-time window; the stream closes complete
+            // via microtasks that park in the fake zone.
+            await tester.runAsync(() => player.dispose());
+          });
           final shell = _EofShell();
           final key = GlobalKey<VideoPlayerScreenState>();
           await tester.pumpWidget(
@@ -212,32 +298,36 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
           final state = key.currentState!;
           state.player = player;
+          // The adopted-player seed skips the init path that creates
+          // the volume controller the Video build reads (`_volumeController!`).
+          await state.debugMarkPlaybackStartedForTesting();
           await state.debugWirePlayerStreamsForTesting();
-          await state.debugStartPlaybackForTesting();
+          await _driveStartPlayback(tester, state);
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 100));
+          await _warmLiveRetryMemo(tester);
 
           // Two latched EOFs retry; each recovery's open clears the latch,
           // so the next round re-arms it from its own log line — as the
           // device does when the recovered stream's playlist dies again.
           for (var round = 1; round <= 2; round++) {
             player.emitLog(_demuxerLog());
-            await tester.pump();
+            _pumpUnawaited(tester);
             state.debugCompleteVideoForTesting();
             expect(state.debugLiveEofRetryAttemptsForTesting, round);
-            await pumpUntil(tester, () => player.openCalls == round);
+            _pumpUntilUnawaited(tester, () => player.openCalls == round);
             expect(session.recoveries, round);
           }
 
           // Third latched EOF: budget spent — no recovery, no re-open,
           // the interruption message is the visible state.
           player.emitLog(_demuxerLog());
-          await tester.pump();
+          _pumpUnawaited(tester);
           MemoryLogOutput.clearLogs();
           state.debugCompleteVideoForTesting();
           expect(state.debugLiveEofRetryAttemptsForTesting, 2);
           expect(state.debugLiveEofReconnectingForTesting, isFalse);
-          await tester.pump(const Duration(seconds: 3));
+          _pumpUnawaited(tester, const Duration(seconds: 3));
           expect(player.openCalls, 2, reason: 'a spent budget must not open a third stream');
           expect(session.recoveries, 2);
           expect(
@@ -250,7 +340,8 @@ void main() {
             reason: 'the spent-budget EOF still logs the ring + tunnel diagnostics',
           );
 
-          await tester.pumpWidget(const SizedBox.shrink());
+          _endRetryTestPumps(tester);
+          await _schedulePostBodyKick(tester);
         },
       );
     });
@@ -263,7 +354,11 @@ void main() {
         testBody: () async {
           final session = _EofLiveSession();
           final player = _EofLivePlayer();
-          addTearDown(player.dispose);
+          addTearDown(() async {
+            // Dispose in a real-time window; the stream closes complete
+            // via microtasks that park in the fake zone.
+            await tester.runAsync(() => player.dispose());
+          });
           final shell = _EofShell();
           final key = GlobalKey<VideoPlayerScreenState>();
           await tester.pumpWidget(
@@ -273,8 +368,11 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
           final state = key.currentState!;
           state.player = player;
+          // The adopted-player seed skips the init path that creates
+          // the volume controller the Video build reads (`_volumeController!`).
+          await state.debugMarkPlaybackStartedForTesting();
           await state.debugWirePlayerStreamsForTesting();
-          await state.debugStartPlaybackForTesting();
+          await _driveStartPlayback(tester, state);
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 100));
 
@@ -311,7 +409,11 @@ void main() {
         testBody: () async {
           final session = _EofLiveSession();
           final player = _EofLivePlayer();
-          addTearDown(player.dispose);
+          addTearDown(() async {
+            // Dispose in a real-time window; the stream closes complete
+            // via microtasks that park in the fake zone.
+            await tester.runAsync(() => player.dispose());
+          });
           final shell = _EofShell();
           final key = GlobalKey<VideoPlayerScreenState>();
           await tester.pumpWidget(
@@ -321,13 +423,18 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
           final state = key.currentState!;
           state.player = player;
+          // The adopted-player seed skips the init path that creates
+          // the volume controller the Video build reads (`_volumeController!`).
+          await state.debugMarkPlaybackStartedForTesting();
           await state.debugWirePlayerStreamsForTesting();
-          await state.debugStartPlaybackForTesting();
+          await _driveStartPlayback(tester, state);
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 100));
 
+          // Warn, not info: the log tap only forwards fatal/error/warn
+          // to the ring, so info lines never reach it.
           for (var i = 0; i < 25; i++) {
-            player.emitLog(PlayerLog(level: PlayerLogLevel.info, prefix: 'ffmpeg/demuxer', text: 'line $i'));
+            player.emitLog(PlayerLog(level: PlayerLogLevel.warn, prefix: 'ffmpeg/demuxer', text: 'line $i'));
           }
           await tester.pump();
           final lines = state.debugRecentPlayerLogLinesForTesting;
@@ -336,6 +443,8 @@ void main() {
           expect(lines.last, contains('line 24'));
 
           await tester.pumpWidget(const SizedBox.shrink());
+          // Fire the bare 3 s heartbeat delay before the body returns.
+          await tester.pump(const Duration(seconds: 6));
         },
       );
     });
@@ -346,11 +455,15 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: VideoPlayerBufferingOverlay(
-              isBuffering: ValueNotifier<bool>(false),
-              hasFirstFrame: ValueNotifier<bool>(true),
-              isExiting: ValueNotifier<bool>(false),
-              isReconnecting: reconnecting,
+            body: Stack(
+              children: [
+                VideoPlayerBufferingOverlay(
+                  isBuffering: ValueNotifier<bool>(false),
+                  hasFirstFrame: ValueNotifier<bool>(true),
+                  isExiting: ValueNotifier<bool>(false),
+                  isReconnecting: reconnecting,
+                ),
+              ],
             ),
           ),
         ),
@@ -416,18 +529,35 @@ class _EofShell {
 
 /// A live player whose log stream the test drives and whose opens are
 /// counted: the retry's re-open is the observable the test asserts on.
+/// A live player whose log stream the test drives and whose opens are
+/// counted: the retry's re-open is the observable the test asserts on.
+///
+/// Every [Player] member is a real no-op stub, never a `noSuchMethod`
+/// forward: the screen's init/start/retry paths call `setVolume`,
+/// `setBoxFitMode`, `updateFrame`, `abandonAudioFocus` and `dispose` on
+/// the adopted player, and a forwarding stub throws for each of them
+/// (round 4: the V1 fake's forwards failed the init attempt, and the
+/// rollback then died on `abandonAudioFocus` too).
 class _EofLivePlayer implements Player {
   final _log = StreamController<PlayerLog>.broadcast(sync: true);
   final _playbackRestart = StreamController<void>.broadcast(sync: true);
 
   int openCalls = 0;
+  var _disposed = false;
 
   void emitLog(PlayerLog log) => _log.add(log);
 
-  Future<void> dispose() async {
-    await _log.close();
-    await _playbackRestart.close();
+  @override
+  Future<void> dispose({bool preserveDisplayMode = false}) async {
+    _disposed = true;
+    // Fire-and-forget: awaiting a broadcast close parks — the done
+    // delivery needs a microtask flush the tearDown never gets.
+    unawaited(_log.close());
+    unawaited(_playbackRestart.close());
   }
+
+  @override
+  bool get disposed => _disposed;
 
   @override
   bool get lastOpenUsedProxy => false;
@@ -436,25 +566,167 @@ class _EofLivePlayer implements Player {
   PlayerState get state => const PlayerState(position: Duration.zero, duration: Duration.zero, seekable: false);
 
   @override
+  Duration get currentPosition => Duration.zero;
+
+  @override
+  Duration? get outgoingSourcePosition => null;
+
+  @override
   PlayerStreams get streams => emptyPlayerStreams(log: _log.stream, playbackRestart: _playbackRestart.stream);
 
   @override
   Duration get timelineOffset => Duration.zero;
 
   @override
+  bool get audioPassthroughActive => false;
+
+  @override
+  String get playerType => 'mpv';
+
+  @override
+  Future<bool> hasReadyVideoOutput() async => true;
+
+  @override
+  Future<VideoOutputStatus> videoOutputStatus() async => const VideoOutputStatus.unknown();
+
+  @override
   bool get needsDecoderRefreshAfterDisplaySwitch => false;
+
+  @override
+  bool get supportsSecondarySubtitles => false;
+
+  @override
+  bool get detectsFpsAfterRender => false;
+
+  @override
+  bool get providesNativeStats => false;
+
+  @override
+  Future<void> play() async {}
+
+  @override
+  Future<void> pause() async {}
+
+  @override
+  Future<void> playOrPause() async {}
+
+  @override
+  Future<void> stop() async {}
 
   @override
   Future<void> seek(Duration position) async {}
 
   @override
+  Future<void> setNext(Media? media) async {}
+
+  @override
+  Future<void> selectAudioTrack(AudioTrack track) async {}
+
+  @override
+  Future<void> selectSubtitleTrack(SubtitleTrack track) async {}
+
+  @override
+  Future<void> selectSecondarySubtitleTrack(SubtitleTrack track) async {}
+
+  @override
+  Future<void> setVolume(double volume) async {}
+
+  @override
+  Future<void> setRate(double rate) async {}
+
+  @override
+  Future<void> setAudioDevice(AudioDevice device) async {}
+
+  @override
   Future<bool> requestAudioFocus() async => true;
+
+  @override
+  Future<void> abandonAudioFocus() async {}
 
   @override
   Future<void> setProperty(String name, String value) async {}
 
   @override
   Future<String?> getProperty(String name) async => null;
+
+  @override
+  Future<void> setLogLevel(String level) async {}
+
+  @override
+  Future<void> command(List<String> args) async {}
+
+  @override
+  Future<void> awaitDisplayModeSwitch({int extraDelayMs = 0}) async {}
+
+  @override
+  VideoDecoderHold? holdVideoDecoderAtPreload() => null;
+
+  @override
+  Future<void> configureSubtitleFonts() async {}
+
+  @override
+  Future<void> setAudioPassthrough(bool enabled) async {}
+
+  @override
+  Future<AudioRenderingMode?> getAudioRenderingMode() async => null;
+
+  @override
+  Future<void> setAudioNormalization(bool enabled) async {}
+
+  @override
+  Future<void> setAudioChannelLimit(
+    AudioChannelLimit limit, {
+    required int centerBoostDb,
+    required bool normalize,
+  }) async {}
+
+  @override
+  Future<bool> setVisible(bool visible, {bool restoreOnWindowVisible = false}) async => true;
+
+  @override
+  Future<void> updateFrame() async {}
+
+  @override
+  Future<bool> isHdrOutputSupported() async => false;
+
+  @override
+  Future<bool> setVideoFrameRate(
+    double fps,
+    int durationMs, {
+    int extraDelayMs = 0,
+    int videoWidth = 0,
+    int videoHeight = 0,
+    bool matchResolution = false,
+  }) async => false;
+
+  @override
+  Future<void> clearVideoFrameRate() async {}
+
+  @override
+  Future<void> setSubtitleStyle({
+    required double fontSize,
+    required String textColor,
+    required double borderSize,
+    required String borderColor,
+    required String bgColor,
+    required int bgOpacity,
+    int subtitlePosition = 100,
+    bool bold = false,
+    bool italic = false,
+    bool anchorToScreen = false,
+  }) async {}
+
+  @override
+  Future<void> setBoxFitMode(int mode) async {}
+
+  @override
+  Future<void> setVideoZoom(double scale) async {}
+
+  @override
+  Future<Map<String, dynamic>> getStats() async => const {};
+
+  @override
+  Future<String> runtimePlayerType() async => 'mpv';
 
   @override
   Future<void> open(
@@ -470,9 +742,6 @@ class _EofLivePlayer implements Player {
   }) async {
     openCalls++;
   }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 /// A live session whose recover() returns itself at once and counts: the

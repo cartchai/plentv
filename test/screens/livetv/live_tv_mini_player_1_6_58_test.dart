@@ -137,7 +137,7 @@ final class _FakeNativePlayer implements Player, PlayerNative {
   var openCount = 0;
 
   @override
-  Future<void> open(
+  Future<int?> open(
     mpv_models.Media media, {
     bool play = true,
     bool isLive = false,
@@ -145,11 +145,13 @@ final class _FakeNativePlayer implements Player, PlayerNative {
     List<mpv_models.SubtitleTrack>? externalSubtitles,
     Duration? timelineDuration,
     Duration timelineOffset = Duration.zero,
+    bool startLivePlaylistFromBeginning = false,
     bool startOnGlVo = false,
     bool forceSoftwareDecode = false,
   }) async {
     openCount++;
     if (play) _playing.add(true);
+    return null;
   }
 
   @override

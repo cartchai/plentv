@@ -125,6 +125,10 @@ class _RowWindowFakeApi extends XtreamApi {
   @override
   Future<List<XtreamLiveStream>> getLiveStreams({String? categoryId, Future<void>? abortTrigger}) async => const [
     XtreamLiveStream(streamId: 301, name: 'FOX', epgChannelId: ''),
+    // Second bare row, no stored pick: the F11 tests fetch THIS channel
+    // so the feed loads (and the eviction runs) without the fetch
+    // re-guessing channel 301 and re-storing a pick for it.
+    XtreamLiveStream(streamId: 302, name: 'FOX 2', epgChannelId: ''),
   ];
 
   @override
@@ -281,8 +285,15 @@ void main() {
       expect((await storedFoxPick())?.xmltvId, 'loc.FOX (GONE) Nowhere, XX');
 
       await support.refreshEpgCache();
+      // `refreshEpgCache` only busts caches — no feed loads, so the
+      // eviction (gated on a freshly loaded feed) never runs. A channel
+      // fetch loads the feed, as the tester F11 test does — fetched for
+      // 302, the row with no stored pick, so the fetch cannot re-guess
+      // and re-store a pick for 301.
+      final window = windowAround(DateTime.now());
+      await support.fetchEpgForChannel('302', from: window.from, to: window.to);
       // The eviction runs when the fresh guide lands, which can trail
-      // the refresh's return — poll until it lands.
+      // the fetch's return — poll until it lands.
       IptvEpgMapping? stored;
       for (var i = 0; i < 200; i++) {
         stored = await storedFoxPick();
@@ -296,8 +307,12 @@ void main() {
       await seedFoxPick('loc.FOX (GONE) Nowhere, XX', origin: 'manual');
 
       await support.refreshEpgCache();
-      // Give the fresh load time to land, then assert the manual pick
-      // is still there — Assign wins, always.
+      // A channel fetch loads the feed (the eviction's trigger) — for
+      // 302, the row with no stored pick, so nothing is re-guessed for
+      // 301. Give the fresh load time to land, then assert the manual
+      // pick is still there — Assign wins, always.
+      final window = windowAround(DateTime.now());
+      await support.fetchEpgForChannel('302', from: window.from, to: window.to);
       await Future<void>.delayed(const Duration(seconds: 2));
       final stored = await storedFoxPick();
       expect(stored?.xmltvId, 'loc.FOX (GONE) Nowhere, XX');
