@@ -2950,8 +2950,6 @@ class ExoPlayerCore(private val activity: Activity) :
         .readTimeout(10_000, java.util.concurrent.TimeUnit.MILLISECONDS)
         .build()
     )
-      .setConnectTimeoutMs(15_000)
-      .setReadTimeoutMs(10_000)
     val extractors = mediaExtractorsFactory ?: return
     val dataSourceFactory = DefaultDataSource.Factory(activity, httpFactory)
     val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractors)
