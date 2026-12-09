@@ -46,6 +46,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cronet.CronetDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -72,6 +73,7 @@ import androidx.media3.ui.SubtitleView
 import com.plentv.app.AndroidRuntimeDiagnostics
 import com.plentv.app.DeviceTier
 import com.plentv.app.LibassBudget
+import com.plentv.app.WarpTunnel
 import com.edde746.mpv.MediaCodecQuery
 import com.edde746.plezy.libass.media.AssHandler
 import com.edde746.plezy.libass.media.AssHandlerConfig
@@ -83,8 +85,11 @@ import com.plentv.app.shared.FlutterOverlayHelper
 import com.plentv.app.shared.FrameRateManager
 import com.plentv.app.shared.PlayerSurfaceHost
 import com.plentv.app.shared.SurfacePlayerCore
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import okhttp3.OkHttpClient
 import org.chromium.net.CronetEngine
 import org.chromium.net.CronetProvider
 
@@ -238,6 +243,31 @@ class ExoPlayerCore(private val activity: Activity) :
   private var hadSelectedTextTrack: Boolean = false
   private var httpDataSourceFactory: HttpDataSource.Factory? = null
   private var dataSourceFactory: DefaultDataSource.Factory? = null
+
+  // 1.6.59 F2b: the tunnel-proxied data source for IPTV opens. The plugin
+  // core is a singleton shared by every ExoPlayer open (preview + any
+  // fullscreen ExoPlayer user), so the proxy decision CANNOT be taken once
+  // at initialize — a proxied factory built then would route Plex direct
+  // traffic through the tunnel, and a direct factory would 403 every IPTV
+  // tune after the tunnel came up. The proxied factories are built lazily
+  // at open time from the CURRENT WarpTunnel.proxyPort and cached per
+  // port, so a tunnel restart (new port) rebuilds them. Only ever used
+  // when the open is IPTV and the tunnel is on; see [open].
+  private var proxiedHttpDataSourceFactory: HttpDataSource.Factory? = null
+  private var proxiedMediaSourceFactory: DefaultMediaSourceFactory? = null
+  private var proxiedFactoryProxyPort: Int = -1
+
+  // Whether the current media was opened through the proxied factories.
+  // Read by [buildPlaybackMediaSource] so recovery reloads (DV retry,
+  // subtitle reload, decoder recovery) reuse the SAME transport the open
+  // chose instead of silently switching to direct mid-stream.
+  private var currentMediaUseProxy: Boolean = false
+
+  // The extractors + subtitle parser built at initialize, kept so the
+  // lazily-built proxied media source factory uses the exact same
+  // extractors (ASS/zlib/DV wrappers) as the direct one.
+  private var mediaExtractorsFactory: androidx.media3.extractor.ExtractorsFactory? = null
+  private var mediaSubtitleParserFactory: androidx.media3.extractor.text.SubtitleParser.Factory? = null
   private var trackSelector: DefaultTrackSelector? = null
   private var tunnelingUserEnabled: Boolean = true
   private var tunnelingDisabledForAudioCodec: Boolean = false
@@ -846,6 +876,7 @@ class ExoPlayerCore(private val activity: Activity) :
       // PGS goes through PgsCompositionParser; media3's parser drops all but one
       // composition object and blanks palette-only fade updates (#1953).
       val subtitleParserFactory = PgsSubtitleParserFactory(AssSubtitleParserFactory(handler))
+      mediaSubtitleParserFactory = subtitleParserFactory
 
       // Wrap extractors: replace MatroskaExtractor with the ASS+zlib+LATM
       // variant, wrap MP4 extractors with the DV converter when enabled.
@@ -885,6 +916,7 @@ class ExoPlayerCore(private val activity: Activity) :
       val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory!!, wrappedExtractorsFactory)
         .setSubtitleParserFactory(subtitleParserFactory)
       playbackMediaSourceFactory = mediaSourceFactory
+      mediaExtractorsFactory = wrappedExtractorsFactory
 
       // Wrap text renderers with subtitle delay support
       val wrappedRenderersFactory = RenderersFactory { eventHandler, videoListener, audioListener, textOutput, metadataOutput ->
@@ -2874,8 +2906,64 @@ class ExoPlayerCore(private val activity: Activity) :
     return mediaItemBuilder.build()
   }
 
+  /**
+   * The HTTP factory the current media uses: the lazily-built proxied
+   * OkHttp factory when this open goes through the tunnel, the direct
+   * Cronet/DefaultHttp factory otherwise. Built on demand so a tunnel
+   * that starts (or restarts on a new port) after initialize still
+   * proxies the next IPTV open.
+   */
+  private fun activeHttpDataSourceFactory(): HttpDataSource.Factory? {
+    if (!currentMediaUseProxy) return httpDataSourceFactory
+    ensureProxiedFactories()
+    return proxiedHttpDataSourceFactory ?: httpDataSourceFactory
+  }
+
+  /**
+   * The media source factory the current media uses — the proxied one
+   * when the open chose the tunnel, the direct one otherwise. Recovery
+   * reloads of the same media keep the open's transport.
+   */
+  private fun activeMediaSourceFactory(): DefaultMediaSourceFactory? {
+    if (!currentMediaUseProxy) return playbackMediaSourceFactory
+    ensureProxiedFactories()
+    return proxiedMediaSourceFactory ?: playbackMediaSourceFactory
+  }
+
+  /**
+   * Build (once per proxy port) the tunnel-proxied factories. OkHttp is
+   * the only Media3 HTTP stack that takes a proxy: Cronet has no
+   * per-request proxy and DefaultHttpDataSource.Factory has no setProxy()
+   * — the round-3 claim otherwise does not exist in Media3 1.11.0.
+   * Timeouts match the direct factory (15 s connect / 10 s read). A
+   * proxy that is down fails the request in OkHttp — fail-closed, never
+   * direct — because no direct factory is consulted for this media.
+   */
+  private fun ensureProxiedFactories() {
+    val port = WarpTunnel.proxyPort
+    if (port <= 0) return
+    if (proxiedMediaSourceFactory != null && proxiedFactoryProxyPort == port) return
+    val httpFactory = OkHttpDataSource.Factory(
+      OkHttpClient.Builder()
+        .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port)))
+        .connectTimeout(15_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .readTimeout(10_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .build()
+    )
+      .setConnectTimeoutMs(15_000)
+      .setReadTimeoutMs(10_000)
+    val extractors = mediaExtractorsFactory ?: return
+    val dataSourceFactory = DefaultDataSource.Factory(activity, httpFactory)
+    val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractors)
+    mediaSubtitleParserFactory?.let { mediaSourceFactory.setSubtitleParserFactory(it) }
+    proxiedHttpDataSourceFactory = httpFactory
+    proxiedMediaSourceFactory = mediaSourceFactory
+    proxiedFactoryProxyPort = port
+    Log.i(TAG, "Built tunnel-proxied OkHttp data source (127.0.0.1:$port)")
+  }
+
   private fun buildPlaybackMediaSource(uri: String): MediaSource? {
-    val factory = playbackMediaSourceFactory ?: return null
+    val factory = activeMediaSourceFactory() ?: return null
     val primarySource = factory.createMediaSource(buildMediaItem(uri))
     if (externalSubtitleContainerUris.isEmpty()) return primarySource
 
@@ -3510,6 +3598,7 @@ class ExoPlayerCore(private val activity: Activity) :
     autoPlay: Boolean,
     mediaGeneration: Int,
     isLive: Boolean = false,
+    isIptv: Boolean = false,
     externalSubtitleList: List<Map<String, Any?>>? = null,
     contentFrameRate: Float = -1f
   ) {
@@ -3561,10 +3650,21 @@ class ExoPlayerCore(private val activity: Activity) :
     currentMediaUri = uri
     currentHeaders = headers
     currentMediaIsLive = isLive
+    // 1.6.59 F2b: IPTV while the tunnel is on goes through the tunnel's
+    // local proxy (the provider 403s direct IPTV requests — the 1.6.54
+    // ExoPlayer blocker). Fail-closed: a proxied open whose proxy is
+    // unreachable fails in OkHttp and surfaces as a player error — it is
+    // never retried direct while the tunnel is on. Non-IPTV, and IPTV
+    // while the tunnel is off, keep the direct Cronet/DefaultHttp
+    // factory exactly as before. Decided per open from the CURRENT
+    // proxy port (the core is shared across opens; see the field note).
+    currentMediaUseProxy = isIptv && WarpTunnel.proxyPort > 0
     resetPlaybackProgress(startPositionMs)
 
-    // Apply auth/custom headers to the HTTP DataSource for this session
-    httpDataSourceFactory?.setDefaultRequestProperties(
+    // Apply auth/custom headers to the HTTP DataSource for this session —
+    // to the ACTIVE factory: headers set on the direct factory would
+    // never reach a proxied open (and vice versa).
+    activeHttpDataSourceFactory()?.setDefaultRequestProperties(
       if (!headers.isNullOrEmpty()) headers else emptyMap()
     )
 
@@ -3652,10 +3752,12 @@ class ExoPlayerCore(private val activity: Activity) :
     }
 
     val sourceLabel = if (isLive) "live HLS" else "media"
+    val proxyLabel = if (currentMediaUseProxy) "127.0.0.1:${WarpTunnel.proxyPort}" else "direct"
     emitLog(
       "info",
       "media",
       "Opened $sourceLabel: ${redactUri(uri)}, startPosition: ${startPositionMs}ms, autoPlay: $autoPlay, " +
+        "proxy=$proxyLabel, " +
         "contentFps=${if (contentFrameRate > 0f) contentFrameRate.toString() else "unknown"}, " +
         "sessionTunneling=$currentTunneledPlayback, userTunneling=$tunnelingUserEnabled, " +
         "tunnelingStatus=${exoPlayer?.let(::getTunnelingStatus) ?: "n/a"}"
@@ -4563,6 +4665,12 @@ class ExoPlayerCore(private val activity: Activity) :
     httpDataSourceFactory = null
     dataSourceFactory = null
     playbackMediaSourceFactory = null
+    proxiedHttpDataSourceFactory = null
+    proxiedMediaSourceFactory = null
+    proxiedFactoryProxyPort = -1
+    currentMediaUseProxy = false
+    mediaExtractorsFactory = null
+    mediaSubtitleParserFactory = null
     assHandler?.release()
     assHandler = null
 

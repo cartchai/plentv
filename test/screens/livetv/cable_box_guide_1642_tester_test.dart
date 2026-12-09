@@ -263,6 +263,10 @@ final class _T1642Harness {
   late final IptvClient client;
   late final MultiServerProvider provider;
 
+  /// Key onto the guide state (1.6.59 F4): the tab-leave stop is a
+  /// state method (`stopMiniPlayer`), called from LiveTvScreen.
+  final guideKey = GlobalKey<CableBoxGuideScreenState>();
+
   List<LiveTvChannel> visibleChannels = [];
   final Set<String> favorites = {};
   final List<_T1642FakePlayer> players = [];
@@ -304,6 +308,7 @@ final class _T1642Harness {
                   builder: (context, setState) {
                     rebuild = setState;
                     return CableBoxGuideScreen(
+                      key: guideKey,
                       channels: visibleChannels,
                       categoriesByServer: {
                         'harbor': categoriesOverride ?? _t1642Categories,
@@ -513,9 +518,10 @@ Finder _t1642ListRow(String text) => find.byWidgetPredicate(
   (w) => w is Text && w.data == text && w.style?.fontSize == 16,
 );
 
+List<String> _t1642LogLines() => MemoryLogOutput.getLogs().map((e) => e.message).toList();
+
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
-  setUpAll(() => initializeDateFormatting('en'));
+  TestWidgetsFlutterBinding.ensureInitialized();  setUpAll(() => initializeDateFormatting('en'));
 
   late Directory epgTempDir;
 
@@ -884,6 +890,149 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text(t.liveTv.cableBox.groups), findsNothing);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('T11 F4 tab-leave stop closes the stream and hides the slot', (tester) async {
+    final harness = _T1642Harness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    await harness.tuneFocused(tester);
+    harness.players.single.renderFrame();
+    expect(harness.players.single.openCount, 1);
+    expect(find.byKey(const Key('t1642-video-surface')), findsOneWidget);
+
+    // The tab-leave call LiveTvScreen.onTabHidden makes: full close,
+    // not stopForFullscreen — the player is released and the slot
+    // hides, so no stream keeps playing in the background.
+    await harness.guideKey.currentState!.stopMiniPlayer();
+    await tester.pump();
+
+    expect(harness.players.single.disposeCount, 1, reason: 'stop() releases the player (dispose), it does not pause it');
+    expect(harness.players.single.stopCount, 0);
+    expect(find.byKey(const Key('t1642-video-surface')), findsNothing);
+    expect(
+      _t1642LogLines().any((line) => line.contains('stopped on tab leave (North News)')),
+      isTrue,
+      reason: 'the tab-leave stop must be visible in the log',
+    );
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('T12 F5 hold-Back opens fullscreen for the tuned channel', (tester) async {
+    final harness = _T1642Harness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    await harness.tuneFocused(tester);
+    harness.players.single.renderFrame();
+
+    // Hold BACK past the 500 ms threshold, then release. `escape` is
+    // used because flutter_test cannot simulate `goBack` (no physical
+    // key mapping) — both are in the same `isBackKey` set the handler
+    // checks, and the physical remote key is verified on device.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump();
+
+    expect(harness.fullscreenRequests.map((c) => c.displayName), ['North News']);
+    // The tuned preview hands over alive: same player, no re-open.
+    expect(harness.lastAdopted, isNotNull);
+    expect(identical(harness.lastAdopted!.player, harness.players.single), isTrue);
+    expect(harness.players.single.openCount, 1);
+    expect(harness.players.single.stopCount, 0);
+    // The KeyUp that ends the hold must not ALSO run the short-press
+    // chain — the groups column stays closed.
+    expect(find.text(t.liveTv.cableBox.groups), findsNothing);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('T13 F5 hold-Back with nothing tuned opens fullscreen for the focused channel', (tester) async {
+    final harness = _T1642Harness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Nothing tuned — focus sits on row 0, North News.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump();
+
+    expect(harness.fullscreenRequests.map((c) => c.displayName), ['North News']);
+    // No preview to hand over: the cold path, no adopted player.
+    expect(harness.lastAdopted, isNull);
+    expect(harness.players, isEmpty);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('T14 F5 short Back keeps its exact current behavior (control)', (tester) async {
+    final harness = _T1642Harness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // A short BACK (down + up inside the 500 ms threshold) must NOT
+    // open fullscreen — it opens the groups column, exactly as before.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+
+    expect(harness.fullscreenRequests, isEmpty);
+    expect(find.text(t.liveTv.cableBox.groups), findsOneWidget);
+
+    await harness.drainPendingEpg(tester);
+  });
+
+  testWidgets('T15 F5 hold-Back prefers the tuned channel over the focused one', (tester) async {
+    final harness = _T1642Harness();
+    addTearDown(harness.dispose);
+    await harness.init();
+    await harness.pump(tester);
+    await harness.waitForEpgCalls(tester);
+    harness.completeProgrammes();
+    await harness.settle(tester);
+
+    // Tune row 0 (North News), then move focus to row 1 (Harbor
+    // Sports) — the hold must open the TUNED channel, not the focused
+    // one. T12 cannot discriminate the two priorities (tuned ==
+    // focused there); this test can.
+    await harness.tuneFocused(tester);
+    harness.players.single.renderFrame();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump();
+
+    expect(harness.fullscreenRequests.map((c) => c.displayName), ['North News']);
+    expect(harness.lastAdopted, isNotNull);
+    expect(identical(harness.lastAdopted!.player, harness.players.single), isTrue);
 
     await harness.drainPendingEpg(tester);
   });

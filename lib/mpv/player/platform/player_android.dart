@@ -18,6 +18,16 @@ class PlayerAndroid extends PlayerBase with VideoRectSupport {
   static const _methodChannel = MethodChannel('com.plezy/exo_player');
   static const _eventChannel = EventChannel('com.plezy/exo_player/events');
 
+  // 1.6.59 F3: whether this instance is the guide's mini-player preview
+  // core. The preview always plays on ExoPlayer now, and the native side
+  // treats its tunes differently: IPTV opens go through the tunnel proxy
+  // ([isIptv] below) and a failed preview tune never falls back to mpv.
+  // Fullscreen ExoPlayer instances are constructed with the default
+  // (false) and keep the fallback exactly as before.
+  PlayerAndroid({bool miniPlayer = false}) : _isMiniPlayer = miniPlayer;
+
+  final bool _isMiniPlayer;
+
   String _bufferTier = 'auto';
   bool _tunnelingEnabled = false;
   String _dvConversionMode = 'auto';
@@ -183,9 +193,9 @@ class PlayerAndroid extends PlayerBase with VideoRectSupport {
     Media media, {
     bool play = true,
     bool isLive = false,
-    // 1.6.22: accepted for the shared contract, ignored here — the
-    // ExoPlayer opt-in path is out of scope for this build; the tunnel
-    // proxy applies to the MPV path only (see `PlayerNative.open`).
+    // 1.6.59 F3: no longer ignored — the native open needs to know the
+    // tune is IPTV so the tunnel proxy applies (ExoPlayerCore picks the
+    // proxied OkHttp factory for IPTV opens while the tunnel is on).
     bool isIptv = false,
     List<SubtitleTrack>? externalSubtitles,
     Duration? timelineDuration,
@@ -222,6 +232,10 @@ class PlayerAndroid extends PlayerBase with VideoRectSupport {
         'hasStartPosition': hasStartPosition,
         'autoPlay': play,
         'isLive': isLive,
+        'isIptv': isIptv,
+        // 1.6.59 F3: the mini-player preview core. The native side fails
+        // a preview tune visibly instead of falling back to mpv.
+        'isPreview': _isMiniPlayer,
         if (_contentFrameRate != null) 'contentFrameRate': _contentFrameRate,
         if (externalSubtitles != null && externalSubtitles.isNotEmpty)
           'externalSubtitles': externalSubtitles

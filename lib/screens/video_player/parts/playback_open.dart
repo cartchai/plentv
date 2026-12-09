@@ -780,6 +780,19 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
     required bool isTranscoding,
     required MediaVersion? selectedVersion,
   }) async {
+    // 1.6.59 F6 (#53): a VOD open on the reused singleton core
+    // inherits the mini-player's `force-seekable=no`, so a resume seek
+    // fails (`Cannot seek in this stream`) and the retunes repeat the
+    // failed seek at the same position (171.902s, frozen ~60s). Set it
+    // explicitly here — the per-open tuning this function always
+    // writes, so a reused player never carries one item's tuning into
+    // the next open. Live opens never reach this function (they go
+    // through `_setLiveStreamOptions`, which sets `=no`); the `!isLive`
+    // guard states that outright. The mini-player's live-open flag is
+    // untouched.
+    if (!isLive) {
+      await player.setProperty('force-seekable', 'yes');
+    }
     if (isNetworkVod) {
       // Covers network drops up to 10 min; applies to transcode streams too.
       //

@@ -770,6 +770,55 @@ void main() {
       );
     });
 
+    test('ExoPlayer open forwards isIptv and marks the mini-player preview (1.6.59 F2b/F3)', () async {
+      // The native side needs both flags: `isIptv` so the tunnel proxy
+      // applies to IPTV opens, `isPreview` so a failed preview tune
+      // fails visibly instead of falling back to mpv. The preview core
+      // sends both true; a fullscreen core sends both false.
+      final calls = <MethodCall>[];
+
+      await withMockPlayerChannels(
+        methodChannelName: 'com.plezy/exo_player',
+        eventChannelName: 'com.plezy/exo_player/events',
+        methodHandler: (call) {
+          calls.add(call);
+          switch (call.method) {
+            case 'initialize':
+              return Future.value(true);
+            default:
+              return Future.value(null);
+          }
+        },
+        testBody: () async {
+          final preview = PlayerAndroid(miniPlayer: true);
+          try {
+            await preview.open(Media('https://example.test/live.m3u8'), isLive: true, isIptv: true);
+
+            final previewOpen = calls.singleWhere((call) => call.method == 'open');
+            final previewArgs = Map<Object?, Object?>.from(previewOpen.arguments as Map);
+            expect(previewArgs['isIptv'], isTrue);
+            expect(previewArgs['isPreview'], isTrue);
+          } finally {
+            await preview.dispose();
+          }
+
+          calls.clear();
+
+          final fullscreen = PlayerAndroid();
+          try {
+            await fullscreen.open(Media('https://example.test/movie.mkv'), isIptv: false);
+
+            final fullscreenOpen = calls.singleWhere((call) => call.method == 'open');
+            final fullscreenArgs = Map<Object?, Object?>.from(fullscreenOpen.arguments as Map);
+            expect(fullscreenArgs['isIptv'], isFalse);
+            expect(fullscreenArgs['isPreview'], isFalse);
+          } finally {
+            await fullscreen.dispose();
+          }
+        },
+      );
+    });
+
     test('MPV clears stale Dart track state before opening new media', () async {
       await withMockPlayerChannels(
         methodChannelName: 'com.plezy/mpv_player',

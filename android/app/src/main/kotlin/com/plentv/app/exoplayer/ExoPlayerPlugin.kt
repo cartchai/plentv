@@ -144,6 +144,15 @@ class ExoPlayerPlugin :
   private var mediaGeneration = 0
   private var fallbackMediaGeneration: Int? = null
   private var terminalEventGeneration: Int? = null
+
+  // 1.6.59 F3: the media generation of the latest mini-player preview
+  // tune, or null when the latest open was not a preview. A preview
+  // tune must NEVER fall back to mpv (the known-black path) — when this
+  // generation fails, [onFormatUnsupported] returns false so the core
+  // emits the error and the preview fails visibly with the card + F7
+  // diagnostic instead. Only the latest generation is tracked: opens
+  // are serialized through this plugin, one media at a time.
+  private var previewMediaGeneration: Int? = null
   private var pendingOpen: MediaOpenRequest? = null
   private var inFlightOpen: MediaOpenRequest? = null
   private var mpvForwardGeneration: Int? = null
@@ -437,6 +446,12 @@ class ExoPlayerPlugin :
     val hasStartPosition = call.argument<Boolean>("hasStartPosition") ?: (startPositionMs > 0L)
     val autoPlay = call.argument<Boolean>("autoPlay") ?: true
     val isLive = call.argument<Boolean>("isLive") ?: false
+    // 1.6.59 F3: IPTV-ness reaches the core now (was ignored) so the
+    // tunnel proxy applies to IPTV opens; preview-ness gates the mpv
+    // fallback — a preview tune fails visibly instead of falling back
+    // to the known-black mpv core.
+    val isIptv = call.argument<Boolean>("isIptv") ?: false
+    val isPreview = call.argument<Boolean>("isPreview") ?: false
     val externalSubtitles = call.argument<List<Map<String, Any?>>>("externalSubtitles")
     // Server-reported frame rate for this item; -1 when the metadata did not carry one.
     val contentFrameRate = call.argument<Number>("contentFrameRate")?.toFloat() ?: -1f
@@ -465,6 +480,19 @@ class ExoPlayerPlugin :
     )
     terminalEventGeneration = null
     currentExternalSubtitles = request.externalSubtitles
+
+    // 1.6.59 F3: a preview tune must never be served by the mpv
+    // fallback — not by opening on an already-fallback core, and not by
+    // queueing behind a fallback switch in progress. The mpv core is
+    // the known-black path for the preview; fail visibly here (Dart
+    // turns the open error into the failed card + F7 line) instead of
+    // showing a black slot with audio.
+    if (isPreview && (usingMpvFallback || fallbackInProgress)) {
+      Log.w(TAG, "Preview tune refused: MPV fallback is active/in-progress (generation ${request.mediaGeneration})")
+      request.error("PREVIEW_FALLBACK_ACTIVE", "Mini-player preview cannot play on the MPV fallback")
+      return
+    }
+    previewMediaGeneration = if (isPreview) request.mediaGeneration else null
 
     if (fallbackInProgress) {
       pendingOpen?.let(::completeSupersededOpen)
@@ -520,6 +548,7 @@ class ExoPlayerPlugin :
         autoPlay = autoPlay,
         mediaGeneration = request.mediaGeneration,
         isLive = isLive,
+        isIptv = isIptv,
         externalSubtitleList = request.externalSubtitles,
         contentFrameRate = request.contentFrameRate
       )
@@ -1517,6 +1546,14 @@ class ExoPlayerPlugin :
     if (mediaGeneration != this.mediaGeneration) {
       Log.d(TAG, "Ignoring stale fallback request for media generation $mediaGeneration")
       return true
+    }
+    // 1.6.59 F3: a failed preview tune fails visibly — returning false
+    // makes the core emit the playback error to Dart (failed card + F7
+    // diagnostic) instead of switching to the known-black mpv core.
+    // Fullscreen tunes keep the fallback exactly as before.
+    if (mediaGeneration == previewMediaGeneration) {
+      Log.w(TAG, "Preview tune failed (generation $mediaGeneration) — MPV fallback disabled for previews: $errorMessage")
+      return false
     }
     if (usingMpvFallback || fallbackInProgress) {
       Log.w(TAG, "Fallback already active/in-progress, coalescing duplicate request")

@@ -251,11 +251,15 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
 
   static Player _defaultPlayerFactory() {
     final settings = SettingsService.instance;
-    // 1.6.54 (§9.7): the mini-player-only ExoPlayer flag is gone — it
-    // 403'd on the provider (no tunnel proxy) and fell back to the same
-    // black mpv path. The global opt-in still applies.
+    // 1.6.59 F3: the preview ALWAYS plays on ExoPlayer now — mpv's
+    // video-output chain is the proven-failing layer (black preview
+    // with audio on #52/#55), and ExoPlayer's first frame is a real
+    // event, not a latch to guess at. The 1.6.54 blocker is gone: the
+    // tunnel proxy now applies to ExoPlayer IPTV opens (F2b), so the
+    // 403 that killed the old mini-player-only flag cannot recur.
+    // The global opt-in still governs fullscreen only.
     return Player(
-      useExoPlayer: settings.read(SettingsService.useExoPlayer),
+      useExoPlayer: true,
       hardwareDecoding: settings.read(SettingsService.enableHardwareDecoding),
       miniPlayer: true,
     );
@@ -651,6 +655,54 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     _tuneStartedAt = null;
   }
 
+  /// 1.6.59 F3: whether the current tune plays on ExoPlayer (the
+  /// preview always does now). On this path the mpv latch machinery
+  /// below is BYPASSED, not deleted — it still serves the mpv path.
+  /// The ExoPlayer trust source is a real rendered frame:
+  /// the native `videoRenderedFrames` stats counter, read through
+  /// [_renderedVideoFrames]. The base latch (`hasRenderedFrame`) and
+  /// the `playback-restart` event alone are NOT frame proof here —
+  /// the core also emits `playback-restart` for audio-only readiness
+  /// (no video track), and the base latches it as a frame. Trusting
+  /// that would uncover a black slot with audio — the #52 symptom.
+  bool get _isExoPlayerPreview => _player?.playerType == 'exoplayer';
+
+  /// Rendered video frames for the current tune, or null when the
+  /// backend cannot report the counter. On ExoPlayer this is the
+  /// native `videoRenderedFrames` stat (Media3 decoder counters:
+  /// output buffers actually rendered to the surface). A count above
+  /// zero is frames presenting — the only trust signal on this path.
+  Future<int?> _renderedVideoFrames() async {
+    final player = _player;
+    if (player == null) return null;
+    try {
+      final stats = await player.getStats();
+      final rendered = stats['videoRenderedFrames'];
+      if (rendered is num) return rendered.toInt();
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// One async rendered-frame verification for the ExoPlayer path: a
+  /// counter above zero trusts the tune immediately — reveal, cancel
+  /// the deadline, record the trusted frame. Anything else (zero,
+  /// unreadable) trusts nothing and reveals nothing; the caller
+  /// re-checks later and the open deadline bounds the loop, so a tune
+  /// that never renders still fails visibly instead of sitting black.
+  /// Returns true when a frame was verified.
+  Future<bool> _verifyRenderedFramesAsync() async {
+    if (_disposed) return false;
+    if (_revealMethod != LiveTvMiniPlayerReveal.none) return true;
+    final rendered = await _renderedVideoFrames();
+    if (rendered == null || rendered <= 0) return false;
+    _trustedFrameSeen = true;
+    _cancelOpenDeadline();
+    _reveal(LiveTvMiniPlayerReveal.latch);
+    return true;
+  }
+
   /// The latched state is the backstop for an event the subscription could
   /// not have seen (e.g. a frame rendered before the player was created is
   /// impossible — but a restart the source-id gate dropped leaves the
@@ -678,6 +730,13 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   void _checkLatch() {
     final player = _player;
     if (player == null) return;
+    // 1.6.59 F3: the ExoPlayer path trusts only a counted rendered
+    // frame — the base latch may have been set by the audio-only
+    // `playback-restart`, which is not a frame.
+    if (_isExoPlayerPreview) {
+      unawaited(_verifyRenderedFramesAsync());
+      return;
+    }
     if (player.state.hasRenderedFrame) {
       final distrust = _restartDistrustReason();
       if (distrust != null) {
@@ -837,6 +896,13 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     if (_frameCheckInFlight) return;
     _frameCheckInFlight = true;
     try {
+      // 1.6.59 F3: on the ExoPlayer path the counter is the rendered
+      // frames stat, not the mpv frame-count property (which reads
+      // null there).
+      if (_isExoPlayerPreview) {
+        await _verifyRenderedFramesAsync();
+        return;
+      }
       final count = await _readFrameCount();
       if (count == null) return;
       _lastFrameCount = count;
@@ -1053,13 +1119,40 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       _firstFrameWatchdog = null;
       if (_disposed || _status != LiveTvMiniPlayerStatus.active) return;
       if (!hasFirstFrame.value) {
-        appLogger.w(
-          'LiveTvMiniPlayer: no first frame ${firstFrameWatchdogGrace.inMilliseconds}ms after the first video packet '
-          '(${_channel?.displayName ?? '?'}, restartObserved=$_restartObserved) — revealing by watchdog',
-        );
-        _reveal(LiveTvMiniPlayerReveal.watchdog);
+        unawaited(_onWatchdogFired());
       }
     });
+  }
+
+  /// The watchdog fired with no first frame. On the mpv path it reveals
+  /// anyway (the historical behaviour — a brief flash beats a permanent
+  /// black box while audio plays). On the ExoPlayer path it reveals only
+  /// behind a counted rendered frame: the first-frame signal there is
+  /// reliable, so a frameless tune must NOT be uncovered — the open
+  /// deadline fails it visibly instead.
+  Future<void> _onWatchdogFired() async {
+    if (_disposed || _status != LiveTvMiniPlayerStatus.active) return;
+    if (hasFirstFrame.value) return;
+    if (_isExoPlayerPreview) {
+      final rendered = await _renderedVideoFrames();
+      if (rendered == null || rendered <= 0) {
+        appLogger.w(
+          'LiveTvMiniPlayer: no first frame ${firstFrameWatchdogGrace.inMilliseconds}ms after the first video packet '
+          '(${_channel?.displayName ?? '?'}, restartObserved=$_restartObserved) — NOT revealing by watchdog '
+          '(exoplayer, renderedFrames=${rendered ?? '?'})',
+        );
+        return;
+      }
+      _trustedFrameSeen = true;
+      _cancelOpenDeadline();
+      _reveal(LiveTvMiniPlayerReveal.watchdog);
+      return;
+    }
+    appLogger.w(
+      'LiveTvMiniPlayer: no first frame ${firstFrameWatchdogGrace.inMilliseconds}ms after the first video packet '
+      '(${_channel?.displayName ?? '?'}, restartObserved=$_restartObserved) — revealing by watchdog',
+    );
+    _reveal(LiveTvMiniPlayerReveal.watchdog);
   }
 
   /// Reset the first-frame state for a new tune (build #15). Runs
@@ -1677,7 +1770,13 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       } else if (hwdec != null && hwdec.isNotEmpty) {
         _decoderName = hwdec == 'no' ? 'software decode' : 'hardware decode ($hwdec)';
       }
-      if (vo != null && vo.isNotEmpty) _voTarget = vo;
+      // 1.6.59 F3: ExoPlayer has no `vo` property — name the engine so
+      // the F7/deadline lines say which backend failed, not '?'.
+      if (player.playerType == 'exoplayer') {
+        _voTarget = 'exoplayer';
+      } else if (vo != null && vo.isNotEmpty) {
+        _voTarget = vo;
+      }
       if (frameCount != null) {
         _frameCountAtOpen = frameCount;
         _lastFrameCount = frameCount;
@@ -1986,6 +2085,32 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       // Bounded at ~300 ms per read; on timeout it falls back to the
       // Dart-clock rule, never trusts on silence.
       _restartObserved = true;
+      // 1.6.59 F3: on the ExoPlayer path a `playback-restart` is NOT
+      // frame proof on its own — the core also emits it for audio-only
+      // readiness (no video track). Trust only a counted rendered
+      // frame; anything else distrusts and re-checks, and the open
+      // deadline bounds the loop. The mpv trust rule below is untouched.
+      if (_isExoPlayerPreview) {
+        final rendered = await _renderedVideoFrames();
+        if (rendered != null && rendered > 0) {
+          appLogger.i(
+            'LiveTvMiniPlayer: playback-restart trusted as first frame '
+            '(exoplayer, generation $_surfaceGeneration, renderedFrames=$rendered)',
+          );
+          _trustedFrameSeen = true;
+          _cancelOpenDeadline();
+          _reveal(LiveTvMiniPlayerReveal.event);
+        } else {
+          appLogger.w(
+            'LiveTvMiniPlayer: playback-restart distrusted (no rendered video frame yet, '
+            'renderedFrames=${rendered ?? '?'}) '
+            '(generation $_surfaceGeneration)',
+          );
+          _scheduleStabilityRecheck();
+          _recordDiagnostic();
+        }
+        return;
+      }
       final distrust = await _restartDistrustReasonAsync();
       if (distrust != null) {
         appLogger.w(
@@ -2144,6 +2269,24 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       LiveTvMiniPlayerFailureKind.lineBusy => 'line busy: HTTP 458',
       LiveTvMiniPlayerFailureKind.generic => reason,
     };
+    // 1.6.59 F7: every failure names itself in the submitted log — not
+    // just the deadline path. Before this, only `_failOpenDeadline`
+    // logged at the fail site; the other five call sites were silent
+    // in the log and the reason survived only in memory (Settings →
+    // IPTV). No behaviour change, no card-text change, no deadline
+    // change — pure attribution, so the NEXT failure mode is
+    // identifiable from the log alone.
+    final tuneDurationMs = tuneStartedAt == null
+        ? null
+        : DateTime.now().difference(tuneStartedAt).inMilliseconds;
+    appLogger.i(
+      'LiveTvMiniPlayer: tune failed — ${_failReason ?? 'unknown'} (kind=$kind) '
+      'for ${_channel?.displayName ?? '?'} '
+      'after ${tuneDurationMs == null ? '?' : '${tuneDurationMs}ms'} '
+      '(generation $_surfaceGeneration, restartObserved=$_restartObserved, '
+      'rectSends=$_rectSendCountForTune, http=${_lastHttpStatus ?? '?'}, '
+      'vo=${_voTarget ?? '?'}, decoder=${_decoderName ?? '?'})',
+    );
     _status = LiveTvMiniPlayerStatus.failed;
     _isPlaying = false;
     _isBuffering = false;

@@ -589,6 +589,13 @@ dependencies {
   implementation("androidx.media3:media3-datasource-cronet:$media3Version")
   implementation("org.chromium.net:cronet-embedded:143.7445.0")
 
+  // OkHttp for the tunnel-proxied IPTV data source (1.6.59 F2b): Cronet's
+  // CronetDataSource has no per-request proxy, and
+  // DefaultHttpDataSource.Factory has no setProxy() in Media3 — only
+  // OkHttpDataSource.Factory takes a proxied OkHttpClient. Used ONLY for
+  // IPTV opens while the tunnel is on; everything else keeps Cronet.
+  implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
+
   // Keeping libass in-project lets its static core share the app's native
   // packaging rules.
   implementation(project(":libass"))

@@ -5063,6 +5063,12 @@ class Translations$about$en {
 		'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
 		'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
 	];
+	List<String> get changelog2378 => [
+		'New: the small preview player now plays on the platform player instead of the old video engine — a tune that played audio with no video now shows a picture, so the \'Could not start the live channel\' card stops appearing for it.',
+		'Fixed: leaving the Live TV tab now closes the live stream — the preview stops instead of playing on in the background, so a Plex episode opened afterwards starts straight away instead of waiting on the stuck preview.',
+		'New: holding Back in Live TV now jumps to the big player for the channel that\'s playing — no need to find the channel in the guide again. A quick press of Back works exactly as before.',
+		'Fixed: resuming a Plex episode no longer freezes — the resume seek now works instead of failing and replaying the same stuck spot.',
+	];
 	List<String> get changelog2377 => [
 		'Fixed: a live channel that stops mid-programme now tries to reconnect — up to two times — instead of sitting on a finished screen. While it reconnects you see \'Reconnecting…\', and if it still can\'t come back it tells you the stream was interrupted.',
 		'Fixed: the small preview player now waits for the picture to settle before showing it, and no longer mistakes a screen resize for a first frame — the black preview with sound should be gone.',
@@ -13090,6 +13096,10 @@ extension on Translations {
 			'about.changelog2371.5' => 'New: opening Live TV the first time is quicker — the guide paints first and the programme listings warm up after it, instead of holding the first screen while they load.',
 			'about.changelog2372.0' => 'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
 			'about.changelog2372.1' => 'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
+			'about.changelog2378.0' => 'New: the small preview player now plays on the platform player instead of the old video engine — a tune that played audio with no video now shows a picture, so the \'Could not start the live channel\' card stops appearing for it.',
+			'about.changelog2378.1' => 'Fixed: leaving the Live TV tab now closes the live stream — the preview stops instead of playing on in the background, so a Plex episode opened afterwards starts straight away instead of waiting on the stuck preview.',
+			'about.changelog2378.2' => 'New: holding Back in Live TV now jumps to the big player for the channel that\'s playing — no need to find the channel in the guide again. A quick press of Back works exactly as before.',
+			'about.changelog2378.3' => 'Fixed: resuming a Plex episode no longer freezes — the resume seek now works instead of failing and replaying the same stuck spot.',
 			'about.changelog2377.0' => 'Fixed: a live channel that stops mid-programme now tries to reconnect — up to two times — instead of sitting on a finished screen. While it reconnects you see \'Reconnecting…\', and if it still can\'t come back it tells you the stream was interrupted.',
 			'about.changelog2377.1' => 'Fixed: the small preview player now waits for the picture to settle before showing it, and no longer mistakes a screen resize for a first frame — the black preview with sound should be gone.',
 			'about.changelog2377.2' => 'Fixed: coming back to the app after a long time away no longer freezes it — the reconnection work after a resume is now spread out instead of all firing at once, and servers that just answered aren\'t probed again.',
@@ -13157,12 +13167,12 @@ extension on Translations {
 			'startup.repairStorage' => 'Repair storage',
 			'startup.repairTitle' => 'Repair stored data?',
 			'startup.repairBodyCommon' => 'PlenTV\'s settings file is damaged and cannot be read. Repairing resets every setting to its default.',
+			_ => null,
+		} ?? switch (path) {
 			'startup.repairBodyOneCredential' => 'One saved sign-in is damaged and cannot be read. Repairing removes just that one; your other settings are left alone.',
 			'startup.repairBodySignInsKept' => 'Your servers and profiles should stay signed in.',
 			'startup.repairBodySignInsLost' => 'The key protecting your saved sign-ins cannot be recovered from this file, so you will have to sign in to every server and profile again. Nothing on your media server is affected.',
 			'startup.repairBodySessionsUncertain' => 'MDBList and Seerr are stored separately and may or may not survive. PlenTV will tell you exactly what it kept.',
-			_ => null,
-		} ?? switch (path) {
 			'startup.repairConfirm' => 'Repair',
 			'startup.repairSucceeded' => 'Storage repaired',
 			'startup.repairNeedsRestart' => 'Storage repaired — restart required',
@@ -13671,12 +13681,12 @@ extension on Translations {
 			'watchTogether.leave' => 'Leave',
 			'watchTogether.endRoom' => 'End Room',
 			'watchTogether.endRoomQuestion' => 'End Room?',
+			_ => null,
+		} ?? switch (path) {
 			'watchTogether.endRoomConfirm' => 'This ends the room for everyone.',
 			'watchTogether.end' => 'End',
 			'watchTogether.playBlockedTitle' => 'Playback didn\'t start',
 			'watchTogether.playBlockedDescription' => 'Press play to start watching with the room.',
-			_ => null,
-		} ?? switch (path) {
 			'watchTogether.notices.pressedPlay' => ({required Object name}) => '${name} pressed play',
 			'watchTogether.notices.playbackStarted' => 'Playback started',
 			'watchTogether.notices.paused' => ({required Object name}) => '${name} paused',
@@ -14185,12 +14195,12 @@ extension on Translations {
 			'services.names.mdblist' => 'MDBList',
 			'services.deviceCode.title' => ({required Object service}) => 'Activate PlenTV on ${service}',
 			'services.deviceCode.instructions' => 'Scan the QR code, or visit the address below and enter this code:',
+			_ => null,
+		} ?? switch (path) {
 			'services.deviceCode.openToActivate' => ({required Object service}) => 'Open ${service} to activate',
 			'services.deviceCode.copyCode' => 'Copy activation code',
 			'services.deviceCode.waitingForAuthorization' => 'Waiting for authorization…',
 			'services.deviceCode.codeCopied' => 'Code copied',
-			_ => null,
-		} ?? switch (path) {
 			'services.pendingAuth.copyUrl' => 'Copy sign-in URL',
 			'services.pendingAuth.urlCopied' => 'URL copied',
 			'services.libraryFilter.title' => 'Library filter',

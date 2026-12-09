@@ -564,6 +564,14 @@ class _LiveTvScreenState extends State<LiveTvScreen>
     // get a pauseRefresh here — that would clobber the inner-tab
     // pause state driven by onTabChanged).
     _betaGuideKey.currentState?.pauseEpgSweep();
+    // 1.6.59 F4 (user order, 2026-12-09): leaving the Live TV tab
+    // closes the live stream — the mini-player stops and releases its
+    // player, so no stream plays on in the background and no live core
+    // is left holding the native channel when the user opens Plex
+    // afterwards. Fullscreen is a different path (it does not call
+    // onTabHidden) and keeps the stream by design.
+    final betaGuide = _betaGuideKey.currentState;
+    if (betaGuide != null) unawaited(betaGuide.stopMiniPlayer());
   }
 
   LiveTvTab? get _currentTab {

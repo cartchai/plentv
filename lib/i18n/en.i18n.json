@@ -2350,6 +2350,12 @@
       "Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn't. Nothing changes on Android 10 and up.",
       "Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out."
     ],
+    "changelog2378": [
+      "New: the small preview player now plays on the platform player instead of the old video engine — a tune that played audio with no video now shows a picture, so the 'Could not start the live channel' card stops appearing for it.",
+      "Fixed: leaving the Live TV tab now closes the live stream — the preview stops instead of playing on in the background, so a Plex episode opened afterwards starts straight away instead of waiting on the stuck preview.",
+      "New: holding Back in Live TV now jumps to the big player for the channel that's playing — no need to find the channel in the guide again. A quick press of Back works exactly as before.",
+      "Fixed: resuming a Plex episode no longer freezes — the resume seek now works instead of failing and replaying the same stuck spot."
+    ],
     "changelog2377": [
       "Fixed: a live channel that stops mid-programme now tries to reconnect — up to two times — instead of sitting on a finished screen. While it reconnects you see 'Reconnecting…', and if it still can't come back it tells you the stream was interrupted.",
       "Fixed: the small preview player now waits for the picture to settle before showing it, and no longer mistakes a screen resize for a first frame — the black preview with sound should be gone.",

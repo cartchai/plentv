@@ -587,6 +587,14 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   bool _longLeftFired = false;
   bool _longLeftArmed = false;
 
+  /// 1.6.59 F5: hold-Back (hold Back > 500 ms) opens fullscreen for
+  /// the tuned channel. Same shape as long-Left above, plus the
+  /// BackKeyUpSuppressor so the KeyUp that ends the hold cannot also
+  /// run the short-press Back chain. The timer fires once per hold.
+  Timer? _longBackTimer;
+  bool _longBackFired = false;
+  bool _longBackArmed = false;
+
   /// Memoized filtered channel list (1.2.17 lesson): filtering 55k rows
   /// on every focus-move rebuild would pay a full scan per frame. The
   /// filter only changes when the channel list identity or the selected
@@ -986,6 +994,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     unawaited(_miniPlayer.dispose());
     _selectLongPressController.dispose();
     _longLeftTimer?.cancel();
+    _longBackTimer?.cancel();
     _groupsSlideController.dispose();
     _slideController.dispose();
     _guideFocusNode.dispose();
@@ -2466,6 +2475,39 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       // ~19:12:53 ANR followed, so the next freeze names it.
       MainThreadWatchdog.instance.note('guide-back');
       if (BackKeyUpSuppressor.consumeIfSuppressed(event)) return KeyEventResult.handled;
+      // 1.6.59 F5: hold-Back opens fullscreen for the tuned channel.
+      // KeyDown arms a 500 ms timer
+      // (DpadSelectLongPressController.defaultDuration — the same
+      // threshold as long-OK); the timer fires only with no overlay
+      // open (the overlay owns Back then). Repeats during the hold
+      // are swallowed; the KeyUp that ends a fired hold is swallowed
+      // too (plus the suppressor below), so a hold never also runs
+      // the short-press chain. A KeyUp before the timer fires is a
+      // short press — the chain below runs exactly as before.
+      if (event is KeyDownEvent) {
+        _longBackTimer?.cancel();
+        _longBackFired = false;
+        _longBackArmed = false;
+        if (_overlay == _CableBoxOverlay.none) {
+          _longBackArmed = true;
+          _longBackTimer = Timer(DpadSelectLongPressController.defaultDuration, () {
+            if (!mounted) return;
+            if (!_longBackArmed || _overlay != _CableBoxOverlay.none) return;
+            _longBackFired = true;
+            BackKeyUpSuppressor.suppressBackUntilKeyUp();
+            _fireLongPressBack();
+          });
+        }
+      } else if (event is KeyRepeatEvent) {
+        if (_longBackArmed) return KeyEventResult.handled;
+      } else if (event is KeyUpEvent) {
+        _longBackTimer?.cancel();
+        _longBackArmed = false;
+        if (_longBackFired) {
+          _longBackFired = false;
+          return KeyEventResult.handled;
+        }
+      }
       // BACK, first press: open the groups column from the grid (the
       // same column LEFT at the leftmost cell opens). Second press,
       // with the column open: move focus to the side rail — the column
@@ -2992,9 +3034,44 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     );
   }
 
-  Future<void> _openFullscreen() async {
-    final channel = _miniPlayer.channel;
-    if (channel == null) return;
+  /// 1.6.59 F5: the hold-Back target, in priority order: (1) the
+  /// mini-player's currently tuned channel; (2) only if nothing is
+  /// tuned, the currently focused guide channel; (3) if neither
+  /// exists, nothing opens — never a random channel. Fires through
+  /// [_openFullscreen] exactly — detach-if-`canHandOff`, else the cold
+  /// path — the same as OK today. When the preview has a trusted frame
+  /// it attaches instantly with no retune; when the preview is black,
+  /// `canHandOff` is false and it takes the cold path (a fresh open of
+  /// the tuned channel — still "no guide hunting", but a new open, not
+  /// an attach). `canHandOff` is NOT weakened for the shortcut. Fire
+  /// Stick verification is still owed on device.
+  void _fireLongPressBack() {
+    final tuned = _miniPlayer.channel;
+    if (tuned != null) {
+      appLogger.i(
+        'LiveTvMiniPlayer: long-press BACK — opening fullscreen for ${tuned.displayName} (tuned channel)',
+      );
+      unawaited(_openFullscreen());
+      return;
+    }
+    final focused = _focusedTarget()?.channel;
+    if (focused != null) {
+      appLogger.i(
+        'LiveTvMiniPlayer: long-press BACK — opening fullscreen for ${focused.displayName} (focused channel)',
+      );
+      unawaited(_openFullscreen(channel: focused));
+      return;
+    }
+    appLogger.i('LiveTvMiniPlayer: long-press BACK — nothing tuned and nothing focused, doing nothing');
+  }
+
+  Future<void> _openFullscreen({LiveTvChannel? channel}) async {
+    // 1.6.59 F5: an explicit channel only applies when nothing is
+    // tuned (hold-Back priority 2) — the tuned channel always wins,
+    // so a stale override can never detach the tuned player for
+    // another channel.
+    final targetChannel = _miniPlayer.channel ?? channel;
+    if (targetChannel == null) return;
     // 1.6.42 handoff: a rendering preview goes to fullscreen alive —
     // same player, same session, no cold re-tune. A preview that never
     // rendered (idle / tuning / failed / audio-only) falls back to
@@ -3023,7 +3100,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       // Test seam: the handler stands in for the fullscreen screen —
       // it receives exactly what the real navigation would, then the
       // player comes straight back, as if the screen had popped.
-      await handler(channel, adopted);
+      await handler(targetChannel, adopted);
       if (adopted != null) _miniPlayer.readoptPlayer(adopted.player, adopted.session);
       playEnterSlide();
       return;
@@ -3031,7 +3108,7 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
     await navigateToLiveTv(
       context,
       multiServer: context.read<MultiServerProvider>(),
-      channel: channel,
+      channel: targetChannel,
       channels: _filteredChannels,
       adoptedPlayer: adopted?.player,
       adoptedSession: adopted?.session,
@@ -3059,6 +3136,27 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
   Future<void> _watchPreviewLive() async {
     if (!mounted) return;
     await _miniPlayer.watchLive(multiServer: context.read<MultiServerProvider>());
+  }
+
+  /// 1.6.59 F4 (user order, 2026-12-09): leaving the Live TV tab
+  /// closes the live stream. Called from [LiveTvScreen.onTabHidden]
+  /// on a tab switch — the full [LiveTvMiniPlayerController.stop]:
+  /// the player is released (native dispose, core freed) and the slot
+  /// hides, so no stream keeps playing in the background and no live
+  /// core is left holding the native channel when the user opens
+  /// Plex afterwards (#53: the stuck mini-player core is what blocked
+  /// the Plex init at 11:39:33 / 11:39:36). NOT `stopForFullscreen`
+  /// (that keeps a stopped card + channel for a return) — the user
+  /// asked for close. A no-op when the slot is already idle.
+  /// Does NOT touch the fullscreen path (leaving FOR fullscreen is a
+  /// different path — fullscreen keeps the stream by design), the
+  /// background grace (backgrounding the app is not leaving the tab),
+  /// or return-to-tab behaviour (re-tunes normally, tap-to-tune).
+  Future<void> stopMiniPlayer() async {
+    if (_miniPlayer.status == LiveTvMiniPlayerStatus.idle) return;
+    final channelName = _miniPlayer.channel?.displayName ?? '?';
+    await _miniPlayer.stop();
+    appLogger.i('LiveTvMiniPlayer: stopped on tab leave ($channelName)');
   }
 
   // --- Overlays ----------------------------------------------------------

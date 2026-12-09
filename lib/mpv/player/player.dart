@@ -471,7 +471,7 @@ abstract class Player {
       // The caller should pass useExoPlayer based on SettingsService.useExoPlayer.
       final useExo = useExoPlayer ?? false;
       if (useExo) {
-        return PlayerAndroid(); // ExoPlayer (opt-in)
+        return PlayerAndroid(miniPlayer: miniPlayer); // ExoPlayer (opt-in)
       }
       // Build #16: the Android mpv player carries VideoRectSupport so
       // `Video` sends the native surface container's rect (mini-player
