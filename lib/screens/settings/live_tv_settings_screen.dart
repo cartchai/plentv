@@ -6,12 +6,14 @@ import '../../i18n/strings.g.dart';
 import '../../media/ids.dart';
 import '../../media/media_server_client.dart';
 import '../../providers/multi_server_provider.dart';
+import '../../screens/livetv/mini_player_engine.dart';
 import '../../services/settings_service.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/focusable_list_tile.dart';
 import '../../widgets/focused_scroll_scaffold.dart';
 import '../../widgets/setting_tile.dart';
 import '../../widgets/settings_section.dart';
+import 'settings_utils.dart';
 import 'tivimate_import_screen.dart';
 
 /// Settings → Live TV (build #15, item 1): one switch per live-TV server.
@@ -173,6 +175,40 @@ class LiveTvSettingsScreen extends StatelessWidget {
                       icon: Symbols.subtitles_rounded,
                       title: t.settings.guideShowEpisodeLine,
                       subtitle: t.settings.guideShowEpisodeLineDescription,
+                    ),
+                    // 1.6.60 F1: the mini-player engine picker. Lists
+                    // exactly the engines actually built
+                    // (MiniPlayerEngine.builtEngines) — no entry for
+                    // a dropped or probe-gated method. Default
+                    // ExoPlayer (SurfaceView), the 1.6.59 behaviour.
+                    // Takes effect on the next tune; switching never
+                    // re-tunes the channel that's playing.
+                    SettingSelectionTile<String>(
+                      pref: SettingsService.miniPlayerEngine,
+                      icon: Symbols.live_tv_rounded,
+                      title: t.settings.miniPlayerEngine,
+                      subtitleBuilder: (value) => switch (MiniPlayerEngine.fromId(value)) {
+                        MiniPlayerEngine.exoPlayerSurface => t.settings.miniPlayerEngineExoPlayerSurface,
+                        MiniPlayerEngine.exoPlayerTexture => t.settings.miniPlayerEngineExoPlayerTexture,
+                        MiniPlayerEngine.exoPlayerTextureView => t.settings.miniPlayerEngineExoPlayerTextureView,
+                        MiniPlayerEngine.fvp => t.settings.miniPlayerEngineFvp,
+                        _ => t.settings.miniPlayerEngineExoPlayerSurface,
+                      },
+                      options: [
+                        DialogOption(
+                          value: MiniPlayerEngine.exoPlayerSurface.id,
+                          title: t.settings.miniPlayerEngineExoPlayerSurface,
+                        ),
+                        DialogOption(
+                          value: MiniPlayerEngine.exoPlayerTexture.id,
+                          title: t.settings.miniPlayerEngineExoPlayerTexture,
+                        ),
+                        DialogOption(
+                          value: MiniPlayerEngine.exoPlayerTextureView.id,
+                          title: t.settings.miniPlayerEngineExoPlayerTextureView,
+                        ),
+                        DialogOption(value: MiniPlayerEngine.fvp.id, title: t.settings.miniPlayerEngineFvp),
+                      ],
                     ),
                   ],
                 );

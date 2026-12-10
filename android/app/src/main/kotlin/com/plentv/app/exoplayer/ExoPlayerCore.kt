@@ -195,6 +195,54 @@ class ExoPlayerCore(private val activity: Activity) :
   private var surfaceView: SurfaceView? = null
   private var surfaceContainer: FrameLayout? = null
 
+  // 1.6.60 F-P0: surface lifecycle tracking for the ExoPlayer path.
+  // #56's reveal line printed unknown() sentinels because nothing
+  // here was ever tracked: no generation counter, no settle clock, no
+  // surface-lost event. The generation bumps on every surfaceCreated;
+  // the last event + timestamp feed videoOutputStatus() and the
+  // Dart-side presentation block, so the next black preview names
+  // whether its surface survived the post-reveal rect move.
+  private var surfaceGeneration: Int = 0
+  private var lastSurfaceEvent: String? = null
+  private var lastSurfaceChangeElapsedMs: Long = 0L
+  private val surfaceEventLog = ArrayDeque<Pair<Long, String>>()
+
+  // 1.6.60 F2/F3: the preview surface mode. SURFACE_VIEW is the 1.6.59
+  // behaviour (video into the below-window SurfaceView behind the
+  // Flutter hole). TEXTURE renders into a Flutter TextureRegistry
+  // surface (the video becomes a normal Texture widget — no hole, no
+  // Z-order planes). TEXTURE_VIEW renders into an AndroidView-hosted
+  // TextureView. The mode is a surface swap, never a re-tune: the
+  // same player, same stream, only the output surface changes.
+  enum class PreviewSurfaceMode { SURFACE_VIEW, TEXTURE, TEXTURE_VIEW }
+  private var previewSurfaceMode: PreviewSurfaceMode = PreviewSurfaceMode.SURFACE_VIEW
+  private var textureSurface: android.view.Surface? = null
+
+  private fun noteSurfaceEvent(event: String, bumpGeneration: Boolean = false) {
+    val now = android.os.SystemClock.elapsedRealtime()
+    lastSurfaceEvent = event
+    lastSurfaceChangeElapsedMs = now
+    // The generation is a surface-identity counter: it bumps only when
+    // a surface is created or destroyed (a new surface identity), not
+    // on a size change — mirroring the mpv core's generation, so a
+    // post-reveal destroy + recreate is visible as a bump.
+    if (bumpGeneration) surfaceGeneration++
+    surfaceEventLog.addLast(now to event)
+    while (surfaceEventLog.size > 20) surfaceEventLog.removeFirst()
+    // Mirrored to Dart explicitly, not only through the debug-gated
+    // emitLog path: the submitted log carries no surface lifecycle
+    // otherwise (the #56 hole — zero such lines in 230 lines).
+    delegate?.onEvent(
+      "surface-lifecycle",
+      mapOf(
+        "event" to event,
+        "atElapsedMs" to now,
+        "generation" to surfaceGeneration,
+        "mode" to previewSurfaceMode.name,
+      ),
+    )
+  }
+
   /** Last video rect Dart asked for (physical pixels), or null for the full
    * window (build #16) — same contract as [MpvPlayerCore.requestedVideoRect]:
    * the container is resized to it, the AspectRatioFrameLayout fits the
@@ -1139,16 +1187,94 @@ class ExoPlayerCore(private val activity: Activity) :
     override fun surfaceCreated(holder: android.view.SurfaceHolder) {
       if (disposing) return
       emitLog("debug", "surface", "Created")
+      noteSurfaceEvent("Created", bumpGeneration = true)
       ensureFlutterOverlayOnTop()
     }
 
     override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
       emitLog("debug", "surface", "Changed: ${width}x$height")
+      noteSurfaceEvent("Changed: ${width}x$height")
     }
 
     override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
       emitLog("debug", "surface", "Destroyed")
+      noteSurfaceEvent("Destroyed", bumpGeneration = true)
     }
+  }
+
+  /**
+   * 1.6.60 F2/F3 — attach a Texture/TextureView surface as the video
+   * output, or pass null to return to the SurfaceView. Media3 switches
+   * the output surface at runtime with no re-tune: the same player
+   * keeps playing the same stream. The SurfaceView is detached first
+   * (setVideoSurfaceView(null)) so the two outputs never compete, and
+   * re-attached on the way back.
+   */
+  fun attachTextureSurface(surface: android.view.Surface?, textureView: Boolean = false) {
+    val player = exoPlayer ?: return
+    try {
+      if (surface != null) {
+        textureSurface = surface
+        player.setVideoSurfaceView(null)
+        player.setVideoSurface(surface)
+        previewSurfaceMode = if (textureView) {
+          PreviewSurfaceMode.TEXTURE_VIEW
+        } else {
+          PreviewSurfaceMode.TEXTURE
+        }
+        emitLog("info", "surface", "Texture surface attached (mode=$previewSurfaceMode)")
+      } else {
+        textureSurface = null
+        player.setVideoSurface(null)
+        surfaceView?.let { player.setVideoSurfaceView(it) }
+        previewSurfaceMode = PreviewSurfaceMode.SURFACE_VIEW
+        emitLog("info", "surface", "Returned to SurfaceView")
+      }
+    } catch (e: Exception) {
+      Log.e(TAG, "Failed to swap preview surface: ${e.message}", e)
+    }
+  }
+
+  /** 1.6.60 F3 — record that the TextureView path owns the surface. */
+  fun setPreviewSurfaceMode(mode: PreviewSurfaceMode) {
+    previewSurfaceMode = mode
+  }
+
+  fun getPreviewSurfaceMode(): PreviewSurfaceMode = previewSurfaceMode
+
+  /**
+   * 1.6.60 F-P0 — the real video-output status for the ExoPlayer path.
+   * This is what [MpvPlayerCore.videoOutputStatus] is on the mpv path:
+   * a measurement, not the unknown() sentinel Dart used to print
+   * (ready=true, attachedGen=-1, msSince=-1 — constants, not readings).
+   * `ready` means a surface is attached and valid for the current
+   * mode; the generation is the surface-creation count, so a
+   * post-reveal destroy + recreate is visible as a bump.
+   */
+  fun videoOutputStatus(): Map<String, Any?> {
+    val now = android.os.SystemClock.elapsedRealtime()
+    val msSince = if (lastSurfaceChangeElapsedMs == 0L) -1 else (now - lastSurfaceChangeElapsedMs).toInt()
+    val containerRect = requestedVideoRect?.let { "${it.left},${it.top},${it.right},${it.bottom}" }
+    val surfaceValid = when (previewSurfaceMode) {
+      PreviewSurfaceMode.SURFACE_VIEW -> surfaceView?.holder?.surface?.isValid == true
+      PreviewSurfaceMode.TEXTURE, PreviewSurfaceMode.TEXTURE_VIEW -> textureSurface?.isValid == true
+    }
+    val containerSized = surfaceContainer?.let { it.width > 0 && it.height > 0 } ?: false
+    return mapOf(
+      "ready" to (surfaceValid && (previewSurfaceMode != PreviewSurfaceMode.SURFACE_VIEW || containerSized)),
+      "hasAttachedRealSurface" to surfaceValid,
+      "attachedSurfaceGeneration" to surfaceGeneration,
+      "currentSurfaceGeneration" to surfaceGeneration,
+      "videoOutputRestoring" to false,
+      "formatRejected" to false,
+      "msSinceSurfaceChange" to msSince,
+      "osdVisible" to null,
+      "previewSurfaceMode" to previewSurfaceMode.name,
+      "surfaceValid" to surfaceValid,
+      "containerRect" to containerRect,
+      "lastSurfaceEvent" to lastSurfaceEvent,
+      "videoRenderedFrames" to exoPlayer?.videoDecoderCounters?.renderedOutputBufferCount,
+    )
   }
 
   private fun startPositionUpdates() {
@@ -4373,6 +4499,11 @@ class ExoPlayerCore(private val activity: Activity) :
       lp.gravity = Gravity.TOP or Gravity.START
     }
     container.layoutParams = lp
+    // 1.6.60 F-P0: the mpv side logs this rect application; the
+    // ExoPlayer side was silent, so the submitted log could never say
+    // whether a rect landed. (Info level: reaches the submitted log
+    // only while debug logging is on — the Dart side logs the send.)
+    emitLog("info", "surface", "Video rect applied ${rect?.let { "${it.left},${it.top},${it.right},${it.bottom}" } ?: "full-window"}")
   }
 
   // Audio Focus
@@ -4449,6 +4580,12 @@ class ExoPlayerCore(private val activity: Activity) :
       "videoDecoderName" to videoDecoderName,
       "videoDroppedFrames" to player.videoDecoderCounters?.droppedBufferCount,
       "videoRenderedFrames" to player.videoDecoderCounters?.renderedOutputBufferCount,
+      // 1.6.60 F-P0: the preview surface mode + generation ride the
+      // stats so the presentation block can name them without a
+      // second channel round trip.
+      "previewSurfaceMode" to previewSurfaceMode.name,
+      "surfaceGeneration" to surfaceGeneration,
+      "lastSurfaceEvent" to lastSurfaceEvent,
       "videoResumeStallRecoveries" to resumeStallRecoveryCount,
       // ASS overlay swap timing (vsync-pinned; late = past the swap-time budget)
       "subSwapCount" to assSubtitleView?.swapCount,
@@ -4658,6 +4795,12 @@ class ExoPlayerCore(private val activity: Activity) :
     exoPlayer?.removeListener(this)
     exoPlayer?.release()
     exoPlayer = null
+    // 1.6.60 F2/F3: a Texture/TextureView surface is owned by the
+    // plugin's SurfaceProducer / the platform view, not by this core
+    // — drop the reference without closing it (the owner releases it).
+    textureSurface = null
+    previewSurfaceMode = PreviewSurfaceMode.SURFACE_VIEW
+    surfaceEventLog.clear()
     renderersFactory = null
     trackSelector = null
     httpDataSourceFactory = null

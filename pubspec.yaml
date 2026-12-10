@@ -1,7 +1,7 @@
 name: plezy
 description: "PlenTV — a Plex, Jellyfin and Emby client for Flutter with IPTV: M3U and Xtream Codes, live TV, movies and series."
 publish_to: "none"
-version: 1.6.59-2.26.0+284
+version: 1.6.60-2.26.0+285
 
 environment:
   # Dart floor stays 3.12: freezed 3.x emits `final` constructor parameters,
@@ -126,6 +126,11 @@ dependencies:
   web_socket: ^1.0.1
   cronet_http: ^1.10.1
   flutter_markdown: ^0.7.7+1
+  fvp: ^0.39.1
+  # 1.6.60 F4: direct dep, not transitive — main.dart restores the
+  # official Android video_player backend (AndroidVideoPlayer) after
+  # fvp auto-registers libmdk as the default VideoPlayerPlatform.
+  video_player_android: ^2.13.0
 
 dev_dependencies:
   flutter_test:
@@ -196,7 +201,6 @@ flutter:
     - assets/seerr_mark.svg
     - assets/mdblist_mark.svg
     - assets/go-noto-current-regular.ttf
-    - assets/go-noto-kurrent-hangul.ttf
     # Intro/credits chapter classifier; scripts/codegen/train_chapter_marker_model.py writes it.
     - assets/chapter_marker_model.bin
     - assets/shaders/nvscaler/
@@ -213,6 +217,3 @@ flutter:
     - family: Go Noto Current
       fonts:
         - asset: assets/go-noto-current-regular.ttf
-    - family: Go Noto Current Hangul
-      fonts:
-        - asset: assets/go-noto-kurrent-hangul.ttf

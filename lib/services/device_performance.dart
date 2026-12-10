@@ -261,6 +261,12 @@ class DevicePerformance {
   /// on the Dart side for the debug dump and future heap-class rules.
   static int? get largeMemoryClassMb => _singleton.instance?._largeMemoryClassMb;
 
+  /// Android API level from the startup detection signals (null
+  /// off-Android / before detection runs). 1.6.60 F4: the fvp
+  /// API-36 skip (mdk-sdk #365) reads this — the phone is API 36+,
+  /// so fvp never initialises there.
+  static int? get sdkInt => _singleton.instance?._sdkInt;
+
   /// Auto-detected low-end hardware (tier T0–T2), independent of the
   /// visual-effects override. Use this for decisions tied to the
   /// hardware itself — e.g. the codec→display video pipeline on cheap

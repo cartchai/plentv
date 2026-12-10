@@ -10,6 +10,8 @@ import '../../media/media_backend.dart';
 import '../../models/livetv_channel.dart';
 import '../../mpv/models.dart';
 import '../../mpv/player/player.dart';
+import '../../mpv/player/platform/player_android.dart';
+import '../../mpv/player/platform/player_fvp.dart';
 import '../../mpv/player/player_native.dart';
 import '../../mpv/player/video_output_status.dart';
 import '../../mpv/player/video_rect_support.dart';
@@ -29,6 +31,7 @@ import '../video_player/live_stream_release_gate.dart';
 import '../video_player/live_tv_session_args.dart';
 import '../video_player/playback_open_deadline.dart';
 import '../video_player/tv_background_suspend_state.dart';
+import 'mini_player_engine.dart';
 
 /// Playback state of the Live TV mini-player (build #12).
 enum LiveTvMiniPlayerStatus {
@@ -240,16 +243,26 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     Duration? firstFrameWatchdogGrace,
     Duration? openDeadline,
     Duration? backgroundStopGrace,
-  }) : _playerFactory = playerFactory ?? _defaultPlayerFactory,
-       firstFrameWatchdogGrace = firstFrameWatchdogGrace ?? const Duration(seconds: 5),
+    List<Duration>? presentationSampleDelays,
+  }) : firstFrameWatchdogGrace = firstFrameWatchdogGrace ?? const Duration(seconds: 5),
        openDeadline = openDeadline ?? openDeadlineFor(isLive: true),
-       backgroundStopGrace = backgroundStopGrace ?? TvBackgroundSuspendState.playerSuspendGrace {
+       backgroundStopGrace = backgroundStopGrace ?? TvBackgroundSuspendState.playerSuspendGrace,
+       presentationSampleDelays = presentationSampleDelays ?? const [Duration(seconds: 5), Duration(seconds: 10)] {
+    // 1.6.60 F1: the default factory is engine-aware — it builds the
+    // player for [_currentEngine], which tune() resolves from the
+    // stored pref (with the fvp API-36 skip) before creating the
+    // player. A test-injected factory bypasses this entirely.
+    _playerFactory = playerFactory ?? _defaultPlayerFactory;
     // 1.6.25 F2: the mini-player owns its own lifecycle — no app-level
     // handling existed, so a backgrounded mini-player played forever.
     WidgetsBinding.instance.addObserver(this);
   }
 
-  static Player _defaultPlayerFactory() {
+  /// 1.6.60 F1: the engine-aware default player factory. The engine
+  /// is resolved per tune in [tune] (not at construction), so a switch
+  /// mid-tune changes the NEXT tune's player, never the current one.
+  Player _defaultPlayerFactory() {
+    final engine = _currentEngine;
     final settings = SettingsService.instance;
     // 1.6.59 F3: the preview ALWAYS plays on ExoPlayer now — mpv's
     // video-output chain is the proven-failing layer (black preview
@@ -258,6 +271,13 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     // tunnel proxy now applies to ExoPlayer IPTV opens (F2b), so the
     // 403 that killed the old mini-player-only flag cannot recur.
     // The global opt-in still governs fullscreen only.
+    // 1.6.60 F4: fvp gets its own player (cold handoff — fullscreen
+    // re-tunes, see [canHandOff]); the three ExoPlayer surface
+    // variants share one PlayerAndroid, differing only in which
+    // output surface the core renders into.
+    if (engine == MiniPlayerEngine.fvp) {
+      return PlayerFvp();
+    }
     return Player(
       useExoPlayer: true,
       hardwareDecoding: settings.read(SettingsService.enableHardwareDecoding),
@@ -265,7 +285,37 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     );
   }
 
-  final Player Function() _playerFactory;
+  late final Player Function() _playerFactory;
+
+  /// 1.6.60 F1: the engine the current (or next) tune plays on,
+  /// resolved in [tune] from the stored pref. The default is the
+  /// 1.6.59 behaviour (ExoPlayer SurfaceView).
+  MiniPlayerEngine _currentEngine = MiniPlayerEngine.defaultEngine;
+
+  /// The engine the current tune plays on (or the default before the
+  /// first tune). The widget branches on this for the surface widget.
+  MiniPlayerEngine get currentEngine => _currentEngine;
+
+  /// 1.6.60 F1: the engine the CURRENT player was built for. A tune
+  /// reuses its player across channel changes (1.6.59 behaviour) — but
+  /// only while the engine matches: a player built for SurfaceView
+  /// cannot become a Texture player, and a fvp player cannot become
+  /// ExoPlayer. When tune() resolves a different engine, the old
+  /// player is disposed and [_ensurePlayer] builds a fresh one.
+  MiniPlayerEngine? _playerEngine;
+
+  /// 1.6.60 F2: the Flutter Texture id for the current tune, or null
+  /// when the preview is not on the Texture path (or the surface
+  /// failed to create — the tune then continues on the SurfaceView
+  /// and the presentation block says so).
+  int? _previewTextureId;
+  int? get previewTextureId => _previewTextureId;
+
+  /// 1.6.60 F-P0: the presentation sample delays after a reveal —
+  /// the +5 s / +10 s re-reads of the rendered-frame counter (#56
+  /// read it once and never again). Overridable for tests so the
+  /// block does not make a test wait 10 s.
+  final List<Duration> presentationSampleDelays;
 
   /// Grace after which a playing tune with no reported frame reveals the
   /// surface anyway (build #15 watchdog). Overridable for tests.
@@ -387,6 +437,11 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   /// Same latch the full player screen keeps (`_onPlayerLog`).
   StreamSubscription<PlayerLog>? _logSubscription;
   Timer? _firstFrameWatchdog;
+
+  /// 1.6.60 F-P0: the delayed presentation samples armed at the
+  /// reveal (+5 s / +10 s by default). Cancelled on retune, stop and
+  /// dispose so a dead tune never logs against its successor.
+  final List<Timer> _presentationTimers = [];
 
   /// Open-stall deadline (1.6.25 Q-4): armed when a tune's open returns
   /// with the player active, cancelled only by a REAL first frame (the
@@ -650,9 +705,79 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       }
     }
     _recordDiagnostic();
+    // 1.6.60 F-P0: the presentation block — one line per tune naming
+    // engine + rendering path with renderedFrames at trust time, then
+    // again at +5 s / +10 s after the reveal. #56 read the counter
+    // once and never again, so the next black preview could not say
+    // whether frames kept rendering. The delayed samples are armed
+    // here, on the reveal, and cancelled on retune / stop / dispose.
+    unawaited(_logPresentationSample(delay: Duration.zero));
+    _armPresentationSamples();
     // The tune ended — clear the start so a later failure cannot be
     // timed against this tune.
     _tuneStartedAt = null;
+  }
+
+  /// 1.6.60 F-P0: arm the delayed presentation samples for this tune.
+  void _armPresentationSamples() {
+    _cancelPresentationSamples();
+    final generation = _activeGeneration;
+    for (final delay in presentationSampleDelays) {
+      _presentationTimers.add(
+        Timer(delay, () {
+          unawaited(_logPresentationSample(delay: delay, generation: generation));
+        }),
+      );
+    }
+  }
+
+  void _cancelPresentationSamples() {
+    for (final timer in _presentationTimers) {
+      timer.cancel();
+    }
+    _presentationTimers.clear();
+  }
+
+  /// 1.6.60 F-P0: one presentation block for the current tune.
+  /// `PRESENTATION engine=<playerType> engineId=<picker id>`
+  /// `path=<rendering path> channel=<name> renderedFrames=<n|?>`
+  /// `renderedFrames@+<delay>s=<n|?> surfaceGeneration=<n|?>`
+  /// `lastSurfaceEvent=<event|?> http=<status|?>`.
+  /// The delayed samples re-read the counter — a counter that stuck
+  /// at 1 while the slot stayed black is the #56 shape, named here
+  /// instead of guessed at later. The trust-time sample (delay zero)
+  /// logs the same line at the reveal.
+  Future<void> _logPresentationSample({required Duration delay, int? generation}) async {
+    if (_disposed) return;
+    if (generation != null && generation != _activeGeneration) return;
+    final player = _player;
+    if (player == null) return;
+    final engine = _currentEngine;
+    final rendered = await _renderedVideoFrames();
+    String surfaceGeneration = '?';
+    String lastSurfaceEvent = '?';
+    try {
+      final stats = await player.getStats();
+      surfaceGeneration = stats['surfaceGeneration']?.toString() ?? '?';
+      lastSurfaceEvent = stats['lastSurfaceEvent']?.toString() ?? '?';
+      if (player is PlayerAndroid) {
+        final events = player.surfaceLifecycleEvents;
+        if (events.isNotEmpty) lastSurfaceEvent = events.last;
+      }
+    } catch (_) {
+      // Stats are best-effort; the frame count above is the signal.
+    }
+    // Sub-second delays (tests use 150/300 ms) format in ms so two
+    // samples never collapse to the same `+0s` label; production
+    // delays are whole seconds and keep the `+5s` form.
+    final at = delay == Duration.zero
+        ? ''
+        : '@+${delay.inSeconds >= 1 ? '${delay.inSeconds}s' : '${delay.inMilliseconds}ms'}';
+    appLogger.i(
+      'LiveTvMiniPlayer: PRESENTATION engine=${player.playerType} engineId=${engine.id} path=${engine.path} '
+      'channel=${_channel?.displayName ?? '?'} renderedFrames$at=${rendered ?? '?'} '
+      'surfaceGeneration=$surfaceGeneration lastSurfaceEvent=$lastSurfaceEvent http=${_lastHttpStatus ?? '?'}',
+    );
   }
 
   /// 1.6.59 F3: whether the current tune plays on ExoPlayer (the
@@ -1162,6 +1287,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     _firstFrameWatchdog?.cancel();
     _firstFrameWatchdog = null;
     _cancelOpenDeadline();
+    _cancelPresentationSamples();
     _stabilityRecheckTimer?.cancel();
     _stabilityRecheckTimer = null;
     _frameCheckInFlight = false;
@@ -1526,9 +1652,36 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       await _disposePlayer();
       if (generation != _generation) return;
     }
+    // 1.6.60 F1: resolve the engine for THIS tune, from the stored
+    // pref — a switch mid-tune changes the next tune's player, never
+    // the current one. The fvp API-36 skip is visible: the log names
+    // it, so a phone tune landing on ExoPlayer is never mistaken for
+    // a picker bug.
+    final resolvedEngine = MiniPlayerEngineResolver.effectiveEngineForDevice();
+    _currentEngine = resolvedEngine.engine;
+    if (resolvedEngine.fvpSkippedForApi36) {
+      appLogger.w('LiveTvMiniPlayer: ${resolvedEngine.skipReason} for ${channel.displayName}');
+    }
+    // 1.6.60 F1: an engine switch builds a fresh player — the old one
+    // was built for another engine and cannot morph (its surface and
+    // backend are fixed at creation). Same-engine retunes still reuse
+    // the player, exactly as 1.6.59 did.
+    if (_player != null && _playerEngine != null && _playerEngine != _currentEngine) {
+      await _disposePlayer();
+      if (generation != _generation) return;
+    }
     final player = _ensurePlayer();
     _notify();
-    if (player is VideoRectSupport) {
+    // 1.6.60 F2/F3: put the preview on its surface before the open —
+    // the Texture surface is created (and attached) here so the
+    // Texture widget exists by the time the tune reveals; the
+    // TextureView mode is recorded so the AndroidView's surface
+    // attaches to the core when it appears. A failed Texture
+    // creation does NOT fail the tune: it falls back to the
+    // SurfaceView and the presentation block says so.
+    await _preparePreviewSurface(player);
+    if (generation != _generation) return;
+    if (player is VideoRectSupport && _currentEngine.needsVideoRect) {
       // 1.6.52 (a3): a retune with unchanged layout never gets a fresh
       // rect from the widget's cache — ask it to re-send the
       // last-known-good geometry so this tune's completer can complete
@@ -1896,6 +2049,11 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   bool get canHandOff {
     final player = _player;
     if (_status != LiveTvMiniPlayerStatus.active || player == null || _session == null) return false;
+    // 1.6.60 F4: cold-handoff engines (fvp) cannot be adopted — the
+    // fullscreen screen speaks Player + the SurfaceView path, so a
+    // cold engine falls back to the cold path (stop, open fresh).
+    // Never hand a player over that fullscreen cannot render.
+    if (_currentEngine.coldHandoff) return false;
     if (_voFormatRejectedForTune) return false;
     if (_trustedFrameSeen) return true;
     // 1.6.54 (§9.3): a frame latched in the player's state is trusted
@@ -1938,6 +2096,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     PlaybackCoordinator.instance.unregisterVideoSession(_coordinatorShutdown);
     DecoderFailureMemo.currentChannelKey = null;
     _player = null;
+    _playerEngine = null;
     _session = null;
     _status = LiveTvMiniPlayerStatus.stopped;
     _isPlaying = false;
@@ -1976,6 +2135,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     }
     _generation++;
     _player = player;
+    _playerEngine = _currentEngine;
     _session = session;
     _status = LiveTvMiniPlayerStatus.active;
     _isPlaying = player.state.playing;
@@ -2012,6 +2172,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     if (existing != null) return existing;
     final player = _playerFactory();
     _player = player;
+    _playerEngine = _currentEngine;
     // 1.6.54 (§9.3): a fresh player brings a fresh surface, but that
     // is the tune's STARTING surface, not a teardown — deliberately NO
     // surface-change stamp here. Stamping it distrusted the first
@@ -2023,6 +2184,106 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     // the surface settles.
     _wirePlayerSubscriptions(player);
     return player;
+  }
+
+  /// 1.6.60 F2/F3 — put the preview on its surface for the current
+  /// engine, before the open. Texture: create the SurfaceProducer
+  /// surface (initialises the core) and keep its id for the widget.
+  /// TextureView: record the mode so the AndroidView's surface
+  /// attaches when it appears. SurfaceView: return to the 1.6.59
+  /// surface (a retune on a reused player may be coming off a
+  /// Texture tune). A failed Texture creation falls back to the
+  /// SurfaceView — the tune proceeds and the presentation block names
+  /// the mode it actually got.
+  Future<void> _preparePreviewSurface(Player player) async {
+    if (player is! PlayerAndroid) return;
+    final engine = _currentEngine;
+    _previewTextureId = null;
+    try {
+      if (engine == MiniPlayerEngine.exoPlayerTexture) {
+        _previewTextureId = await player.createPreviewTextureSurface();
+        if (_previewTextureId == null) {
+          appLogger.w(
+            'LiveTvMiniPlayer: Texture surface creation failed for ${_channel?.displayName ?? '?'} '
+            '(engine=exoPlayerTexture) — continuing on the SurfaceView',
+          );
+          await player.setPreviewSurfaceMode('surfaceView');
+        }
+      } else if (engine == MiniPlayerEngine.exoPlayerTextureView) {
+        await player.setPreviewSurfaceMode('textureView');
+      } else {
+        await player.setPreviewSurfaceMode('surfaceView');
+      }
+    } catch (_) {
+      // A failed surface swap keeps the current surface; the tune
+      // proceeds on it and the presentation block names the mode.
+    }
+  }
+
+  /// 1.6.60 F2/F3 — fullscreen handoff, surface half. Called by the
+  /// guide AFTER [detachForFullscreen] and BEFORE the fullscreen
+  /// screen mounts: the adopted player renders into the SurfaceView
+  /// again, so fullscreen's Video + rect see the picture. The same
+  /// player, same stream — a surface swap, never a re-tune. Takes
+  /// the detached player because [detachForFullscreen] already
+  /// cleared [_player].
+  Future<void> prepareForFullscreen(Player player) async {
+    if (player is PlayerAndroid) {
+      await player.setPreviewSurfaceMode('surfaceView');
+    }
+  }
+
+  /// 1.6.60 F2/F3 — the return half: after [readoptPlayer], put the
+  /// preview back on its picked surface. The Texture surface is
+  /// re-created (the old producer was released with the detach);
+  /// the TextureView re-attaches when its AndroidView remounts.
+  Future<void> restorePreviewSurface() async {
+    final player = _player;
+    if (player == null) return;
+    await _preparePreviewSurface(player);
+    _notify();
+  }
+
+  /// 1.6.60 F1 — the video widget for the current engine. The
+  /// SurfaceView path keeps the hole-punch [Video] widget; the
+  /// Texture path renders a normal Flutter [Texture]; the TextureView
+  /// path hosts the native view in an [AndroidView]; fvp renders its
+  /// MDK texture. A Texture tune whose surface failed
+  /// to create falls back to the [Video] widget (the core is back on
+  /// the SurfaceView — see [_preparePreviewSurface]).
+  Widget buildPreviewVideo(BuildContext context, Player player) {
+    final engine = _currentEngine;
+    if (engine == MiniPlayerEngine.exoPlayerTexture) {
+      final textureId = _previewTextureId;
+      if (textureId != null) {
+        return Texture(textureId: textureId);
+      }
+      return const ColoredBox(color: Colors.black);
+    }
+    if (engine == MiniPlayerEngine.exoPlayerTextureView) {
+      return const AndroidView(
+        viewType: 'com.plezy/exo_texture_view',
+        layoutDirection: TextDirection.ltr,
+      );
+    }
+    if (player is PlayerFvp) {
+      // 1.6.60 F4: the MDK texture, driven by the player's stable
+      // texture-id notifier. Black until the texture exists (prepare
+      // has not produced one yet) — the first-frame latch, not a
+      // counter, is what lifts the cover.
+      return ValueListenableBuilder<int?>(
+        valueListenable: player.textureIdListenable,
+        builder: (context, textureId, _) {
+          if (textureId != null) return Texture(textureId: textureId);
+          return const ColoredBox(color: Colors.black);
+        },
+      );
+    }
+    return Video(
+      player: player,
+      hasFirstFrame: hasFirstFrame,
+      onVideoRectSent: noteVideoRectSent,
+    );
   }
 
   /// Wire the controller's stream subscriptions for [player] and
@@ -2347,15 +2608,29 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   Future<void> _disposePlayer() async {
     final player = _player;
     _player = null;
+    _playerEngine = null;
     if (player == null) return;
     _cancelPlayerSubscriptions();
     _firstFrameWatchdog?.cancel();
     _firstFrameWatchdog = null;
     _cancelOpenDeadline();
+    _cancelPresentationSamples();
     _cancelStabilityRecheck();
     _cancelBackgroundStopTimer();
     _backgrounded = false;
     _wasPlayingBeforeBackground = false;
+    // 1.6.60 F2: the Texture surface is owned by the plugin's
+    // SurfaceProducer, not by the core — release it with the player
+    // or it leaks across tunes. The core itself drops the reference
+    // on dispose; the producer is released here.
+    if (player is PlayerAndroid) {
+      try {
+        await player.releasePreviewTextureSurface();
+      } catch (_) {
+        // Dispose must not throw out of the stop paths.
+      }
+    }
+    _previewTextureId = null;
     // 1.6.42: the player is gone, so a later rejection can never belong
     // to this tune — release the memo key with it (the fullscreen sets
     // its own key at open; see live_tv.dart).
@@ -2376,6 +2651,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     _firstFrameWatchdog?.cancel();
     _firstFrameWatchdog = null;
     _cancelOpenDeadline();
+    _cancelPresentationSamples();
     _cancelStabilityRecheck();
     _cancelBackgroundStopTimer();
     _backgrounded = false;
@@ -2490,12 +2766,14 @@ class LiveTvMiniPlayer extends StatelessWidget {
                       // at player creation) plus the rect-sent callback for
                       // the diagnostic — not by Video's own late
                       // subscription, which missed the restart on the phone.
+                      // 1.6.60 F1: the video widget itself is engine-aware
+                      // (Texture / TextureView / fvp / SurfaceView) — see
+                      // [LiveTvMiniPlayerController.buildPreviewVideo].
                       (videoBuilder ??
-                          ((context, player) => Video(
-                            player: player,
-                            hasFirstFrame: controller.hasFirstFrame,
-                            onVideoRectSent: controller.noteVideoRectSent,
-                          )))(context, controller.player!)
+                          ((context, player) => controller.buildPreviewVideo(context, player)))(
+                        context,
+                        controller.player!,
+                      )
                     else
                       const ColoredBox(color: Colors.black),
                     if ((isTuning || controller.isBuffering) && !isFailed)

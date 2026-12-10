@@ -10,6 +10,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
+import 'package:video_player_android/video_player_android.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:provider/provider.dart';
 import 'connection/connection.dart';
@@ -170,6 +171,18 @@ void main() {
   final binding = PlezyWidgetsBinding.ensureInitialized();
   if (agentControlEnabled) AgentControlService.instance.register();
   AndroidExitDiagnostics.markStartupPhase(AndroidStartupPhase.dartMain);
+  // 1.6.60 F4: fvp auto-registers itself as the DEFAULT
+  // VideoPlayerPlatform (its `VideoPlayerRegistrant` runs at engine
+  // init), which would silently switch every other VideoPlayerController
+  // in the app — trailers, detail screens — from the official ExoPlayer
+  // backend to libmdk. The mini-player's fvp engine uses the raw MDK
+  // Player over FFI and never touches video_player, so restore the
+  // official Android backend here, before anything creates a
+  // controller. Order in the generated registrant is not something to
+  // bet a release on; this makes the default explicit.
+  if (Platform.isAndroid) {
+    AndroidVideoPlayer.registerWith();
+  }
   // Keep the accessibility tree available to Maestro and other UI automation
   // without adding release-build overhead.
   if (kDebugMode) binding.ensureSemantics();

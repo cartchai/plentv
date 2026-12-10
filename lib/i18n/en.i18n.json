@@ -646,7 +646,12 @@
     "guideOpenChannel1": "First channel",
     "guideOpenResume": "Where I left off",
     "guideShowEpisodeLine": "Show episode name in programme cells",
-    "guideShowEpisodeLineDescription": "Under each programme title, show the episode name or number (for example S1E2) instead of the description. Programmes with no episode name or number show no second line."
+    "guideShowEpisodeLineDescription": "Under each programme title, show the episode name or number (for example S1E2) instead of the description. Programmes with no episode name or number show no second line.",
+    "miniPlayerEngine": "Mini-player engine",
+    "miniPlayerEngineExoPlayerSurface": "ExoPlayer (SurfaceView)",
+    "miniPlayerEngineExoPlayerTexture": "ExoPlayer (Flutter Texture)",
+    "miniPlayerEngineExoPlayerTextureView": "ExoPlayer (TextureView)",
+    "miniPlayerEngineFvp": "fvp (libmdk)"
   },
   "themeEditor": {
     "builtIn": "Built-in",
@@ -2349,6 +2354,14 @@
     "changelog2372": [
       "Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn't. Nothing changes on Android 10 and up.",
       "Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out."
+    ],
+    "changelog2379": [
+      "New: Settings → Live TV now has a 'Mini-player engine' choice — the small preview can play on ExoPlayer through a SurfaceView (as before), a Flutter Texture, a TextureView, or fvp. It takes effect on the next channel you tune, so each method can be tried on your own TV.",
+      "Fixed: the preview now records how it presents — the frame count at the first frame and again 5 and 10 seconds later, plus what its video output really is at the moment it shows the picture, instead of blank values — so the next black preview with sound leaves evidence instead of a single frame count.",
+      "Note: fvp is skipped on phones running Android 16 or newer (a known crash in its video library on those phones) and falls back to ExoPlayer instead — it still runs on the TV Stick and Streamer.",
+      "Note: going fullscreen from the preview and coming back keeps the same stream playing — switching to fullscreen and back no longer starts the channel again.",
+      "Note: the Texture and TextureView methods show the preview as a normal part of the guide — it scrolls with the guide instead of sitting in a separate layer behind it.",
+      "Note: the subtitle font is now a small Latin-only set instead of the full 14.7 MB font, to make room for the new preview methods — subtitles in Chinese, Japanese or Korean will show missing glyphs instead of those characters."
     ],
     "changelog2378": [
       "New: the small preview player now plays on the platform player instead of the old video engine — a tune that played audio with no video now shows a picture, so the 'Could not start the live channel' card stops appearing for it.",

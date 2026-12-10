@@ -21,33 +21,45 @@ class SubtitleFont {
   final int length;
 }
 
-/// Extracts font files from Flutter assets to the cache directory for
-/// comprehensive Unicode coverage (including CJK and Hangul characters) for
-/// libass subtitles.
+/// Extracts the subtitle font from Flutter assets to the cache directory
+/// for libass subtitles.
 ///
-/// GoNotoCurrent (the primary font) covers every common script except Korean,
-/// and the Android libmpv build has no fontconfig/system-font fallback, so
-/// libass can only find glyphs in this directory. libass only considers fonts
-/// whose name-table family equals the requested `sub-font` ([fontName]) and
-/// then picks, per codepoint, the candidate that has the glyph. The Hangul
-/// companion next to the primary therefore carries the primary's family name
-/// (not its upstream one) and exactly the codepoints the primary lacks: the
-/// 11172 Hangul syllables. It is generated from GoNotoKurrent-Regular
-/// (satbyy/go-noto-universal v7.0) by
-/// `scripts/codegen/generate_hangul_subtitle_font.py`, which also verifies
-/// those invariants (`--check`).
+/// 1.6.60 size slim-down: the font is a Latin subset of GoNotoCurrent
+/// (satbyy/go-noto-universal v7.0) — Basic Latin, Latin-1 Supplement,
+/// Latin Extended A/B, IPA, Greek, Cyrillic, general punctuation,
+/// currency and letterlike symbols — 167 KB instead of the full
+/// 14.7 MB CJK font. CJK ideographs and Hangul syllables have NO
+/// candidate any more, so subtitles in Chinese, Japanese or Korean
+/// render as missing glyphs: that is the explicit trade for ~8.3 MB
+/// of APK room (stored bytes — the font is deflate-compressed in the
+/// APK, so the 16.5 MB of uncompressed font removed saves 8.27 MB on
+/// disk: primary 7,570,512 → 96,194 stored, companion 793,828 → 0),
+/// decided so the fvp mini-player engine fits under the 160 MB cap.
+/// It does NOT by itself save x86_64 (see the 1.6.60 release notes):
+/// that ABI still breaches by ~5–6 MB and needs the MASQUE tunnel
+/// lever or a coordinator decision.
+/// The Android libmpv build has no fontconfig/system-font fallback, so
+/// libass can only find glyphs in this directory; it only considers
+/// fonts whose name-table family equals the requested `sub-font`
+/// ([fontName]) and then picks, per codepoint, the candidate that has
+/// the glyph. The subset keeps the upstream family name, so it still
+/// resolves exactly as before for the scripts it covers.
 class SubtitleFontLoader {
   static const String _fontName = 'Go Noto Current-Regular';
 
-  /// Font files extracted to the subtitle fonts directory, in extraction order:
-  /// the primary, then its Hangul-syllable companion (see class docs).
+  /// Font files extracted to the subtitle fonts directory. A single
+  /// file since 1.6.60: the Hangul companion
+  /// (assets/go-noto-kurrent-hangul.ttf, 1,976,696 bytes) was removed
+  /// with the slim-down — see the class docs for the trade-off. The
+  /// generator script `scripts/codegen/generate_hangul_subtitle_font.py`
+  /// is orphaned by that removal; it is not deleted here so the
+  /// companion can be rebuilt if the trade-off is ever reversed.
   static const List<SubtitleFont> fonts = [
     SubtitleFont(
       asset: 'assets/go-noto-current-regular.ttf',
       fileName: 'go-noto-current-regular.ttf',
-      length: 14700060,
+      length: 167024,
     ),
-    SubtitleFont(asset: 'assets/go-noto-kurrent-hangul.ttf', fileName: 'go-noto-kurrent-hangul.ttf', length: 1976696),
   ];
 
   /// Suffix of a copy still being written; a leftover one is stale by definition.

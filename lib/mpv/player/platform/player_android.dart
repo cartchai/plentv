@@ -6,6 +6,7 @@ import '../../../services/device_performance.dart';
 import '../../../services/settings_service.dart';
 import '../../models.dart';
 import '../player_base.dart';
+import '../video_output_status.dart';
 import '../video_rect_support.dart';
 
 /// Android implementation using ExoPlayer with ASS subtitle support via libass-android.
@@ -109,8 +110,106 @@ class PlayerAndroid extends PlayerBase with VideoRectSupport {
       backendSwitchedController.add(null);
       return;
     }
+    if (name == 'surface-lifecycle') {
+      // 1.6.60 F-P0: the native surface lifecycle, mirrored to Dart
+      // explicitly — the debug-gated emitLog path left #56 with zero
+      // such lines in 230 lines. The event carries the generation, so
+      // a post-reveal destroy + recreate is visible in the submitted
+      // log the moment it happens, not only in the +5 s/+10 s samples.
+      final event = data?['event']?.toString() ?? '?';
+      final generation = data?['generation'];
+      final mode = data?['mode']?.toString() ?? '?';
+      _surfaceLifecycleEvents.add('surface $event (generation $generation, mode $mode)');
+      if (_surfaceLifecycleEvents.length > 20) _surfaceLifecycleEvents.removeAt(0);
+      return;
+    }
 
     super.handlePlayerEvent(name, data);
+  }
+
+  /// 1.6.60 F-P0 — the native surface lifecycle events for the current
+  /// core, oldest first, capped at 20. The presentation block reads
+  /// this so the +5 s / +10 s samples can name a post-reveal destroy.
+  final List<String> _surfaceLifecycleEvents = [];
+  List<String> get surfaceLifecycleEvents => List.unmodifiable(_surfaceLifecycleEvents);
+
+  /// 1.6.60 F-P0 — the real video-output status for the ExoPlayer
+  /// path. Before this the base returned the unknown() sentinel
+  /// (ready=true, attachedGen=-1, msSince=-1) and the #56 reveal line
+  /// printed constants as if they were measurements. The native core
+  /// now tracks the surface (generation, settle clock, validity per
+  /// preview mode) and this override surfaces it. Falls back to
+  /// unknown() only when the channel call itself fails.
+  @override
+  Future<VideoOutputStatus> videoOutputStatus() async {
+    if (disposed) return const VideoOutputStatus.unknown();
+    try {
+      final result = await invoke<Map>('videoOutputStatus');
+      if (result == null) return const VideoOutputStatus.unknown();
+      return VideoOutputStatus.fromMap(result);
+    } catch (_) {
+      return const VideoOutputStatus.unknown();
+    }
+  }
+
+  @override
+  Future<bool> hasReadyVideoOutput() async {
+    try {
+      final status = await videoOutputStatus();
+      return status.ready;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 1.6.60 F2 — the Flutter Texture id for the preview, or null when
+  /// the preview is not on the Texture path. Created by
+  /// [createPreviewTextureSurface]; the native side attaches the
+  /// SurfaceProducer surface to the same player (no re-tune).
+  int? _previewTextureId;
+  int? get previewTextureId => _previewTextureId;
+
+  /// 1.6.60 F2 — create the Texture surface and attach it to the
+  /// player. Returns the texture id Dart renders as a [Texture]
+  /// widget. Idempotent: a second call returns the existing id.
+  Future<int?> createPreviewTextureSurface() async {
+    if (disposed) return null;
+    if (_previewTextureId != null) return _previewTextureId;
+    await _ensureInitialized();
+    try {
+      final id = await invoke<int>('createTextureSurface');
+      if (id != null) _previewTextureId = id;
+      return _previewTextureId;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 1.6.60 F2 — release the Texture surface and return the video to
+  /// the SurfaceView. Safe to call when no Texture surface exists.
+  Future<void> releasePreviewTextureSurface() async {
+    if (_previewTextureId == null) return;
+    _previewTextureId = null;
+    if (disposed) return;
+    try {
+      await invoke('releaseTextureSurface');
+    } catch (_) {
+      // The surface is gone with the core anyway on dispose.
+    }
+  }
+
+  /// 1.6.60 F2/F3 — swap the preview output surface on the same
+  /// player, same stream: 'surfaceView' (1.6.59 behaviour, fullscreen
+  /// uses this), 'texture' (Flutter Texture), 'textureView'
+  /// (AndroidView TextureView). Never a re-tune.
+  Future<void> setPreviewSurfaceMode(String mode) async {
+    if (disposed) return;
+    try {
+      await invoke('setPreviewSurface', {'mode': mode});
+    } catch (_) {
+      // A failed swap keeps the current surface; the tune proceeds
+      // on it and the presentation block names the mode it got.
+    }
   }
 
   // Memoizes the in-flight init Future so concurrent callers share one

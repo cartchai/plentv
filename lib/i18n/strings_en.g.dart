@@ -1897,6 +1897,21 @@ class Translations$settings$en {
 
 	/// en: 'Under each programme title, show the episode name or number (for example S1E2) instead of the description. Programmes with no episode name or number show no second line.'
 	String get guideShowEpisodeLineDescription => 'Under each programme title, show the episode name or number (for example S1E2) instead of the description. Programmes with no episode name or number show no second line.';
+
+	/// en: 'Mini-player engine'
+	String get miniPlayerEngine => 'Mini-player engine';
+
+	/// en: 'ExoPlayer (SurfaceView)'
+	String get miniPlayerEngineExoPlayerSurface => 'ExoPlayer (SurfaceView)';
+
+	/// en: 'ExoPlayer (Flutter Texture)'
+	String get miniPlayerEngineExoPlayerTexture => 'ExoPlayer (Flutter Texture)';
+
+	/// en: 'ExoPlayer (TextureView)'
+	String get miniPlayerEngineExoPlayerTextureView => 'ExoPlayer (TextureView)';
+
+	/// en: 'fvp (libmdk)'
+	String get miniPlayerEngineFvp => 'fvp (libmdk)';
 }
 
 // Path: themeEditor
@@ -5062,6 +5077,14 @@ class Translations$about$en {
 	List<String> get changelog2372 => [
 		'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
 		'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
+	];
+	List<String> get changelog2379 => [
+		'New: Settings → Live TV now has a \'Mini-player engine\' choice — the small preview can play on ExoPlayer through a SurfaceView (as before), a Flutter Texture, a TextureView, or fvp. It takes effect on the next channel you tune, so each method can be tried on your own TV.',
+		'Fixed: the preview now records how it presents — the frame count at the first frame and again 5 and 10 seconds later, plus what its video output really is at the moment it shows the picture, instead of blank values — so the next black preview with sound leaves evidence instead of a single frame count.',
+		'Note: fvp is skipped on phones running Android 16 or newer (a known crash in its video library on those phones) and falls back to ExoPlayer instead — it still runs on the TV Stick and Streamer.',
+		'Note: going fullscreen from the preview and coming back keeps the same stream playing — switching to fullscreen and back no longer starts the channel again.',
+		'Note: the Texture and TextureView methods show the preview as a normal part of the guide — it scrolls with the guide instead of sitting in a separate layer behind it.',
+		'Note: the subtitle font is now a small Latin-only set instead of the full 14.7 MB font, to make room for the new preview methods — subtitles in Chinese, Japanese or Korean will show missing glyphs instead of those characters.',
 	];
 	List<String> get changelog2378 => [
 		'New: the small preview player now plays on the platform player instead of the old video engine — a tune that played audio with no video now shows a picture, so the \'Could not start the live channel\' card stops appearing for it.',
@@ -11737,6 +11760,11 @@ extension on Translations {
 			'settings.guideOpenResume' => 'Where I left off',
 			'settings.guideShowEpisodeLine' => 'Show episode name in programme cells',
 			'settings.guideShowEpisodeLineDescription' => 'Under each programme title, show the episode name or number (for example S1E2) instead of the description. Programmes with no episode name or number show no second line.',
+			'settings.miniPlayerEngine' => 'Mini-player engine',
+			'settings.miniPlayerEngineExoPlayerSurface' => 'ExoPlayer (SurfaceView)',
+			'settings.miniPlayerEngineExoPlayerTexture' => 'ExoPlayer (Flutter Texture)',
+			'settings.miniPlayerEngineExoPlayerTextureView' => 'ExoPlayer (TextureView)',
+			'settings.miniPlayerEngineFvp' => 'fvp (libmdk)',
 			'themeEditor.builtIn' => 'Built-in',
 			'themeEditor.presets' => 'Presets',
 			'themeEditor.custom' => 'Custom',
@@ -12134,13 +12162,13 @@ extension on Translations {
 			'stereo3d.rememberForTitle' => 'Remember for this title',
 			'stereo3d.resetToAutoDetect' => 'Reset to auto-detect',
 			'stereo3d.subtitleDepth' => 'Subtitle depth',
+			_ => null,
+		} ?? switch (path) {
 			'stereo3d.subtitleDepthBelow' => 'Below screen',
 			'stereo3d.subtitleDepthOnScreen' => 'On screen',
 			'stereo3d.subtitleDepthFollow' => 'Follow view',
 			'stereo3d.screenLock' => 'Screen lock',
 			'stereo3d.screenLockWorld' => 'Fixed in the room',
-			_ => null,
-		} ?? switch (path) {
 			'stereo3d.screenLockHead' => 'Follows your head',
 			'stereo3d.screenPreset' => 'Screen preset',
 			'stereo3d.screenPresetTv' => 'TV',
@@ -12648,13 +12676,13 @@ extension on Translations {
 			'about.changelog2304.7' => 'Live channels can now switch faster with the new \'Live low-latency zapping\' setting in Playback settings (may stutter on slow Wi-Fi)',
 			'about.changelog2304.8' => 'Live channels at 25 frames a second now play smoother on 120 Hz phone screens',
 			'about.changelog2304.9' => 'Live channels switch faster: the app now remembers when a channel\'s picture format was rejected, instead of trying and failing again on every switch',
+			_ => null,
+		} ?? switch (path) {
 			'about.changelog2304.10' => 'The app now frees memory more eagerly after big jobs, so the next big job starts from a lower memory level',
 			'about.changelog2304.11' => 'Starting a video now frees memory first, so playback starts from a lower memory level',
 			'about.changelog2304.12' => 'Downloads now load their details a few at a time instead of all at once, so the app uses less memory at startup',
 			'about.changelog2304.13' => 'The optional ExoPlayer player now gives memory back when the phone is under pressure, like the main player already does',
 			'about.changelog2305.0' => 'The app is now built as a release build instead of a debug build, so it is smaller and starts faster',
-			_ => null,
-		} ?? switch (path) {
 			'about.changelog2305.1' => 'When storage is nearly full the app now limits the guide and artwork instead of filling the disk, and refuses a catalog refresh that cannot fit',
 			'about.changelog2305.2' => 'After three crashes the rescue screen now offers opening the app without IPTV, so a bad guide cannot trap you at startup',
 			'about.changelog2305.3' => 'Refreshing the catalog and guide no longer holds whole downloads in memory, fixing the crash that could close the app during a refresh',
@@ -13096,6 +13124,12 @@ extension on Translations {
 			'about.changelog2371.5' => 'New: opening Live TV the first time is quicker — the guide paints first and the programme listings warm up after it, instead of holding the first screen while they load.',
 			'about.changelog2372.0' => 'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
 			'about.changelog2372.1' => 'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
+			'about.changelog2379.0' => 'New: Settings → Live TV now has a \'Mini-player engine\' choice — the small preview can play on ExoPlayer through a SurfaceView (as before), a Flutter Texture, a TextureView, or fvp. It takes effect on the next channel you tune, so each method can be tried on your own TV.',
+			'about.changelog2379.1' => 'Fixed: the preview now records how it presents — the frame count at the first frame and again 5 and 10 seconds later, plus what its video output really is at the moment it shows the picture, instead of blank values — so the next black preview with sound leaves evidence instead of a single frame count.',
+			'about.changelog2379.2' => 'Note: fvp is skipped on phones running Android 16 or newer (a known crash in its video library on those phones) and falls back to ExoPlayer instead — it still runs on the TV Stick and Streamer.',
+			'about.changelog2379.3' => 'Note: going fullscreen from the preview and coming back keeps the same stream playing — switching to fullscreen and back no longer starts the channel again.',
+			'about.changelog2379.4' => 'Note: the Texture and TextureView methods show the preview as a normal part of the guide — it scrolls with the guide instead of sitting in a separate layer behind it.',
+			'about.changelog2379.5' => 'Note: the subtitle font is now a small Latin-only set instead of the full 14.7 MB font, to make room for the new preview methods — subtitles in Chinese, Japanese or Korean will show missing glyphs instead of those characters.',
 			'about.changelog2378.0' => 'New: the small preview player now plays on the platform player instead of the old video engine — a tune that played audio with no video now shows a picture, so the \'Could not start the live channel\' card stops appearing for it.',
 			'about.changelog2378.1' => 'Fixed: leaving the Live TV tab now closes the live stream — the preview stops instead of playing on in the background, so a Plex episode opened afterwards starts straight away instead of waiting on the stuck preview.',
 			'about.changelog2378.2' => 'New: holding Back in Live TV now jumps to the big player for the channel that\'s playing — no need to find the channel in the guide again. A quick press of Back works exactly as before.',
@@ -13156,6 +13190,8 @@ extension on Translations {
 			'logs.shareAutoDump' => 'Share',
 			'logs.autoDumpTapToShare' => 'Tap to share the saved file',
 			'startup.failedTitle' => 'PlenTV could not start',
+			_ => null,
+		} ?? switch (path) {
 			'startup.failedBody' => 'Something went wrong during startup. The details below identify what failed.',
 			'startup.failedBodyRepairable' => 'PlenTV\'s saved settings file is damaged and has to be rebuilt before PlenTV can start. Retrying will not help — choose Repair storage.',
 			'startup.phaseLabel' => 'Step',
@@ -13167,8 +13203,6 @@ extension on Translations {
 			'startup.repairStorage' => 'Repair storage',
 			'startup.repairTitle' => 'Repair stored data?',
 			'startup.repairBodyCommon' => 'PlenTV\'s settings file is damaged and cannot be read. Repairing resets every setting to its default.',
-			_ => null,
-		} ?? switch (path) {
 			'startup.repairBodyOneCredential' => 'One saved sign-in is damaged and cannot be read. Repairing removes just that one; your other settings are left alone.',
 			'startup.repairBodySignInsKept' => 'Your servers and profiles should stay signed in.',
 			'startup.repairBodySignInsLost' => 'The key protecting your saved sign-ins cannot be recovered from this file, so you will have to sign in to every server and profile again. Nothing on your media server is affected.',
@@ -13670,6 +13704,8 @@ extension on Translations {
 			'watchTogether.removeParticipant' => 'Remove from Room',
 			'watchTogether.removeParticipantQuestion' => ({required Object name}) => 'Remove ${name}?',
 			'watchTogether.removeParticipantConfirm' => ({required Object name}) => '${name} leaves the room. They can join again with the code unless you lock the room.',
+			_ => null,
+		} ?? switch (path) {
 			'watchTogether.remove' => 'Remove',
 			'watchTogether.roomSettings' => 'Room Settings',
 			'watchTogether.letEveryoneControl' => 'Let Everyone Control Playback',
@@ -13681,8 +13717,6 @@ extension on Translations {
 			'watchTogether.leave' => 'Leave',
 			'watchTogether.endRoom' => 'End Room',
 			'watchTogether.endRoomQuestion' => 'End Room?',
-			_ => null,
-		} ?? switch (path) {
 			'watchTogether.endRoomConfirm' => 'This ends the room for everyone.',
 			'watchTogether.end' => 'End',
 			'watchTogether.playBlockedTitle' => 'Playback didn\'t start',
@@ -14184,6 +14218,8 @@ extension on Translations {
 			'services.hubSubtitle' => 'Sync watch progress and request new titles.',
 			'services.integrations' => 'Integrations',
 			'services.notConnected' => 'Not connected',
+			_ => null,
+		} ?? switch (path) {
 			'services.connectedAs' => ({required Object username}) => 'Connected as @${username}',
 			'services.connected' => 'Connected',
 			'services.scrobble' => 'Track progress automatically',
@@ -14195,8 +14231,6 @@ extension on Translations {
 			'services.names.mdblist' => 'MDBList',
 			'services.deviceCode.title' => ({required Object service}) => 'Activate PlenTV on ${service}',
 			'services.deviceCode.instructions' => 'Scan the QR code, or visit the address below and enter this code:',
-			_ => null,
-		} ?? switch (path) {
 			'services.deviceCode.openToActivate' => ({required Object service}) => 'Open ${service} to activate',
 			'services.deviceCode.copyCode' => 'Copy activation code',
 			'services.deviceCode.waitingForAuthorization' => 'Waiting for authorization…',

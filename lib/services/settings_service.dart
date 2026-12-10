@@ -1000,6 +1000,17 @@ class SettingsService extends BaseSharedPreferencesService {
   /// A programme with no episode name/number shows no second line.
   static const liveTvGuideShowEpisodeLine = BoolPref('live_tv_guide_show_episode_line', defaultValue: false);
 
+  /// 1.6.60 F1 — the mini-player engine: which method plays the Live
+  /// TV preview ('exoPlayerSurface' | 'exoPlayerTexture' |
+  /// 'exoPlayerTextureView' | 'fvp'). Default 'exoPlayerSurface' —
+  /// the current 1.6.59 behaviour (ExoPlayer SurfaceView) — so
+  /// nothing changes until the user switches. Takes effect on the
+  /// NEXT tune; switching never re-tunes the current stream. Unknown
+  /// values (a dropped engine's stored id) clamp to the default in
+  /// [MiniPlayerEngine.fromId]. Device-local, NOT backed up: it is a
+  /// per-device test choice (fvp is skipped on API 36+ phones anyway).
+  static const miniPlayerEngine = StringPref('mini_player_engine', defaultValue: 'exoPlayerSurface');
+
   /// Cable box guide (beta) — 1.6.37, device-local, NOT backed up: the
   /// first-run hint toast shows once, then this flips true.
   static const cableBoxGuideHintShown = BoolPref('cable_box_guide_hint_shown', defaultValue: false);
@@ -2103,6 +2114,7 @@ class SettingsService extends BaseSharedPreferencesService {
     liveTvGuideLastChannelKey,
     liveTvGuideLastGridStartEpoch,
     liveTvGuideShowEpisodeLine,
+    miniPlayerEngine,
     iptvShowCatchUpBadge,
     iptvXtreamUserAgent,
     iptvXtreamUserAgentCustom,

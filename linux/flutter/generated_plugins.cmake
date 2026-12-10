@@ -3,6 +3,7 @@
 #
 
 list(APPEND FLUTTER_PLUGIN_LIST
+  fvp
   os_media_controls
   screen_retriever_linux
   universal_gamepad

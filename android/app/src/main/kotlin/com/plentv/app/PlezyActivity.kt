@@ -42,6 +42,7 @@ import com.edde746.mpv.MediaCodecQuery
 import com.plentv.app.car.CarRestrictionsMonitor
 import com.plentv.app.deeplink.DeepLinkPlugin
 import com.plentv.app.exoplayer.ExoPlayerPlugin
+import com.plentv.app.fvp.FvpPlayerBridgePlugin
 import com.plentv.app.mpv.MpvAudioPlayerPlugin
 import com.plentv.app.mpv.MpvPlayerPlugin
 import com.plentv.app.shared.AssistiveTechnologyMonitor
@@ -1359,6 +1360,10 @@ class PlezyActivity : FlutterActivity() {
     flutterEngine.plugins.add(MpvPlayerPlugin())
     flutterEngine.plugins.add(ExoPlayerPlugin())
     flutterEngine.plugins.add(MpvAudioPlayerPlugin())
+    // 1.6.60 F4: no-op bridge — the fvp channels must exist for
+    // PlayerBase's event subscription / dispose, even though the MDK
+    // player is driven from Dart over FFI.
+    flutterEngine.plugins.add(FvpPlayerBridgePlugin())
 
     MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DEVICE_CHANNEL).setMethodCallHandler { call, result ->
       when (call.method) {

@@ -41,7 +41,6 @@ import '../../../models/livetv_channel.dart';
 import '../../../models/livetv_program.dart';
 import '../../../models/media_grab_operation.dart';
 import '../../../mpv/player/player.dart';
-import '../../../mpv/video.dart';
 import '../../../providers/multi_server_provider.dart';
 import '../../../services/iptv/iptv_epg_sources.dart';
 import '../../../services/iptv/iptv_playback_activity.dart';
@@ -3090,6 +3089,16 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       // so the seam never ran it).
       await _miniPlayer.stopForFullscreen();
       if (!mounted) return;
+    } else {
+      // 1.6.60 F2/F3: the adopted player may be rendering into a
+      // Texture / TextureView surface — put it back on the SurfaceView
+      // before fullscreen mounts, or fullscreen's Video + rect would
+      // see nothing. Same player, same stream, no re-tune.
+      await _miniPlayer.prepareForFullscreen(adopted.player);
+      if (!mounted) {
+        unawaited(adopted.player.dispose());
+        return;
+      }
     }
     // 1.6.49 (g)-A: the guide slides out to the left as fullscreen
     // opens (concurrently with the push); the enter slide replays
@@ -3101,7 +3110,11 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
       // it receives exactly what the real navigation would, then the
       // player comes straight back, as if the screen had popped.
       await handler(targetChannel, adopted);
-      if (adopted != null) _miniPlayer.readoptPlayer(adopted.player, adopted.session);
+      if (adopted != null) {
+        _miniPlayer.readoptPlayer(adopted.player, adopted.session);
+        // 1.6.60 F2/F3: the preview goes back on its picked surface.
+        await _miniPlayer.restorePreviewSurface();
+      }
       playEnterSlide();
       return;
     }
@@ -3118,6 +3131,10 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
           : (player, session) {
               if (session != null) {
                 _miniPlayer.readoptPlayer(player, session);
+                // 1.6.60 F2/F3: the preview goes back on its picked
+                // surface (Texture re-created, TextureView re-attaches
+                // when its AndroidView remounts).
+                unawaited(_miniPlayer.restorePreviewSurface());
               } else {
                 // No session came back (the screen never adopted it):
                 // drop the player rather than leaking it.
@@ -3537,11 +3554,11 @@ class CableBoxGuideScreenState extends State<CableBoxGuideScreen>
                         // open attached to a surface that resized
                         // underneath it. The sibling LiveTvMiniPlayer
                         // widget passes this; the guide must too.
-                        : Video(
-                            player: player,
-                            hasFirstFrame: _miniPlayer.hasFirstFrame,
-                            onVideoRectSent: _miniPlayer.noteVideoRectSent,
-                          ),
+                        // 1.6.60 F1: the video widget is engine-aware
+                        // (Texture / TextureView / fvp / SurfaceView)
+                        // — the controller picks the widget for the
+                        // picked engine.
+                        : _miniPlayer.buildPreviewVideo(context, player),
                   if (status == LiveTvMiniPlayerStatus.tuning)
                     const Center(child: CircularProgressIndicator(color: _accent)),
                   if (status == LiveTvMiniPlayerStatus.failed) _buildPreviewFailedCard(),

@@ -22,6 +22,10 @@ import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMessageCodec
+import io.flutter.plugin.platform.PlatformView
+import io.flutter.plugin.platform.PlatformViewFactory
+import io.flutter.view.TextureRegistry
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -55,6 +59,21 @@ class ExoPlayerPlugin :
   private var activity: Activity? = null
   private var activityBinding: ActivityPluginBinding? = null
   private var applicationContext: Context? = null
+
+  // 1.6.60 F2: the Flutter TextureRegistry, captured at engine attach
+  // so the preview can render into a SurfaceProducer surface (the
+  // video becomes a normal Texture widget — no hole, no Z-order
+  // planes). The producer is owned here; its Surface is handed to
+  // the core, and the core drops the reference (never closes it)
+  // when the mode changes or the core is disposed.
+  private var textureRegistry: TextureRegistry? = null
+  private var textureSurfaceProducer: TextureRegistry.SurfaceProducer? = null
+
+  // 1.6.60 F3: the AndroidView-hosted TextureView's live surface, if
+  // one is attached. The platform view owns the TextureView; this is
+  // only the Surface handed to the core, so a stale surface is never
+  // re-attached after the view goes away.
+  private var textureViewSurface: android.view.Surface? = null
 
   /**
    * Memory-pressure forwarding (1.2.18 S-16): the same application-level
@@ -192,12 +211,23 @@ class ExoPlayerPlugin :
   override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
     applicationContext = binding.applicationContext
     binding.applicationContext.registerComponentCallbacks(memoryCallbacks)
+    textureRegistry = binding.textureRegistry
+    binding.platformViewRegistry.registerViewFactory(
+      "com.plezy/exo_texture_view",
+      ExoTextureViewFactory(
+        onSurfaceAvailable = { surface -> onTextureViewSurfaceAvailable(surface) },
+        onSurfaceDestroyed = { onTextureViewSurfaceDestroyed() },
+      ),
+    )
     channels.attach(binding)
   }
 
   override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
     binding.applicationContext.unregisterComponentCallbacks(memoryCallbacks)
     applicationContext = null
+    textureRegistry = null
+    releaseTextureSurfaceProducer()
+    textureViewSurface = null
     teardownSession(clearActivity = true)
     channels.detach()
   }
@@ -292,6 +322,10 @@ class ExoPlayerPlugin :
       "setVisible" -> handleSetVisible(call, result)
       "updateFrame" -> handleUpdateFrame(result)
       "setVideoRect" -> handleSetVideoRect(call, result)
+      "createTextureSurface" -> handleCreateTextureSurface(result)
+      "releaseTextureSurface" -> handleReleaseTextureSurface(result)
+      "setPreviewSurface" -> handleSetPreviewSurface(call, result)
+      "videoOutputStatus" -> handleVideoOutputStatus(result)
       "setVideoFrameRate" -> handleSetVideoFrameRate(call, result)
       "clearVideoFrameRate" -> handleClearVideoFrameRate(result)
       "requestAudioFocus" -> handleRequestAudioFocus(result)
@@ -1127,6 +1161,115 @@ class ExoPlayerPlugin :
     result.success(null)
   }
 
+  // 1.6.60 F2 — Flutter Texture preview surface. Creates a
+  // SurfaceProducer, hands its Surface to the core (which swaps the
+  // video output to it with no re-tune) and returns the texture id
+  // Dart renders as a Texture widget. NOT stock video_player: the
+  // existing ExoPlayerCore keeps the 1.6.59 proxy path (per-open
+  // OkHttpDataSource.Factory, fail-closed) and the
+  // videoRenderedFrames latch — stock video_player has no proxy
+  // injection point and would reintroduce the 1.6.54 403.
+  private fun handleCreateTextureSurface(result: MethodChannel.Result) {
+    val registry = textureRegistry
+    if (registry == null) {
+      result.error("NO_TEXTURE_REGISTRY", "TextureRegistry is not attached", null)
+      return
+    }
+    runOnMain {
+      try {
+        if (textureSurfaceProducer == null) {
+          textureSurfaceProducer = registry.createSurfaceProducer()
+        }
+        val producer = textureSurfaceProducer!!
+        playerCore?.attachTextureSurface(producer.surface)
+        result.success(producer.id())
+      } catch (e: Exception) {
+        Log.e(TAG, "Failed to create texture surface: ${e.message}", e)
+        result.error("TEXTURE_SURFACE_FAILED", e.message, null)
+      }
+    }
+  }
+
+  private fun handleReleaseTextureSurface(result: MethodChannel.Result) {
+    runOnMain {
+      releaseTextureSurfaceProducer()
+      result.success(null)
+    }
+  }
+
+  private fun releaseTextureSurfaceProducer() {
+    // Return the video to the SurfaceView first: releasing the
+    // producer while the player still renders into its Surface would
+    // strand the decoder on a dead surface.
+    playerCore?.attachTextureSurface(null)
+    try {
+      textureSurfaceProducer?.release()
+    } catch (e: Exception) {
+      Log.e(TAG, "Failed to release texture surface producer: ${e.message}", e)
+    }
+    textureSurfaceProducer = null
+  }
+
+  // 1.6.60 F2/F3 — swap the preview output surface. "surfaceView"
+  // returns to the 1.6.59 SurfaceView (fullscreen uses this);
+  // "texture" attaches the SurfaceProducer surface (created by
+  // createTextureSurface); "textureView" records the mode — the
+  // AndroidView-hosted TextureView attaches its own surface through
+  // its SurfaceTextureListener when it becomes available, and the
+  // mode must already be TEXTURE_VIEW so the core labels it right.
+  // Every swap is a surface swap on the same player, never a re-tune.
+  private fun handleSetPreviewSurface(call: MethodCall, result: MethodChannel.Result) {
+    val mode = call.argument<String>("mode") ?: "surfaceView"
+    runOnMain {
+      when (mode) {
+        "texture" -> {
+          val producer = textureSurfaceProducer
+          if (producer == null) {
+            result.error("NO_TEXTURE_SURFACE", "createTextureSurface must run before setPreviewSurface(texture)", null)
+            return@runOnMain
+          }
+          playerCore?.attachTextureSurface(producer.surface)
+          result.success(null)
+        }
+        "textureView" -> {
+          playerCore?.setPreviewSurfaceMode(ExoPlayerCore.PreviewSurfaceMode.TEXTURE_VIEW)
+          textureViewSurface?.let { playerCore?.attachTextureSurface(it, textureView = true) }
+          result.success(null)
+        }
+        else -> {
+          releaseTextureSurfaceProducer()
+          playerCore?.attachTextureSurface(null)
+          result.success(null)
+        }
+      }
+    }
+  }
+
+  // 1.6.60 F-P0 — the real video-output status for the ExoPlayer
+  // path (see ExoPlayerCore.videoOutputStatus). The mpv fallback core
+  // has its own status; this handler answers for the ExoPlayer core.
+  private fun handleVideoOutputStatus(result: MethodChannel.Result) {
+    val core = playerCore
+    if (core == null) {
+      result.success(mapOf("ready" to false))
+      return
+    }
+    result.success(core.videoOutputStatus())
+  }
+
+  // Called by the TextureView platform view when its surface appears
+  // or disappears. The view owns the TextureView; the plugin only
+  // forwards the Surface to the core.
+  internal fun onTextureViewSurfaceAvailable(surface: android.view.Surface) {
+    textureViewSurface = surface
+    runOnMain { playerCore?.attachTextureSurface(surface, textureView = true) }
+  }
+
+  internal fun onTextureViewSurfaceDestroyed() {
+    textureViewSurface = null
+    runOnMain { playerCore?.attachTextureSurface(null) }
+  }
+
   private fun handleSetVideoFrameRate(call: MethodCall, result: MethodChannel.Result) {
     val fps = call.argument<Double>("fps")?.toFloat() ?: 0f
     val duration = call.argument<Number>("duration")?.toLong() ?: 0L
@@ -1666,4 +1809,65 @@ class ExoPlayerPlugin :
 
     return true
   }
+}
+
+/**
+ * 1.6.60 F3 — the AndroidView-hosted TextureView for the ExoPlayer
+ * TextureView preview path (rendering path C). The TextureView lives
+ * in the native hierarchy inside the Flutter guide slot; its
+ * SurfaceTexture's Surface is handed to the ExoPlayer core, which
+ * renders into it with no hole punch and no Dart rect driving a
+ * container resize. The view is created per AndroidView mount and
+ * destroyed with it — the SurfaceTextureListener re-attaches on
+ * every surface-available, so a scroll-away + scroll-back, a retune
+ * or a tab-leave stop + re-tune re-attaches cleanly instead of
+ * stranding the decoder on a dead surface.
+ *
+ * The factory holds only a lambda back to the plugin's current core:
+ * the core is the singleton ExoPlayer core, and the same core is
+ * adopted by fullscreen — so a TextureView surface must be detached
+ * (via setPreviewSurface("surfaceView")) before fullscreen mounts,
+ * or fullscreen's SurfaceView would never receive the video.
+ */
+internal class ExoTextureViewFactory(
+  private val onSurfaceAvailable: (android.view.Surface) -> Unit,
+  private val onSurfaceDestroyed: () -> Unit,
+) : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+
+  override fun create(context: android.content.Context, viewId: Int, args: Any?): PlatformView {
+    return ExoTextureView(context, onSurfaceAvailable, onSurfaceDestroyed)
+  }
+}
+
+internal class ExoTextureView(
+  context: android.content.Context,
+  private val onSurfaceAvailable: (android.view.Surface) -> Unit,
+  private val onSurfaceDestroyed: () -> Unit,
+) : PlatformView, android.view.TextureView.SurfaceTextureListener {
+
+  private val textureView = android.view.TextureView(context).apply {
+    surfaceTextureListener = this@ExoTextureView
+  }
+
+  override fun getView(): android.view.View = textureView
+
+  override fun dispose() {
+    textureView.surfaceTextureListener = null
+  }
+
+  override fun onSurfaceTextureAvailable(surface: android.graphics.SurfaceTexture, width: Int, height: Int) {
+    onSurfaceAvailable(android.view.Surface(surface))
+  }
+
+  override fun onSurfaceTextureSizeChanged(surface: android.graphics.SurfaceTexture, width: Int, height: Int) {}
+
+  override fun onSurfaceTextureDestroyed(surface: android.graphics.SurfaceTexture): Boolean {
+    onSurfaceDestroyed()
+    // Return true: the TextureView destroys the SurfaceTexture itself
+    // after this call; the Surface handed to the core is released with
+    // it, so the core must already have been moved back (above).
+    return true
+  }
+
+  override fun onSurfaceTextureUpdated(surface: android.graphics.SurfaceTexture) {}
 }
