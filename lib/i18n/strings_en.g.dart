@@ -1912,6 +1912,12 @@ class Translations$settings$en {
 
 	/// en: 'fvp (libmdk)'
 	String get miniPlayerEngineFvp => 'fvp (libmdk)';
+
+	/// en: 'libVLC'
+	String get miniPlayerEngineVlc => 'libVLC';
+
+	/// en: 'GSY (IJK kernel)'
+	String get miniPlayerEngineGsy => 'GSY (IJK kernel)';
 }
 
 // Path: themeEditor
@@ -5077,6 +5083,13 @@ class Translations$about$en {
 	List<String> get changelog2372 => [
 		'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
 		'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
+	];
+	List<String> get changelog2379t1 => [
+		'New (TEST BUILD ONLY — not the 1.6.60 ship build): the \'Mini-player engine\' choice gains two more methods to try — libVLC and GSY (IJK kernel) — alongside ExoPlayer (SurfaceView, Flutter Texture, TextureView) and fvp. It takes effect on the next channel you tune, so each method can be tried on your own TV.',
+		'Note: GSY only appears on 64-bit ARM devices (phone and Quest) — the Fire Stick and Streamer do not list it, because its video library is not built for them.',
+		'Note: libVLC and GSY cannot hand their player to fullscreen the way ExoPlayer can — going fullscreen from one of those previews starts the channel again on the big player instead of carrying the preview over.',
+		'Note: libVLC sends only the User-Agent header, and GSY has no tunnel-proxy setting in this build — if a channel plays on ExoPlayer or fvp but not on libVLC or GSY, the log will say which one it was.',
+		'Note: this test build is bigger than the ship build on purpose — the extra video libraries add tens of megabytes per device — and it will never be offered as an update to the ship build.',
 	];
 	List<String> get changelog2379 => [
 		'New: Settings → Live TV now has a \'Mini-player engine\' choice — the small preview can play on ExoPlayer through a SurfaceView (as before), a Flutter Texture, a TextureView, or fvp. It takes effect on the next channel you tune, so each method can be tried on your own TV.',
@@ -11765,6 +11778,8 @@ extension on Translations {
 			'settings.miniPlayerEngineExoPlayerTexture' => 'ExoPlayer (Flutter Texture)',
 			'settings.miniPlayerEngineExoPlayerTextureView' => 'ExoPlayer (TextureView)',
 			'settings.miniPlayerEngineFvp' => 'fvp (libmdk)',
+			'settings.miniPlayerEngineVlc' => 'libVLC',
+			'settings.miniPlayerEngineGsy' => 'GSY (IJK kernel)',
 			'themeEditor.builtIn' => 'Built-in',
 			'themeEditor.presets' => 'Presets',
 			'themeEditor.custom' => 'Custom',
@@ -12160,10 +12175,10 @@ extension on Translations {
 			'stereo3d.passthroughBrightness' => 'Room brightness',
 			'stereo3d.passthroughBrightnessDescription' => 'How bright the real room looks through the headset.',
 			'stereo3d.rememberForTitle' => 'Remember for this title',
-			'stereo3d.resetToAutoDetect' => 'Reset to auto-detect',
-			'stereo3d.subtitleDepth' => 'Subtitle depth',
 			_ => null,
 		} ?? switch (path) {
+			'stereo3d.resetToAutoDetect' => 'Reset to auto-detect',
+			'stereo3d.subtitleDepth' => 'Subtitle depth',
 			'stereo3d.subtitleDepthBelow' => 'Below screen',
 			'stereo3d.subtitleDepthOnScreen' => 'On screen',
 			'stereo3d.subtitleDepthFollow' => 'Follow view',
@@ -12674,10 +12689,10 @@ extension on Translations {
 			'about.changelog2304.5' => 'Pictures in lists now wait until you stop scrolling before loading, so scrolling stays smooth and uses less memory',
 			'about.changelog2304.6' => 'Posters and backdrops on a TV now decode at a smaller size, so scrolling through movies is smoother and uses less memory',
 			'about.changelog2304.7' => 'Live channels can now switch faster with the new \'Live low-latency zapping\' setting in Playback settings (may stutter on slow Wi-Fi)',
-			'about.changelog2304.8' => 'Live channels at 25 frames a second now play smoother on 120 Hz phone screens',
-			'about.changelog2304.9' => 'Live channels switch faster: the app now remembers when a channel\'s picture format was rejected, instead of trying and failing again on every switch',
 			_ => null,
 		} ?? switch (path) {
+			'about.changelog2304.8' => 'Live channels at 25 frames a second now play smoother on 120 Hz phone screens',
+			'about.changelog2304.9' => 'Live channels switch faster: the app now remembers when a channel\'s picture format was rejected, instead of trying and failing again on every switch',
 			'about.changelog2304.10' => 'The app now frees memory more eagerly after big jobs, so the next big job starts from a lower memory level',
 			'about.changelog2304.11' => 'Starting a video now frees memory first, so playback starts from a lower memory level',
 			'about.changelog2304.12' => 'Downloads now load their details a few at a time instead of all at once, so the app uses less memory at startup',
@@ -13124,6 +13139,11 @@ extension on Translations {
 			'about.changelog2371.5' => 'New: opening Live TV the first time is quicker — the guide paints first and the programme listings warm up after it, instead of holding the first screen while they load.',
 			'about.changelog2372.0' => 'Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn\'t. Nothing changes on Android 10 and up.',
 			'about.changelog2372.1' => 'Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out.',
+			'about.changelog2379t1.0' => 'New (TEST BUILD ONLY — not the 1.6.60 ship build): the \'Mini-player engine\' choice gains two more methods to try — libVLC and GSY (IJK kernel) — alongside ExoPlayer (SurfaceView, Flutter Texture, TextureView) and fvp. It takes effect on the next channel you tune, so each method can be tried on your own TV.',
+			'about.changelog2379t1.1' => 'Note: GSY only appears on 64-bit ARM devices (phone and Quest) — the Fire Stick and Streamer do not list it, because its video library is not built for them.',
+			'about.changelog2379t1.2' => 'Note: libVLC and GSY cannot hand their player to fullscreen the way ExoPlayer can — going fullscreen from one of those previews starts the channel again on the big player instead of carrying the preview over.',
+			'about.changelog2379t1.3' => 'Note: libVLC sends only the User-Agent header, and GSY has no tunnel-proxy setting in this build — if a channel plays on ExoPlayer or fvp but not on libVLC or GSY, the log will say which one it was.',
+			'about.changelog2379t1.4' => 'Note: this test build is bigger than the ship build on purpose — the extra video libraries add tens of megabytes per device — and it will never be offered as an update to the ship build.',
 			'about.changelog2379.0' => 'New: Settings → Live TV now has a \'Mini-player engine\' choice — the small preview can play on ExoPlayer through a SurfaceView (as before), a Flutter Texture, a TextureView, or fvp. It takes effect on the next channel you tune, so each method can be tried on your own TV.',
 			'about.changelog2379.1' => 'Fixed: the preview now records how it presents — the frame count at the first frame and again 5 and 10 seconds later, plus what its video output really is at the moment it shows the picture, instead of blank values — so the next black preview with sound leaves evidence instead of a single frame count.',
 			'about.changelog2379.2' => 'Note: fvp is skipped on phones running Android 16 or newer (a known crash in its video library on those phones) and falls back to ExoPlayer instead — it still runs on the TV Stick and Streamer.',
@@ -13183,6 +13203,8 @@ extension on Translations {
 			'logs.uploadDescriptionMessage' => 'What were you doing, or what should we look for? Your note is sent with the log.',
 			'logs.uploadDescriptionHint' => 'e.g. import failed on the Streamer',
 			'logs.copyLogsDescription' => 'Copies the newest log lines to the clipboard',
+			_ => null,
+		} ?? switch (path) {
 			'logs.clearLogsDescription' => 'Clears the on-screen log buffer',
 			'logs.clearLogsConfirmTitle' => 'Clear logs?',
 			'logs.clearLogsConfirmMessage' => 'This deletes all saved logs and can\'t be undone.',
@@ -13190,8 +13212,6 @@ extension on Translations {
 			'logs.shareAutoDump' => 'Share',
 			'logs.autoDumpTapToShare' => 'Tap to share the saved file',
 			'startup.failedTitle' => 'PlenTV could not start',
-			_ => null,
-		} ?? switch (path) {
 			'startup.failedBody' => 'Something went wrong during startup. The details below identify what failed.',
 			'startup.failedBodyRepairable' => 'PlenTV\'s saved settings file is damaged and has to be rebuilt before PlenTV can start. Retrying will not help — choose Repair storage.',
 			'startup.phaseLabel' => 'Step',
@@ -13697,6 +13717,8 @@ extension on Translations {
 			'watchTogether.matchMismatched' => 'Different length',
 			'watchTogether.matchUnavailable' => 'Doesn\'t have the video',
 			'watchTogether.participantOffset' => ({required Object offset}) => 'Offset ${offset}',
+			_ => null,
+		} ?? switch (path) {
 			'watchTogether.makeHost' => 'Make host',
 			'watchTogether.makeHostQuestion' => 'Transfer host?',
 			'watchTogether.makeHostConfirm' => ({required Object name}) => '${name} will control playback and drive the session for everyone.',
@@ -13704,8 +13726,6 @@ extension on Translations {
 			'watchTogether.removeParticipant' => 'Remove from Room',
 			'watchTogether.removeParticipantQuestion' => ({required Object name}) => 'Remove ${name}?',
 			'watchTogether.removeParticipantConfirm' => ({required Object name}) => '${name} leaves the room. They can join again with the code unless you lock the room.',
-			_ => null,
-		} ?? switch (path) {
 			'watchTogether.remove' => 'Remove',
 			'watchTogether.roomSettings' => 'Room Settings',
 			'watchTogether.letEveryoneControl' => 'Let Everyone Control Playback',
@@ -14211,6 +14231,8 @@ extension on Translations {
 			'seerr.noSessionCookie' => 'Seerr did not issue a session cookie',
 			'seerr.freshCookieRejected' => 'Seerr rejected the new session cookie',
 			'seerr.noUserInformation' => 'Seerr did not return user information',
+			_ => null,
+		} ?? switch (path) {
 			'seerr.sessionRejectedAfterReauth' => 'The session was rejected after signing in again',
 			'seerr.permissionDenied' => 'Seerr denied this action: your account no longer has the required permission',
 			'seerr.permissionRevoked' => 'You no longer have permission to request this',
@@ -14218,8 +14240,6 @@ extension on Translations {
 			'services.hubSubtitle' => 'Sync watch progress and request new titles.',
 			'services.integrations' => 'Integrations',
 			'services.notConnected' => 'Not connected',
-			_ => null,
-		} ?? switch (path) {
 			'services.connectedAs' => ({required Object username}) => 'Connected as @${username}',
 			'services.connected' => 'Connected',
 			'services.scrobble' => 'Track progress automatically',

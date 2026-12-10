@@ -1,3 +1,5 @@
+import 'dart:ffi';
+
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
@@ -7,6 +9,7 @@ import '../../media/ids.dart';
 import '../../media/media_server_client.dart';
 import '../../providers/multi_server_provider.dart';
 import '../../screens/livetv/mini_player_engine.dart';
+import '../../services/device_performance.dart';
 import '../../services/settings_service.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/focusable_list_tile.dart';
@@ -177,12 +180,14 @@ class LiveTvSettingsScreen extends StatelessWidget {
                       subtitle: t.settings.guideShowEpisodeLineDescription,
                     ),
                     // 1.6.60 F1: the mini-player engine picker. Lists
-                    // exactly the engines actually built
-                    // (MiniPlayerEngine.builtEngines) — no entry for
-                    // a dropped or probe-gated method. Default
-                    // ExoPlayer (SurfaceView), the 1.6.59 behaviour.
-                    // Takes effect on the next tune; switching never
-                    // re-tunes the channel that's playing.
+                    // exactly the engines actually built AND visible on
+                    // this device (MiniPlayerEngine.builtEnginesForDevice)
+                    // — no entry for a dropped or probe-gated method, and
+                    // no GSY entry where its IJK libs are not in the APK
+                    // (non-arm64). Default ExoPlayer (SurfaceView), the
+                    // 1.6.59 behaviour. Takes effect on the next tune;
+                    // switching never re-tunes the channel that's playing.
+                    // 1.6.60-test1: libVLC and GSY are built here too.
                     SettingSelectionTile<String>(
                       pref: SettingsService.miniPlayerEngine,
                       icon: Symbols.live_tv_rounded,
@@ -192,22 +197,27 @@ class LiveTvSettingsScreen extends StatelessWidget {
                         MiniPlayerEngine.exoPlayerTexture => t.settings.miniPlayerEngineExoPlayerTexture,
                         MiniPlayerEngine.exoPlayerTextureView => t.settings.miniPlayerEngineExoPlayerTextureView,
                         MiniPlayerEngine.fvp => t.settings.miniPlayerEngineFvp,
+                        MiniPlayerEngine.vlc => t.settings.miniPlayerEngineVlc,
+                        MiniPlayerEngine.gsy => t.settings.miniPlayerEngineGsy,
                         _ => t.settings.miniPlayerEngineExoPlayerSurface,
                       },
                       options: [
-                        DialogOption(
-                          value: MiniPlayerEngine.exoPlayerSurface.id,
-                          title: t.settings.miniPlayerEngineExoPlayerSurface,
-                        ),
-                        DialogOption(
-                          value: MiniPlayerEngine.exoPlayerTexture.id,
-                          title: t.settings.miniPlayerEngineExoPlayerTexture,
-                        ),
-                        DialogOption(
-                          value: MiniPlayerEngine.exoPlayerTextureView.id,
-                          title: t.settings.miniPlayerEngineExoPlayerTextureView,
-                        ),
-                        DialogOption(value: MiniPlayerEngine.fvp.id, title: t.settings.miniPlayerEngineFvp),
+                        for (final engine in MiniPlayerEngine.builtEnginesForDevice(
+                          abi: Abi.current(),
+                          sdkInt: DevicePerformance.sdkInt,
+                        ))
+                          DialogOption(
+                            value: engine.id,
+                            title: switch (engine) {
+                              MiniPlayerEngine.exoPlayerSurface => t.settings.miniPlayerEngineExoPlayerSurface,
+                              MiniPlayerEngine.exoPlayerTexture => t.settings.miniPlayerEngineExoPlayerTexture,
+                              MiniPlayerEngine.exoPlayerTextureView => t.settings.miniPlayerEngineExoPlayerTextureView,
+                              MiniPlayerEngine.fvp => t.settings.miniPlayerEngineFvp,
+                              MiniPlayerEngine.vlc => t.settings.miniPlayerEngineVlc,
+                              MiniPlayerEngine.gsy => t.settings.miniPlayerEngineGsy,
+                              _ => t.settings.miniPlayerEngineExoPlayerSurface,
+                            },
+                          ),
                       ],
                     ),
                   ],

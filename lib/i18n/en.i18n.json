@@ -651,7 +651,9 @@
     "miniPlayerEngineExoPlayerSurface": "ExoPlayer (SurfaceView)",
     "miniPlayerEngineExoPlayerTexture": "ExoPlayer (Flutter Texture)",
     "miniPlayerEngineExoPlayerTextureView": "ExoPlayer (TextureView)",
-    "miniPlayerEngineFvp": "fvp (libmdk)"
+    "miniPlayerEngineFvp": "fvp (libmdk)",
+    "miniPlayerEngineVlc": "libVLC",
+    "miniPlayerEngineGsy": "GSY (IJK kernel)"
   },
   "themeEditor": {
     "builtIn": "Built-in",
@@ -2354,6 +2356,13 @@
     "changelog2372": [
       "Fixed: the app no longer crashes on startup on the older Fire TV Stick (Android 9) — the downloads code touched a system feature that only exists on Android 10 and up, so the app died seconds after opening, every time. Every part of it is now guarded on older Android, and downloads, backup exports and debug-log saves on the Stick go to the shared Downloads folder when storage permission is granted, or the app folder when it isn't. Nothing changes on Android 10 and up.",
       "Fixed: the launcher icon is the original one again, with normal padding — the bigger Fire TV tile mark from 1.6.45 filled the whole icon edge to edge on phones and other launchers. The Fire TV tile itself is still to be figured out."
+    ],
+    "changelog2379t1": [
+      "New (TEST BUILD ONLY — not the 1.6.60 ship build): the 'Mini-player engine' choice gains two more methods to try — libVLC and GSY (IJK kernel) — alongside ExoPlayer (SurfaceView, Flutter Texture, TextureView) and fvp. It takes effect on the next channel you tune, so each method can be tried on your own TV.",
+      "Note: GSY only appears on 64-bit ARM devices (phone and Quest) — the Fire Stick and Streamer do not list it, because its video library is not built for them.",
+      "Note: libVLC and GSY cannot hand their player to fullscreen the way ExoPlayer can — going fullscreen from one of those previews starts the channel again on the big player instead of carrying the preview over.",
+      "Note: libVLC sends only the User-Agent header, and GSY has no tunnel-proxy setting in this build — if a channel plays on ExoPlayer or fvp but not on libVLC or GSY, the log will say which one it was.",
+      "Note: this test build is bigger than the ship build on purpose — the extra video libraries add tens of megabytes per device — and it will never be offered as an update to the ship build."
     ],
     "changelog2379": [
       "New: Settings → Live TV now has a 'Mini-player engine' choice — the small preview can play on ExoPlayer through a SurfaceView (as before), a Flutter Texture, a TextureView, or fvp. It takes effect on the next channel you tune, so each method can be tried on your own TV.",

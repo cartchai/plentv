@@ -4,10 +4,12 @@
 
 list(APPEND FLUTTER_PLUGIN_LIST
   fvp
+  kinetic_player
   os_media_controls
   screen_retriever_linux
   universal_gamepad
   url_launcher_linux
+  vlc_player
   window_manager
 )
 

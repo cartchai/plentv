@@ -1,7 +1,7 @@
 name: plezy
 description: "PlenTV — a Plex, Jellyfin and Emby client for Flutter with IPTV: M3U and Xtream Codes, live TV, movies and series."
 publish_to: "none"
-version: 1.6.60-2.26.0+285
+version: 1.6.60-test1-2.26.0+285
 
 environment:
   # Dart floor stays 3.12: freezed 3.x emits `final` constructor parameters,
@@ -127,6 +127,15 @@ dependencies:
   cronet_http: ^1.10.1
   flutter_markdown: ^0.7.7+1
   fvp: ^0.39.1
+  # 1.6.60-test1 ONLY (not the ship build): the two extra mini-player
+  # engines behind the picker. vlc_player is a vendored fork of 2.1.2
+  # (packages/vlc_player/FORK.md: minSdk 29 -> 24 so the API-28 Fire
+  # Stick keeps VLC); 3.1.0 needs Flutter >= 3.50.1 and the app is on
+  # 3.47.9. kinetic_player 3.0.0 is the GSY/IJK binding (arm64-only IJK
+  # libs — the picker hides it on other ABIs).
+  vlc_player:
+    path: packages/vlc_player
+  kinetic_player: ^3.0.0
   # 1.6.60 F4: direct dep, not transitive — main.dart restores the
   # official Android video_player backend (AndroidVideoPlayer) after
   # fvp auto-registers libmdk as the default VideoPlayerPlatform.

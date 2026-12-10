@@ -2,6 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'package:kinetic_player/kinetic_player.dart';
+import 'package:vlc_player/vlc_player.dart';
+
 import '../../i18n/strings.g.dart';
 import '../../media/ids.dart';
 import '../../media/iptv_live_tv.dart';
@@ -12,6 +15,8 @@ import '../../mpv/models.dart';
 import '../../mpv/player/player.dart';
 import '../../mpv/player/platform/player_android.dart';
 import '../../mpv/player/platform/player_fvp.dart';
+import '../../mpv/player/platform/player_gsy.dart';
+import '../../mpv/player/platform/player_vlc.dart';
 import '../../mpv/player/player_native.dart';
 import '../../mpv/player/video_output_status.dart';
 import '../../mpv/player/video_rect_support.dart';
@@ -275,8 +280,17 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     // re-tunes, see [canHandOff]); the three ExoPlayer surface
     // variants share one PlayerAndroid, differing only in which
     // output surface the core renders into.
+    // 1.6.60-test1: libVLC and GSY get their own players too (both
+    // cold handoff — the fullscreen screen speaks Player + the
+    // SurfaceView path, so a cold engine falls back to the cold path).
     if (engine == MiniPlayerEngine.fvp) {
       return PlayerFvp();
+    }
+    if (engine == MiniPlayerEngine.vlc) {
+      return PlayerVlc();
+    }
+    if (engine == MiniPlayerEngine.gsy) {
+      return PlayerGsy();
     }
     return Player(
       useExoPlayer: true,
@@ -1659,7 +1673,7 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
     // a picker bug.
     final resolvedEngine = MiniPlayerEngineResolver.effectiveEngineForDevice();
     _currentEngine = resolvedEngine.engine;
-    if (resolvedEngine.fvpSkippedForApi36) {
+    if (resolvedEngine.skipReason != null) {
       appLogger.w('LiveTvMiniPlayer: ${resolvedEngine.skipReason} for ${channel.displayName}');
     }
     // 1.6.60 F1: an engine switch builds a fresh player — the old one
@@ -1925,8 +1939,12 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       }
       // 1.6.59 F3: ExoPlayer has no `vo` property — name the engine so
       // the F7/deadline lines say which backend failed, not '?'.
+      // 1.6.60-test1: same for the VLC/GSY backends (their getProperty
+      // answers null for everything).
       if (player.playerType == 'exoplayer') {
         _voTarget = 'exoplayer';
+      } else if (player.playerType == 'vlc' || player.playerType == 'gsy') {
+        _voTarget = player.playerType;
       } else if (vo != null && vo.isNotEmpty) {
         _voTarget = vo;
       }
@@ -2248,9 +2266,11 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
   /// SurfaceView path keeps the hole-punch [Video] widget; the
   /// Texture path renders a normal Flutter [Texture]; the TextureView
   /// path hosts the native view in an [AndroidView]; fvp renders its
-  /// MDK texture. A Texture tune whose surface failed
-  /// to create falls back to the [Video] widget (the core is back on
-  /// the SurfaceView — see [_preparePreviewSurface]).
+  /// MDK texture; libVLC renders its platform view through the
+  /// `VlcPlayer` widget; GSY renders its native view through
+  /// `CommonVideoPlayerView` (IJK kernel). A Texture tune whose surface
+  /// failed to create falls back to the [Video] widget (the core is
+  /// back on the SurfaceView — see [_preparePreviewSurface]).
   Widget buildPreviewVideo(BuildContext context, Player player) {
     final engine = _currentEngine;
     if (engine == MiniPlayerEngine.exoPlayerTexture) {
@@ -2264,6 +2284,42 @@ class LiveTvMiniPlayerController extends ChangeNotifier with WidgetsBindingObser
       return const AndroidView(
         viewType: 'com.plezy/exo_texture_view',
         layoutDirection: TextDirection.ltr,
+      );
+    }
+    if (player is PlayerVlc) {
+      // 1.6.60-test1: the VLC platform view, driven by the player's
+      // controller notifier. Black until the first open creates the
+      // controller — the first-frame latch, not a counter, is what
+      // lifts the cover.
+      return ValueListenableBuilder<VlcPlayerController?>(
+        valueListenable: player.controllerListenable,
+        builder: (context, controller, _) {
+          if (controller != null) return VlcPlayer(controller: controller);
+          return const ColoredBox(color: Colors.black);
+        },
+      );
+    }
+    if (player is PlayerGsy) {
+      // 1.6.60-test1: the GSY native view (IJK kernel). Keyed by URL
+      // so a retune mounts a fresh view — creationParams are only
+      // read at view creation, so a new URL without a new view would
+      // keep playing the old channel. Black until the first open
+      // stores a source.
+      return ValueListenableBuilder<GsySource?>(
+        valueListenable: player.sourceListenable,
+        builder: (context, source, _) {
+          if (source == null) return const ColoredBox(color: Colors.black);
+          return CommonVideoPlayerView(
+            key: ValueKey<String>('gsy-${source.url}'),
+            url: source.url,
+            config: PlayerGsy.buildConfig(
+              url: source.url,
+              headers: source.headers,
+              userAgent: source.userAgent,
+            ),
+            onPlatformViewCreated: player.attachGsyController,
+          );
+        },
       );
     }
     if (player is PlayerFvp) {

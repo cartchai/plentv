@@ -1002,13 +1002,15 @@ class SettingsService extends BaseSharedPreferencesService {
 
   /// 1.6.60 F1 — the mini-player engine: which method plays the Live
   /// TV preview ('exoPlayerSurface' | 'exoPlayerTexture' |
-  /// 'exoPlayerTextureView' | 'fvp'). Default 'exoPlayerSurface' —
-  /// the current 1.6.59 behaviour (ExoPlayer SurfaceView) — so
-  /// nothing changes until the user switches. Takes effect on the
-  /// NEXT tune; switching never re-tunes the current stream. Unknown
-  /// values (a dropped engine's stored id) clamp to the default in
-  /// [MiniPlayerEngine.fromId]. Device-local, NOT backed up: it is a
-  /// per-device test choice (fvp is skipped on API 36+ phones anyway).
+  /// 'exoPlayerTextureView' | 'fvp' | 'vlc' | 'gsy'). Default
+  /// 'exoPlayerSurface' — the current 1.6.59 behaviour (ExoPlayer
+  /// SurfaceView) — so nothing changes until the user switches. Takes
+  /// effect on the NEXT tune; switching never re-tunes the current
+  /// stream. Unknown values (a dropped engine's stored id) clamp to
+  /// the default in [MiniPlayerEngine.fromId]. Device-local, NOT
+  /// backed up: it is a per-device test choice (fvp is skipped on API
+  /// 36+ phones anyway; GSY is hidden on non-arm64 devices).
+  /// 1.6.60-test1: 'vlc' and 'gsy' are built in this test build only.
   static const miniPlayerEngine = StringPref('mini_player_engine', defaultValue: 'exoPlayerSurface');
 
   /// Cable box guide (beta) — 1.6.37, device-local, NOT backed up: the

@@ -43,6 +43,7 @@ import com.plentv.app.car.CarRestrictionsMonitor
 import com.plentv.app.deeplink.DeepLinkPlugin
 import com.plentv.app.exoplayer.ExoPlayerPlugin
 import com.plentv.app.fvp.FvpPlayerBridgePlugin
+import com.plentv.app.miniplayer.MiniPlayerBridgePlugin
 import com.plentv.app.mpv.MpvAudioPlayerPlugin
 import com.plentv.app.mpv.MpvPlayerPlugin
 import com.plentv.app.shared.AssistiveTechnologyMonitor
@@ -1364,6 +1365,9 @@ class PlezyActivity : FlutterActivity() {
     // PlayerBase's event subscription / dispose, even though the MDK
     // player is driven from Dart over FFI.
     flutterEngine.plugins.add(FvpPlayerBridgePlugin())
+    // 1.6.60-test1: same no-op bridge for the libVLC and GSY
+    // mini-player engines (driven through their own plugins).
+    flutterEngine.plugins.add(MiniPlayerBridgePlugin())
 
     MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DEVICE_CHANNEL).setMethodCallHandler { call, result ->
       when (call.method) {
