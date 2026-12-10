@@ -4,6 +4,12 @@ allprojects {
     repositories {
         google()
         mavenCentral()
+        // 1.6.60-test1 (round 2): kinetic_player's DanmakuFlameMaster
+        // (com.github.bilibili:DanmakuFlameMaster:0.9.25) is only on
+        // JitPack. This is the shared repository set — every project here
+        // declares its own repos, so dependencyResolutionManagement in
+        // settings.gradle.kts is ignored and JitPack must live here.
+        maven { url = uri("https://jitpack.io") }
     }
 }
 
